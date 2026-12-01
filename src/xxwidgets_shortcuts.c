@@ -92,11 +92,13 @@ static unsigned int key_name(const char *name)
                  {"Equal", '='},
                  {"Semicolon", ';'},
                  {"Apostrophe", '\''},
+                 {"Grave", '`'},
+                 {"Tilde", '~'},
                  {"BracketLeft", '['},
                  {"BracketRight", ']'}};
     if (name[0] && !name[1]) {
         unsigned int c = upper((unsigned char)name[0]);
-        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr("-.,/\\=;'[]", (int)c)) return c;
+        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr("-.,/\\=;'`~[]", (int)c)) return c;
     }
     if (upper((unsigned char)name[0]) == 'F' && name[1]) {
         unsigned int number = 0;

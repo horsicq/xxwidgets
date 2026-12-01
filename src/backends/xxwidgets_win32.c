@@ -5219,6 +5219,7 @@ static int win32_shortcut(xxwidgets_widget *window, const MSG *message)
             case VK_OEM_PERIOD: key = '.'; break;
             case VK_OEM_1: key = ';'; break;
             case VK_OEM_2: key = '/'; break;
+            case VK_OEM_3: key = '`'; break;
             case VK_OEM_4: key = '['; break;
             case VK_OEM_5: key = '\\'; break;
             case VK_OEM_6: key = ']'; break;
