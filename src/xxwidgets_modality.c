@@ -42,6 +42,7 @@ xxwidgets_status xxwidgets_modality_refresh(xxwidgets_app *app)
         }
         --app->syncing;
     }
+    xxwidgets_display_reset_unavailable(app);
     return first;
 }
 

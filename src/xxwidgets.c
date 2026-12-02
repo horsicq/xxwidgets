@@ -277,6 +277,8 @@ void xxwidgets_app_quit(xxwidgets_app *app, int exit_code)
     if (app) {
         app->quit = 1;
         app->exit_code = exit_code;
+        for (xxwidgets_widget *widget = app->widgets; widget; widget = widget->next)
+            xxwidgets_display_reset(widget);
     }
 }
 
@@ -399,6 +401,7 @@ xxwidgets_status xxwidgets_widget_destroy(xxwidgets_widget *widget)
         xxwidgets_status status = xxwidgets_widget_destroy(child);
         if (status != XXWIDGETS_OK) return status;
     }
+    xxwidgets_display_dispose(widget);
     ++app->syncing;
     app->ops->destroy(widget);
     --app->syncing;
@@ -520,6 +523,7 @@ xxwidgets_status xxwidgets_widget_set_visible(xxwidgets_widget *widget, int visi
     /* Hiding the focused control hands the focus on (see begin_update). */
     focused = !visible && widget->visible && widget->kind != XXWIDGETS_WINDOW && xxwidgets_widget_has_focus(widget) == 1;
     status = set_flag(widget, &widget->visible, visible);
+    if (status == XXWIDGETS_OK && !visible) xxwidgets_display_reset_unavailable(widget->app);
     if (status == XXWIDGETS_OK && focused) xxwidgets_focus_after_hide(widget);
     return status;
 }
@@ -528,7 +532,11 @@ xxwidgets_status xxwidgets_widget_set_enabled(xxwidgets_widget *widget, int enab
     xxwidgets_status status;
     int previous;
     if (!widget) return XXWIDGETS_INVALID_ARGUMENT;
-    if (widget->kind != XXWIDGETS_WINDOW) return set_flag(widget, &widget->enabled, enabled);
+    if (widget->kind != XXWIDGETS_WINDOW) {
+        status = set_flag(widget, &widget->enabled, enabled);
+        if (status == XXWIDGETS_OK && !enabled) xxwidgets_display_reset_unavailable(widget->app);
+        return status;
+    }
     previous = widget->requested_enabled;
     widget->requested_enabled = enabled != 0;
     status = xxwidgets_modality_refresh(widget->app);

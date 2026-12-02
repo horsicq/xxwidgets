@@ -120,6 +120,10 @@ typedef struct xxwidgets_win32_widget {
     int about_resizable, about_columns, about_rows;
     HWND tooltip;    /* WINDOW: the tooltip control its widgets share, made by the first set_tooltip. */
     int has_tooltip; /* A tool of its window's tooltip control, removed when it goes. */
+    int display_raw_mouse, display_clipped;
+    unsigned display_drag_buttons;
+    WCHAR display_surrogate;
+    RECT display_previous_clip, display_current_clip;
     /* WINDOW: win32_cells_relayout held it to (or moved it into) the work area. The size in cells
      * and the place it had before, and the rect and frame it was given: while
      * nobody moved or resized it, the next relayout asks for that size there
@@ -2490,9 +2494,244 @@ static void win32_plot_draw(void *user, int kind, double x, double y, double x2,
         TextOutA(dc, (int)x, (int)y, text, (int)strlen(text));
     }
 }
+static unsigned win32_display_usage(WPARAM virtual_key, LPARAM flags)
+{
+    if (virtual_key == VK_PAUSE || virtual_key == VK_CANCEL) return 0x48;
+    if (virtual_key == VK_SNAPSHOT) return 0x46;
+    if (virtual_key >= VK_F13 && virtual_key <= VK_F24) return 0x68 + (unsigned)(virtual_key - VK_F13);
+    unsigned scan = (unsigned)(((uintptr_t)flags >> 16) & 0x7f);
+    int extended = !!((uintptr_t)flags & (1u << 24)) && virtual_key != VK_NUMLOCK;
+    return xxwidgets_display_pc_usage(scan, extended);
+}
+
+static int win32_display_key(xxwidgets_widget *widget, UINT message, WPARAM wp, LPARAM lp)
+{
+    if (xxwidgets_display_input_mode(widget) == XXWIDGETS_DISPLAY_DISABLED) return 0;
+    unsigned locks = (GetKeyState(VK_CAPITAL) & 1 ? XXWIDGETS_DISPLAY_MOD_CAPS_LOCK : 0) |
+                     (GetKeyState(VK_NUMLOCK) & 1 ? XXWIDGETS_DISPLAY_MOD_NUM_LOCK : 0) |
+                     (GetKeyState(VK_SCROLL) & 1 ? XXWIDGETS_DISPLAY_MOD_SCROLL_LOCK : 0);
+    xxwidgets_display_locks(widget, locks);
+    int pressed = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+    return xxwidgets_display_key(widget, win32_display_usage(wp, lp), pressed, !!((uintptr_t)lp & (1u << 30)));
+}
+
+static int win32_find_raw_mouse(HWND *target)
+{
+    UINT count = 0;
+    if (GetRegisteredRawInputDevices(NULL, &count, sizeof(RAWINPUTDEVICE)) == (UINT)-1) return -1;
+    if (!count) return 0;
+    RAWINPUTDEVICE local[16];
+    RAWINPUTDEVICE *devices = count <= sizeof(local) / sizeof(*local) ? local : calloc(count, sizeof(*devices));
+    if (!devices) return -1;
+    UINT received = GetRegisteredRawInputDevices(devices, &count, sizeof(*devices));
+    int result = received == (UINT)-1 ? -1 : 0;
+    for (UINT i = 0; result == 0 && i < received; ++i) {
+        if (devices[i].usUsagePage == 1 && devices[i].usUsage == 2) {
+            *target = devices[i].hwndTarget;
+            result = 1;
+        }
+    }
+    if (devices != local) free(devices);
+    return result;
+}
+
+static int win32_display_clip(HWND handle, xxwidgets_win32_widget *native)
+{
+    RECT rect;
+    if (!GetClientRect(handle, &rect) || IsRectEmpty(&rect)) return 0;
+    MapWindowPoints(handle, NULL, (POINT *)&rect, 2);
+    if (!ClipCursor(&rect)) return 0;
+    native->display_current_clip = rect;
+    return 1;
+}
+
+static xxwidgets_status win32_display_capture(xxwidgets_widget *widget, int captured)
+{
+    HWND handle = (HWND)widget->native;
+    xxwidgets_win32_widget *native = widget->platform;
+    xxwidgets_display_mode mode = xxwidgets_display_input_mode(widget);
+    if (!handle || !native) return XXWIDGETS_UNAVAILABLE;
+    if (!captured) {
+        if (native->display_raw_mouse) {
+            HWND target;
+            if (win32_find_raw_mouse(&target) == 1 && target == handle) {
+                RAWINPUTDEVICE registration = {1, 2, RIDEV_REMOVE, NULL};
+                RegisterRawInputDevices(&registration, 1, sizeof(registration));
+            }
+            native->display_raw_mouse = 0;
+        }
+        if (native->display_clipped) {
+            RECT clip;
+            if (GetClipCursor(&clip) && EqualRect(&clip, &native->display_current_clip)) ClipCursor(&native->display_previous_clip);
+            native->display_clipped = 0;
+            SetCursor(LoadCursor(NULL, IDC_ARROW));
+        }
+        native->display_surrogate = 0;
+        native->display_drag_buttons = 0;
+        if (mode != XXWIDGETS_DISPLAY_KEYBOARD && GetCapture() == handle) ReleaseCapture();
+        return XXWIDGETS_OK;
+    }
+    if (GetForegroundWindow() != GetAncestor(handle, GA_ROOT)) return XXWIDGETS_UNAVAILABLE;
+    if (mode == XXWIDGETS_DISPLAY_KEYBOARD) return XXWIDGETS_OK;
+    HWND previous_capture = GetCapture();
+    if (previous_capture && previous_capture != handle) return XXWIDGETS_UNAVAILABLE;
+    if (mode == XXWIDGETS_DISPLAY_RELATIVE) {
+        HWND existing;
+        if (win32_find_raw_mouse(&existing) != 0) return XXWIDGETS_UNAVAILABLE;
+        RAWINPUTDEVICE registration = {1, 2, 0, handle};
+        if (!RegisterRawInputDevices(&registration, 1, sizeof(registration))) return XXWIDGETS_UNAVAILABLE;
+        native->display_raw_mouse = 1;
+        if (!GetClipCursor(&native->display_previous_clip) || !win32_display_clip(handle, native)) {
+            win32_display_capture(widget, 0);
+            return XXWIDGETS_UNAVAILABLE;
+        }
+        native->display_clipped = 1;
+        SetCursor(NULL);
+    }
+    SetCapture(handle);
+    if (GetCapture() != handle) {
+        win32_display_capture(widget, 0);
+        return XXWIDGETS_UNAVAILABLE;
+    }
+    return XXWIDGETS_OK;
+}
+
+static void win32_display_raw_mouse(xxwidgets_widget *widget, HRAWINPUT handle)
+{
+    static const USHORT down[] = {RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_DOWN,
+                                  RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_5_DOWN};
+    static const USHORT up[] = {RI_MOUSE_LEFT_BUTTON_UP, RI_MOUSE_RIGHT_BUTTON_UP, RI_MOUSE_MIDDLE_BUTTON_UP,
+                                RI_MOUSE_BUTTON_4_UP, RI_MOUSE_BUTTON_5_UP};
+    RAWINPUT packet;
+    UINT size = sizeof(packet);
+    if (GetRawInputData(handle, RID_INPUT, &packet, &size, sizeof(packet.header)) != sizeof(packet) ||
+        packet.header.dwType != RIM_TYPEMOUSE) return;
+    const RAWMOUSE *mouse = &packet.data.mouse;
+    if (!(mouse->usFlags & MOUSE_MOVE_ABSOLUTE) && (mouse->lLastX || mouse->lLastY))
+        xxwidgets_display_motion(widget, 1, mouse->lLastX, mouse->lLastY);
+    for (unsigned i = 0; i < sizeof(down) / sizeof(*down); ++i) {
+        if (mouse->usButtonFlags & down[i]) xxwidgets_display_button(widget, i + 1, 1, 1);
+        if (mouse->usButtonFlags & up[i]) xxwidgets_display_button(widget, i + 1, 0, 1);
+    }
+    int wheel = (short)mouse->usButtonData;
+    if (mouse->usButtonFlags & RI_MOUSE_WHEEL) xxwidgets_display_wheel(widget, 0, wheel);
+    if (mouse->usButtonFlags & RI_MOUSE_HWHEEL) xxwidgets_display_wheel(widget, wheel, 0);
+}
+
+static void win32_display_character(xxwidgets_widget *widget, unsigned codepoint)
+{
+    xxwidgets_win32_widget *native = widget->platform;
+    WCHAR utf16[2];
+    int length = 1;
+    if (codepoint >= 0xd800 && codepoint <= 0xdbff) {
+        native->display_surrogate = (WCHAR)codepoint;
+        return;
+    }
+    if (codepoint >= 0xdc00 && codepoint <= 0xdfff) {
+        if (!native->display_surrogate) return;
+        utf16[0] = native->display_surrogate;
+        utf16[1] = (WCHAR)codepoint;
+        length = 2;
+    } else if (codepoint >= 0x10000 && codepoint <= 0x10ffff) {
+        unsigned value = codepoint - 0x10000;
+        utf16[0] = (WCHAR)(0xd800 + (value >> 10));
+        utf16[1] = (WCHAR)(0xdc00 + (value & 0x3ff));
+        length = 2;
+    } else if (codepoint <= 0xffff) utf16[0] = (WCHAR)codepoint;
+    else return;
+    native->display_surrogate = 0;
+    char utf8[5];
+    int written = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, utf16, length, utf8, sizeof(utf8) - 1, NULL, NULL);
+    if (written > 0) {
+        utf8[written] = '\0';
+        xxwidgets_display_text(widget, utf8);
+    }
+}
+
+static int win32_display_pointer(xxwidgets_widget *widget, UINT message, WPARAM wp, LPARAM lp)
+{
+    unsigned button = 0;
+    switch (message) {
+        case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK: button = 1; break;
+        case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK: button = 2; break;
+        case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_MBUTTONDBLCLK: button = 3; break;
+        case WM_XBUTTONDOWN: case WM_XBUTTONUP: case WM_XBUTTONDBLCLK: button = GET_XBUTTON_WPARAM(wp) == XBUTTON1 ? 4 : 5; break;
+        case WM_MOUSEMOVE: case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: break;
+        default: return 0;
+    }
+    HWND handle = (HWND)widget->native;
+    xxwidgets_win32_widget *native = widget->platform;
+    xxwidgets_display_mode mode = xxwidgets_display_input_mode(widget);
+    if (mode == XXWIDGETS_DISPLAY_RELATIVE && xxwidgets_display_is_captured(widget)) return 1;
+    POINT point = {(short)LOWORD(lp), (short)HIWORD(lp)};
+    int is_wheel = message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL;
+    if (is_wheel) ScreenToClient(handle, &point);
+    RECT rect;
+    GetClientRect(handle, &rect);
+    int inside = xxwidgets_display_position(widget, point.x, point.y, rect.right, rect.bottom);
+    if (button) {
+        int pressed = message != WM_LBUTTONUP && message != WM_RBUTTONUP && message != WM_MBUTTONUP && message != WM_XBUTTONUP;
+        if (inside && pressed) SetFocus(handle);
+        if (pressed && inside && mode == XXWIDGETS_DISPLAY_ABSOLUTE && !xxwidgets_display_is_captured(widget) &&
+            xxwidgets_display_keyboard_ready(widget)) {
+            SetCapture(handle);
+            if (GetCapture() == handle) native->display_drag_buttons |= 1u << (button - 1);
+        }
+        xxwidgets_display_button(widget, button, pressed, inside);
+        if (!pressed && (native->display_drag_buttons & (1u << (button - 1)))) {
+            native->display_drag_buttons &= ~(1u << (button - 1));
+            if (!native->display_drag_buttons && GetCapture() == handle && !xxwidgets_display_is_captured(widget)) ReleaseCapture();
+        }
+    } else if (inside && is_wheel) {
+        int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        xxwidgets_display_wheel(widget, message == WM_MOUSEHWHEEL ? delta : 0, message == WM_MOUSEWHEEL ? delta : 0);
+    } else if (inside) xxwidgets_display_motion(widget, 0, 0, 0);
+    return 1;
+}
+
 static LRESULT CALLBACK win32_canvas_proc(HWND handle, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data)
 {
     xxwidgets_widget *w = (xxwidgets_widget *)data;
+    xxwidgets_display_mode display_mode = xxwidgets_display_input_mode(w);
+    if (display_mode != XXWIDGETS_DISPLAY_DISABLED) {
+        xxwidgets_win32_widget *native = w->platform;
+        switch (message) {
+            case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP:
+                if (win32_display_key(w, message, wp, lp)) return 0;
+                break;
+            case WM_CHAR: case WM_SYSCHAR: case WM_UNICHAR:
+                if (xxwidgets_display_keyboard_ready(w)) {
+                    if (message == WM_UNICHAR && wp == UNICODE_NOCHAR) return TRUE;
+                    win32_display_character(w, (unsigned)wp);
+                    return 0;
+                }
+                break;
+            case WM_INPUT:
+                if (native->display_raw_mouse && xxwidgets_display_is_captured(w)) win32_display_raw_mouse(w, (HRAWINPUT)lp);
+                return DefSubclassProc(handle, message, wp, lp);
+            case WM_SETCURSOR:
+                if (native->display_clipped && xxwidgets_display_is_captured(w)) {
+                    SetCursor(NULL);
+                    return TRUE;
+                }
+                break;
+            case WM_CAPTURECHANGED:
+                if (xxwidgets_display_is_captured(w) || native->display_drag_buttons) {
+                    native->display_drag_buttons = 0;
+                    xxwidgets_display_reset(w);
+                }
+                break;
+            case WM_KILLFOCUS: case WM_CANCELMODE: case WM_NCDESTROY:
+                xxwidgets_display_reset(w);
+                break;
+            case WM_WINDOWPOSCHANGED:
+                if (native->display_clipped && xxwidgets_display_is_captured(w) && !win32_display_clip(handle, native))
+                    xxwidgets_display_reset(w);
+                break;
+        }
+        if (win32_display_pointer(w, message, wp, lp)) return 1;
+        if (message == WM_KEYDOWN || message == WM_GETDLGCODE) return DefSubclassProc(handle, message, wp, lp);
+    }
     if (message == WM_PAINT) {
         PAINTSTRUCT paint;
         RECT rect;
@@ -5250,6 +5489,32 @@ static xxwidgets_status win32_poll(xxwidgets_app *app, int timeout_ms)
                 return XXWIDGETS_OK;
             }
             root = message.hwnd ? GetAncestor(message.hwnd, GA_ROOT) : NULL;
+            if (message.hwnd && message.hwnd == GetFocus()) {
+                xxwidgets_widget *focused = win32_find_widget(app, message.hwnd);
+                int handled = 0;
+                switch (message.message) {
+                    case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP:
+                        handled = win32_display_key(focused, message.message, message.wParam, message.lParam);
+                        if (handled == 1) TranslateMessage(&message);
+                        break;
+                    case WM_CHAR: case WM_SYSCHAR: case WM_UNICHAR:
+                    case WM_INPUT:
+                        /* The focused display handles translated text and raw
+                         * input before the window's dialog navigation. */
+                        if (xxwidgets_display_keyboard_ready(focused)) {
+                            DispatchMessageW(&message);
+                            handled = 1;
+                        }
+                        break;
+                    default:
+                        break;
+                }
+                if (handled) {
+                    ++processed;
+                    if (app->quit || processed >= 256 || (timeout_ms > 0 && GetTickCount() - started >= (DWORD)timeout_ms)) return XXWIDGETS_OK;
+                    continue;
+                }
+            }
             /* The editor consumes text-editing keys before modal Enter and
              * application accelerators. Unhandled keys remain application keys. */
             if ((message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN) && message.hwnd == GetFocus()) {
@@ -6525,4 +6790,6 @@ const xxwidgets_backend_ops xxwidgets_native_ops = {"WinAPI",
                                                     win32_supports_kind,
                                                     win32_set_icon,
                                                     win32_begin_update,
-                                                    win32_end_update};
+                                                    win32_end_update,
+                                                    win32_display_capture,
+                                                    1};

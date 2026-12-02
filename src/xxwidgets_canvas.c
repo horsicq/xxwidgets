@@ -21,9 +21,11 @@ void xxwidgets_canvas_dispose(xxwidgets_widget *w)
     w->canvas_labels = NULL;
     w->canvas_label_count = 0;
 }
-xxwidgets_status xxwidgets_canvas_set_pixels(xxwidgets_widget *w, unsigned width, unsigned height, const uint32_t *pixels)
+xxwidgets_status xxwidgets_display_set_frame(xxwidgets_widget *w, unsigned width, unsigned height,
+                                             unsigned aspect_num, unsigned aspect_den, const uint32_t *pixels)
 {
-    if (!w || w->kind != XXWIDGETS_CANVAS || width > 4096 || height > 4096 || ((width == 0) != (height == 0)) || ((!width || !height) != (pixels == NULL)))
+    if (!w || w->kind != XXWIDGETS_CANVAS || width > 4096 || height > 4096 || ((width == 0) != (height == 0)) ||
+        ((!width || !height) != (pixels == NULL)) || ((aspect_num == 0) != (aspect_den == 0)) || (!width && aspect_num))
         return XXWIDGETS_INVALID_ARGUMENT;
     size_t n = (size_t)width * height;
     uint32_t *copy = n ? malloc(n * sizeof(*copy)) : NULL;
@@ -31,10 +33,13 @@ xxwidgets_status xxwidgets_canvas_set_pixels(xxwidgets_widget *w, unsigned width
     if (n) memcpy(copy, pixels, n * sizeof(*copy));
     uint32_t *old = w->canvas_pixels;
     unsigned ow = w->canvas_width, oh = w->canvas_height;
+    unsigned old_aspect_num = w->canvas_aspect_num, old_aspect_den = w->canvas_aspect_den;
     int ov = w->value;
     w->canvas_pixels = copy;
     w->canvas_width = width;
     w->canvas_height = height;
+    w->canvas_aspect_num = aspect_num;
+    w->canvas_aspect_den = aspect_den;
     w->value = -1;
     ++w->canvas_revision;
     xxwidgets_status s = canvas_sync(w);
@@ -42,12 +47,18 @@ xxwidgets_status xxwidgets_canvas_set_pixels(xxwidgets_widget *w, unsigned width
         w->canvas_pixels = old;
         w->canvas_width = ow;
         w->canvas_height = oh;
+        w->canvas_aspect_num = old_aspect_num;
+        w->canvas_aspect_den = old_aspect_den;
         w->value = ov;
         --w->canvas_revision;
         canvas_sync(w);
         free(copy);
     } else free(old);
     return s;
+}
+xxwidgets_status xxwidgets_canvas_set_pixels(xxwidgets_widget *w, unsigned width, unsigned height, const uint32_t *pixels)
+{
+    return xxwidgets_display_set_frame(w, width, height, 0, 0, pixels);
 }
 xxwidgets_status xxwidgets_canvas_set_labels(xxwidgets_widget *w, const xxwidgets_canvas_label *labels, size_t count)
 {
@@ -122,9 +133,11 @@ void xxwidgets_canvas_fit(const xxwidgets_widget *w, double width, double height
     *rw = width;
     *rh = height;
     if (w->canvas_width && w->canvas_height) {
-        double scale = fmin(width / w->canvas_width, height / w->canvas_height);
-        *rw = scale * w->canvas_width;
-        *rh = scale * w->canvas_height;
+        unsigned aspect_num = w->canvas_aspect_num ? w->canvas_aspect_num : w->canvas_width;
+        unsigned aspect_den = w->canvas_aspect_den ? w->canvas_aspect_den : w->canvas_height;
+        double scale = fmin(width / aspect_num, height / aspect_den);
+        *rw = scale * aspect_num;
+        *rh = scale * aspect_den;
         *x = (width - *rw) / 2;
         *y = (height - *rh) / 2;
     }

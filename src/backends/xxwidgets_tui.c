@@ -2801,4 +2801,5 @@ const xxwidgets_backend_ops xxwidgets_tui_ops = {
     NULL, NULL, NULL, tui_has_focus, NULL, tui_hexview_page_rows, tui_paste_text, NULL, NULL, NULL, NULL /* translation_changed */, NULL /* set_tooltip */,
     /* Cells: the core lays frames out as rects (no metrics, measure,
      * place, native_frame or minimum_frame). */
-    NULL, NULL, NULL, NULL, NULL, tui_supports_kind, NULL /* set_icon: text only */, NULL /* begin_update */, NULL /* end_update */};
+    NULL, NULL, NULL, NULL, NULL, tui_supports_kind, NULL /* set_icon: text only */, NULL /* begin_update */, NULL /* end_update */,
+    NULL /* display_capture */, 0 /* display_relative */};

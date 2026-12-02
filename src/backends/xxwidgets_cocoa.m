@@ -659,15 +659,196 @@ static void cocoa_plot_draw(void *user, int kind, double x, double y, double x2,
     else if (kind == 1) NSRectFill(NSMakeRect(x,y,x2-x,y2-y));
     else [[NSString stringWithUTF8String:text] drawAtPoint:NSMakePoint(x,y) withAttributes:@{NSFontAttributeName:[NSFont userFixedPitchFontOfSize:11], NSForegroundColorAttributeName:color}];
 }
-@interface XXWidgetsCanvas : NSView {
+static unsigned cocoa_display_usage(unsigned code)
+{
+    /* Apple virtual key codes identify physical ANSI, ISO and JIS positions. */
+    static const unsigned char keys[128] = {
+        [0x00] = 0x04, 0x16, 0x07, 0x09, 0x0b, 0x0a, 0x1d, 0x1b, 0x06, 0x19, 0x64, 0x05, 0x14, 0x1a, 0x08, 0x15,
+        [0x10] = 0x1c, 0x17, 0x1e, 0x1f, 0x20, 0x21, 0x23, 0x22, 0x2e, 0x26, 0x24, 0x2d, 0x25, 0x27, 0x30, 0x12,
+        [0x20] = 0x18, 0x2f, 0x0c, 0x13, 0x28, 0x0f, 0x0d, 0x34, 0x0e, 0x33, 0x31, 0x36, 0x38, 0x11, 0x10, 0x37,
+        [0x30] = 0x2b, 0x2c, 0x35, 0x2a, 0, 0x29, 0xe7, 0xe3, 0xe1, 0x39, 0xe2, 0xe0, 0xe5, 0xe6, 0xe4,
+        [0x40] = 0x6c, 0x63, 0, 0x55, 0, 0x57, 0, 0x53, [0x4b] = 0x54, 0x58, 0, 0x56, 0x6d,
+        [0x50] = 0x6e, 0x67, 0x62, 0x59, 0x5a, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f, 0x6f, 0x60, 0x61, 0x89, 0x87, 0x85,
+        [0x60] = 0x3e, 0x3f, 0x40, 0x3c, 0x41, 0x42, 0x91, 0x44, 0x90, 0x68, 0x6b, 0x69, 0, 0x43, 0, 0x45,
+        [0x71] = 0x6a, 0x49, 0x4a, 0x4b, 0x4c, 0x3d, 0x4d, 0x3b, 0x4e, 0x3a, 0x50, 0x4f, 0x51, 0x52
+    };
+    return code < sizeof(keys) ? keys[code] : 0;
+}
+
+@interface XXWidgetsCanvas : NSView <NSTextInputClient> {
 @public xxwidgets_widget *widget;
     NSImage *cachedImage; uint64_t imageRevision;
+    NSTrackingArea *displayTracking;
+    NSAttributedString *displayMarked;
+    NSRange displaySelection;
+    unsigned displayModifierBits;
+    BOOL displayMouseMovedOverridden, displayMouseMovedPrevious;
 }
+- (BOOL)displayKey:(NSEvent *)event;
+- (BOOL)displayPointer:(NSEvent *)event;
+- (BOOL)setDisplayCaptured:(BOOL)captured;
+- (void)resetDisplayInput;
 @end
 @implementation XXWidgetsCanvas
 - (BOOL)isFlipped {return YES;}
 - (BOOL)acceptsFirstResponder {return YES;}
-- (void)dealloc {[cachedImage release];[super dealloc];}
+- (BOOL)acceptsFirstMouse:(NSEvent *)event
+{
+    return xxwidgets_display_input_mode(widget) != XXWIDGETS_DISPLAY_DISABLED || [super acceptsFirstMouse:event];
+}
+- (void)dealloc
+{
+    [displayMarked release];
+    [displayTracking release];
+    [cachedImage release];
+    [super dealloc];
+}
+- (void)updateTrackingAreas
+{
+    [super updateTrackingAreas];
+    if (!displayTracking && widget && widget->kind == XXWIDGETS_CANVAS) {
+        displayTracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+            options:NSTrackingMouseMoved | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect owner:self userInfo:nil];
+        [self addTrackingArea:displayTracking];
+    }
+}
+- (void)resetDisplayInput
+{
+    xxwidgets_display_reset(widget);
+}
+- (BOOL)resignFirstResponder
+{
+    BOOL accepted = [super resignFirstResponder];
+    if (accepted && xxwidgets_display_input_mode(widget) != XXWIDGETS_DISPLAY_DISABLED) [self resetDisplayInput];
+    return accepted;
+}
+- (BOOL)setDisplayCaptured:(BOOL)captured
+{
+    NSWindow *window = [self window];
+    if (!captured) {
+        if (displayMouseMovedOverridden) [window setAcceptsMouseMovedEvents:displayMouseMovedPrevious];
+        displayMouseMovedOverridden = NO;
+        displayModifierBits = 0;
+        if (displayMarked) {
+            [[self inputContext] discardMarkedText];
+            [self unmarkText];
+        }
+        return YES;
+    }
+    if (![window isKeyWindow] || [window firstResponder] != self) return NO;
+    if (xxwidgets_display_input_mode(widget) == XXWIDGETS_DISPLAY_ABSOLUTE) {
+        displayMouseMovedPrevious = [window acceptsMouseMovedEvents];
+        displayMouseMovedOverridden = YES;
+        [window setAcceptsMouseMovedEvents:YES];
+    }
+    return YES;
+}
+- (BOOL)displayKey:(NSEvent *)event
+{
+    if (xxwidgets_display_input_mode(widget) == XXWIDGETS_DISPLAY_DISABLED || ![[self window] isKeyWindow]) return NO;
+    NSEventType type = [event type];
+    if (type != NSEventTypeKeyDown && type != NSEventTypeKeyUp && type != NSEventTypeFlagsChanged) return NO;
+    unsigned usage = cocoa_display_usage([event keyCode]);
+    NSEventModifierFlags flags = [event modifierFlags];
+    xxwidgets_display_locks(widget, flags & NSEventModifierFlagCapsLock ? XXWIDGETS_DISPLAY_MOD_CAPS_LOCK : 0);
+    if (type == NSEventTypeFlagsChanged) {
+        if (usage == 0x39) {
+            int handled = xxwidgets_display_key(widget, usage, 1, 0);
+            if (handled) xxwidgets_display_key(widget, usage, 0, 0);
+            return handled != 0;
+        }
+        if (usage < 0xe0 || usage > 0xe7) return xxwidgets_display_keyboard_ready(widget);
+        /* IOKit's per-side event flags distinguish a release while the other
+         * key is still down. Synthetic events may supply aggregate flags only. */
+        static const NSUInteger sides[] = {0x0001, 0x0002, 0x0020, 0x0008, 0x2000, 0x0004, 0x0040, 0x0010};
+        static const NSEventModifierFlags groups[] = {NSEventModifierFlagControl, NSEventModifierFlagShift,
+                                                     NSEventModifierFlagOption, NSEventModifierFlagCommand};
+        unsigned index = usage - 0xe0;
+        unsigned held = 1u << index;
+        NSUInteger side_pair = sides[index] | sides[index ^ 4];
+        int pressed = flags & side_pair ? (flags & sides[index]) != 0 :
+                      (flags & groups[index & 3]) != 0 && !(displayModifierBits & held);
+        if (pressed) displayModifierBits |= held;
+        else displayModifierBits &= ~held;
+        return xxwidgets_display_key(widget, usage, pressed, 0) != 0;
+    }
+    int handled = xxwidgets_display_key(widget, usage, type == NSEventTypeKeyDown,
+                                         type == NSEventTypeKeyDown && [event isARepeat]);
+    if (handled == 1 && type == NSEventTypeKeyDown && xxwidgets_display_keyboard_ready(widget))
+        [self interpretKeyEvents:@[event]];
+    return handled != 0;
+}
+- (BOOL)displayPointer:(NSEvent *)event
+{
+    xxwidgets_display_mode mode = xxwidgets_display_input_mode(widget);
+    if (mode == XXWIDGETS_DISPLAY_DISABLED || ![[self window] isKeyWindow]) return NO;
+    NSEventType type = [event type];
+    BOOL pressed = type == NSEventTypeLeftMouseDown || type == NSEventTypeRightMouseDown || type == NSEventTypeOtherMouseDown;
+    BOOL released = type == NSEventTypeLeftMouseUp || type == NSEventTypeRightMouseUp || type == NSEventTypeOtherMouseUp;
+    BOOL motion = type == NSEventTypeMouseMoved || type == NSEventTypeLeftMouseDragged ||
+                  type == NSEventTypeRightMouseDragged || type == NSEventTypeOtherMouseDragged;
+    if (!pressed && !released && !motion && type != NSEventTypeScrollWheel) return NO;
+    NSPoint location = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSRect bounds = [self bounds];
+    int inside = xxwidgets_display_position(widget, location.x - bounds.origin.x, location.y - bounds.origin.y,
+                                            bounds.size.width, bounds.size.height);
+    if (pressed || released) {
+        NSInteger button = type == NSEventTypeLeftMouseDown || type == NSEventTypeLeftMouseUp ? 0 :
+            type == NSEventTypeRightMouseDown || type == NSEventTypeRightMouseUp ? 1 : [event buttonNumber];
+        if (inside && pressed) [[self window] makeFirstResponder:self];
+        if (button >= 0 && button < 5) xxwidgets_display_button(widget, (unsigned)button + 1, pressed, inside);
+    } else if (motion && inside) xxwidgets_display_motion(widget, 0, 0, 0);
+    else if (type == NSEventTypeScrollWheel && inside) {
+        double scale = [event hasPreciseScrollingDeltas] ? 12 : 120;
+        xxwidgets_display_wheel(widget, (int)lround(-[event scrollingDeltaX] * scale), (int)lround([event scrollingDeltaY] * scale));
+    }
+    return YES;
+}
+- (void)insertText:(id)text replacementRange:(NSRange)replacement
+{
+    (void)replacement;
+    NSString *string = [text isKindOfClass:[NSAttributedString class]] ? [text string] : text;
+    if (![string isKindOfClass:[NSString class]]) return;
+    [string retain];
+    [self unmarkText];
+    xxwidgets_display_text(widget, [string UTF8String]);
+    [string release];
+}
+- (void)doCommandBySelector:(SEL)selector
+{
+    if (!xxwidgets_display_keyboard_ready(widget)) [super doCommandBySelector:selector];
+}
+- (void)setMarkedText:(id)text selectedRange:(NSRange)selection replacementRange:(NSRange)replacement
+{
+    (void)replacement;
+    if (!xxwidgets_display_keyboard_ready(widget)) return;
+    NSAttributedString *marked = [text isKindOfClass:[NSAttributedString class]] ? [text copy] :
+        [[NSAttributedString alloc] initWithString:text];
+    [displayMarked release];
+    displayMarked = marked;
+    NSUInteger length = [marked length];
+    selection.location = MIN(selection.location, length);
+    displaySelection = NSMakeRange(selection.location, MIN(selection.length, length - selection.location));
+}
+- (void)unmarkText { [displayMarked release]; displayMarked = nil; displaySelection = NSMakeRange(0, 0); }
+- (BOOL)hasMarkedText { return [displayMarked length] != 0; }
+- (NSRange)markedRange { return [self hasMarkedText] ? NSMakeRange(0, [displayMarked length]) : NSMakeRange(NSNotFound, 0); }
+- (NSRange)selectedRange { return displaySelection; }
+- (NSArray *)validAttributesForMarkedText { return @[]; }
+- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actual
+{
+    NSUInteger length = [displayMarked length];
+    if (range.location >= length || range.length > length - range.location) return nil;
+    if (actual) *actual = range;
+    return [displayMarked attributedSubstringFromRange:range];
+}
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual
+{
+    if (actual) *actual = range;
+    NSRect local = NSMakeRect(NSMinX([self bounds]), NSMinY([self bounds]), 1, 16);
+    return [[self window] convertRectToScreen:[self convertRect:local toView:nil]];
+}
+- (NSUInteger)characterIndexForPoint:(NSPoint)point { (void)point; return NSNotFound; }
 - (void)resetCursorRects {[super resetCursorRects];if(widget->kind==XXWIDGETS_SPLITTER)[self addCursorRect:[self bounds] cursor:widget->rect.height>widget->rect.width?[NSCursor resizeLeftRightCursor]:[NSCursor resizeUpDownCursor]];}
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;NSRect bounds=[self bounds];[[NSColor colorWithCalibratedWhite:0.95 alpha:1] setFill];NSRectFill(bounds);
@@ -684,10 +865,68 @@ static void cocoa_plot_draw(void *user, int kind, double x, double y, double x2,
         [[NSString stringWithUTF8String:label->text] drawAtPoint:NSMakePoint(x+label->x*w/widget->canvas_width,y+label->y*h/widget->canvas_height) withAttributes:@{NSFontAttributeName:[NSFont userFixedPitchFontOfSize:11],NSForegroundColorAttributeName:color}];}
     if(widget->value>=0){double px=x+(widget->value%widget->canvas_width)*w/widget->canvas_width,py=y+(widget->value/widget->canvas_width)*h/widget->canvas_height;[[NSColor systemRedColor]setStroke];NSFrameRectWithWidth(NSMakeRect(px,py,MAX(2,w/widget->canvas_width),MAX(2,h/widget->canvas_height)),1.5);}
 }
-- (void)mouseDown:(NSEvent *)event {[[self window]makeFirstResponder:self];NSPoint p=[self convertPoint:[event locationInWindow]fromView:nil];NSSize size=[self bounds].size;if(widget->kind==XXWIDGETS_SPLITTER)xxwidgets_splitter_input(widget,p.x,p.y,size.width,size.height);else xxwidgets_canvas_input(widget,p.x,p.y,size.width,size.height);}
-- (void)mouseDragged:(NSEvent *)event {[self mouseDown:event];}
-- (void)keyDown:(NSEvent *)event {int key=0;switch([event keyCode]){case 123:key=XXWIDGETS_KEY_LEFT;break;case 124:key=XXWIDGETS_KEY_RIGHT;break;case 125:key=XXWIDGETS_KEY_DOWN;break;case 126:key=XXWIDGETS_KEY_UP;break;case 115:key=XXWIDGETS_KEY_HOME;break;case 119:key=XXWIDGETS_KEY_END;break;case 116:key=XXWIDGETS_KEY_PAGEUP;break;case 121:key=XXWIDGETS_KEY_PAGEDOWN;break;case 36:case 76:key=13;break;default:break;}if(widget->kind==XXWIDGETS_SPLITTER?xxwidgets_splitter_key(widget,key):xxwidgets_canvas_key(widget,key))return;[super keyDown:event];}
+- (void)mouseDown:(NSEvent *)event
+{
+    if (xxwidgets_display_input_mode(widget) != XXWIDGETS_DISPLAY_DISABLED) {
+        [self displayPointer:event];
+        return;
+    }
+    [[self window] makeFirstResponder:self];
+    NSPoint location = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSSize size = [self bounds].size;
+    if (widget->kind == XXWIDGETS_SPLITTER) xxwidgets_splitter_input(widget, location.x, location.y, size.width, size.height);
+    else xxwidgets_canvas_input(widget, location.x, location.y, size.width, size.height);
+}
+- (void)mouseUp:(NSEvent *)event { if (![self displayPointer:event]) [super mouseUp:event]; }
+- (void)mouseMoved:(NSEvent *)event { if (![self displayPointer:event]) [super mouseMoved:event]; }
+- (void)mouseDragged:(NSEvent *)event { if (![self displayPointer:event]) [self mouseDown:event]; }
+- (void)rightMouseDown:(NSEvent *)event { if (![self displayPointer:event]) [super rightMouseDown:event]; }
+- (void)rightMouseUp:(NSEvent *)event { if (![self displayPointer:event]) [super rightMouseUp:event]; }
+- (void)rightMouseDragged:(NSEvent *)event { if (![self displayPointer:event]) [super rightMouseDragged:event]; }
+- (void)otherMouseDown:(NSEvent *)event { if (![self displayPointer:event]) [super otherMouseDown:event]; }
+- (void)otherMouseUp:(NSEvent *)event { if (![self displayPointer:event]) [super otherMouseUp:event]; }
+- (void)otherMouseDragged:(NSEvent *)event { if (![self displayPointer:event]) [super otherMouseDragged:event]; }
+- (void)scrollWheel:(NSEvent *)event { if (![self displayPointer:event]) [super scrollWheel:event]; }
+- (void)keyDown:(NSEvent *)event
+{
+    if ([self displayKey:event]) return;
+    if (xxwidgets_display_input_mode(widget) == XXWIDGETS_DISPLAY_DISABLED) {
+        int key = 0;
+        switch ([event keyCode]) {
+            case 123: key = XXWIDGETS_KEY_LEFT; break;
+            case 124: key = XXWIDGETS_KEY_RIGHT; break;
+            case 125: key = XXWIDGETS_KEY_DOWN; break;
+            case 126: key = XXWIDGETS_KEY_UP; break;
+            case 115: key = XXWIDGETS_KEY_HOME; break;
+            case 119: key = XXWIDGETS_KEY_END; break;
+            case 116: key = XXWIDGETS_KEY_PAGEUP; break;
+            case 121: key = XXWIDGETS_KEY_PAGEDOWN; break;
+            case 36: case 76: key = 13; break;
+            default: break;
+        }
+        if (widget->kind == XXWIDGETS_SPLITTER ? xxwidgets_splitter_key(widget, key) : xxwidgets_canvas_key(widget, key)) return;
+    }
+    [super keyDown:event];
+}
+- (void)keyUp:(NSEvent *)event { if (![self displayKey:event]) [super keyUp:event]; }
+- (void)flagsChanged:(NSEvent *)event { if (![self displayKey:event]) [super flagsChanged:event]; }
 @end
+
+static xxwidgets_status cocoa_display_capture(xxwidgets_widget *widget, int captured)
+{
+    XXWidgetsCanvas *view = widget->native;
+    return [view setDisplayCaptured:captured != 0] ? XXWIDGETS_OK : XXWIDGETS_UNAVAILABLE;
+}
+
+static void cocoa_reset_window_display(xxwidgets_widget *window)
+{
+    if (!window || window->kind != XXWIDGETS_WINDOW) return;
+    for (xxwidgets_widget *widget = window->app->widgets; widget; widget = widget->next) {
+        if (xxwidgets_display_input_mode(widget) == XXWIDGETS_DISPLAY_DISABLED) continue;
+        XXWidgetsCanvas *view = widget->native;
+        if ([view window] == window->native) [view resetDisplayInput];
+    }
+}
 
 @interface XXWidgetsEntropyPlot : NSView {
 @public
@@ -2050,8 +2289,21 @@ static void cocoa_tree_expansion(xxwidgets_widget *widget, NSNotification *notif
 - (BOOL)windowShouldClose:(id)sender
 {
     (void)sender;
+    cocoa_reset_window_display(widget);
     if (widget && widget->enabled && !widget->app->syncing) xxwidgets_emit(widget, XXWIDGETS_EVENT_CLOSE, 0);
     return NO;
+}
+
+- (void)windowDidResignKey:(NSNotification *)notification
+{
+    (void)notification;
+    cocoa_reset_window_display(widget);
+}
+
+- (void)windowWillClose:(NSNotification *)notification
+{
+    (void)notification;
+    cocoa_reset_window_display(widget);
 }
 
 - (void)windowDidResize:(NSNotification *)notification
@@ -2661,6 +2913,21 @@ static void cocoa_shutdown_backend(xxwidgets_app *app)
     }
 }
 
+static int cocoa_display_event(xxwidgets_app *app, NSEvent *event)
+{
+    NSWindow *window = [event window];
+    NSEventType type = [event type];
+    if (!window && (type == NSEventTypeKeyDown || type == NSEventTypeKeyUp || type == NSEventTypeFlagsChanged))
+        window = [NSApp keyWindow];
+    NSResponder *responder = [window firstResponder];
+    if (![responder isKindOfClass:[XXWidgetsCanvas class]]) return 0;
+    XXWidgetsCanvas *view = (XXWidgetsCanvas *)responder;
+    if (!view->widget || view->widget->app != app) return 0;
+    if ([view displayKey:event]) return 1;
+    return app->display_capture_widget == view->widget &&
+           xxwidgets_display_input_mode(view->widget) == XXWIDGETS_DISPLAY_ABSOLUTE && [view displayPointer:event];
+}
+
 static int cocoa_shortcut(xxwidgets_app *app, NSEvent *event)
 {
     xxwidgets_widget *window;
@@ -2731,6 +2998,11 @@ static xxwidgets_status cocoa_poll_backend(xxwidgets_app *app, int timeout_ms)
             NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until
                 inMode:NSDefaultRunLoopMode dequeue:YES];
             if (!event) break;
+            if (cocoa_display_event(app, event)) {
+                ++processed;
+                if (timeout_ms > 0 && [deadline timeIntervalSinceNow] <= 0) break;
+                continue;
+            }
             if (app->modal_window && [event type] == NSEventTypeKeyDown &&
                 [event window] == app->modal_window->native && [event keyCode] == 53)
                 xxwidgets_emit(app->modal_window, XXWIDGETS_EVENT_CLOSE, 0);
@@ -3803,6 +4075,7 @@ static xxwidgets_status cocoa_focus_backend(xxwidgets_widget *widget)
 {
     @autoreleasepool {
         NSWindow *window = widget->parent ? widget->parent->native : widget->native;
+        if (xxwidgets_display_input_mode(widget) != XXWIDGETS_DISPLAY_DISABLED) window = [(NSView *)widget->native window];
         [window makeKeyAndOrderFront:nil];
         if (widget->kind != XXWIDGETS_WINDOW && ![window makeFirstResponder:widget->native])
             return XXWIDGETS_PLATFORM_ERROR;
@@ -3819,6 +4092,11 @@ static xxwidgets_status cocoa_focus_backend(xxwidgets_widget *widget)
 static int cocoa_has_focus(const xxwidgets_widget *widget)
 {
     @autoreleasepool {
+        if (xxwidgets_display_input_mode(widget) != XXWIDGETS_DISPLAY_DISABLED) {
+            NSView *display = widget->native;
+            NSWindow *owner = [display window];
+            return [owner isKeyWindow] && [owner firstResponder] == display;
+        }
         NSWindow *window = widget->parent ? widget->parent->native : widget->native;
         if (!window || !widget->visible || !widget->enabled || (widget->parent && (!widget->parent->visible || !widget->parent->enabled))) return 0;
         if (widget->kind == XXWIDGETS_WINDOW) return [window isKeyWindow] ? 1 : 0;
@@ -4331,5 +4609,6 @@ const xxwidgets_backend_ops xxwidgets_native_ops = {
     cocoa_set_tooltip,
     cocoa_metrics, cocoa_measure, cocoa_place, cocoa_native_frame, cocoa_minimum_frame,
     cocoa_supports_kind, cocoa_set_icon,
-    NULL /* begin_update: AppKit coalesces redraws until the next display pass */, NULL /* end_update */
+    NULL /* begin_update: AppKit coalesces redraws until the next display pass */, NULL /* end_update */,
+    cocoa_display_capture, 0 /* display_relative */
 };

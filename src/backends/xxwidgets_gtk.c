@@ -146,6 +146,8 @@ typedef struct gtk_widget_state {
     int has_preview;
     GtkAdjustment *die_vertical, *die_horizontal; /* Owned by native scrollbars. */
     GtkIMContext *die_im;
+    GtkIMContext *display_im;
+    GObject *display_grab;
     GtkWidget *die_menu; /* The right-click menu, made on first use (gtk_die_menu). */
     int die_adjusting, die_dragging, die_cell_width, die_cell_height, die_gutter;
     size_t die_rows, die_columns;
@@ -2234,14 +2236,17 @@ static void table_activated(GtkTreeView *native, GtkTreePath *path, GtkTreeViewC
 }
 
 static gboolean gtk_die_key(GtkWidget *, GdkEventKey *, gpointer);
+static gboolean gtk_canvas_display_key(GtkWidget *, GdkEventKey *, gpointer);
 static gboolean window_shortcut(GtkWidget *native, GdkEventKey *event, gpointer data)
 {
     xxwidgets_widget *window = data;
     GtkWidget *focused = gtk_window_get_focus(GTK_WINDOW(native));
     unsigned int key, modifiers;
-    for (xxwidgets_widget *candidate = window->app->widgets; candidate; candidate = candidate->next)
-        if (candidate->parent == window && candidate->kind == XXWIDGETS_DIE_SIGNATURE_EDIT && candidate->native == focused && gtk_die_key(focused, event, candidate))
-            return TRUE;
+    for (xxwidgets_widget *candidate = window->app->widgets; candidate; candidate = candidate->next) {
+        if (candidate->native != focused) continue;
+        if (candidate->kind == XXWIDGETS_DIE_SIGNATURE_EDIT && gtk_die_key(focused, event, candidate)) return TRUE;
+        if (gtk_canvas_display_key(focused, event, candidate)) return TRUE;
+    }
     if (!gtk_key_input(event, &key, &modifiers)) return FALSE;
     return xxwidgets_shortcut_dispatch(data, key, modifiers);
 }
@@ -2704,10 +2709,174 @@ static gboolean gtk_canvas_paint(GtkWidget *native, cairo_t *cr, gpointer data)
     }
     return FALSE;
 }
+static xxwidgets_status gtk_display_capture(xxwidgets_widget *widget, int captured)
+{
+    gtk_widget_state *state = widget->platform;
+    if (!captured) {
+        if (state->display_grab) {
+            GObject *grab = state->display_grab;
+            state->display_grab = NULL;
+#if GTK_CHECK_VERSION(3, 20, 0)
+            gdk_seat_ungrab(GDK_SEAT(grab));
+#else
+            gdk_device_ungrab(GDK_DEVICE(grab), GDK_CURRENT_TIME);
+#endif
+            g_object_unref(grab);
+        }
+        if (state->display_im) gtk_im_context_reset(state->display_im);
+        return XXWIDGETS_OK;
+    }
+    if (xxwidgets_display_input_mode(widget) == XXWIDGETS_DISPLAY_KEYBOARD) return XXWIDGETS_OK;
+    GtkWidget *native = widget->native;
+    GdkWindow *window = gtk_widget_get_window(native);
+    if (!window || !gtk_widget_get_mapped(native)) return XXWIDGETS_UNAVAILABLE;
+    GdkDisplay *display = gtk_widget_get_display(native);
+#if GTK_CHECK_VERSION(3, 20, 0)
+    GdkSeat *seat = gdk_display_get_default_seat(display);
+    if (!seat || gdk_seat_grab(seat, window, GDK_SEAT_CAPABILITY_POINTER, FALSE, NULL, NULL, NULL, NULL) != GDK_GRAB_SUCCESS)
+        return XXWIDGETS_UNAVAILABLE;
+    state->display_grab = G_OBJECT(g_object_ref(seat));
+#else
+    GdkDevice *pointer = gdk_device_manager_get_client_pointer(gdk_display_get_device_manager(display));
+    if (!pointer || gdk_device_grab(pointer, window, GDK_OWNERSHIP_WINDOW, FALSE,
+                                    GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK | GDK_SCROLL_MASK,
+                                    NULL, GDK_CURRENT_TIME) != GDK_GRAB_SUCCESS) return XXWIDGETS_UNAVAILABLE;
+    state->display_grab = G_OBJECT(g_object_ref(pointer));
+#endif
+    return XXWIDGETS_OK;
+}
+
+static unsigned gtk_display_usage(unsigned code)
+{
+    /* XKB's common evdev layout places Linux key codes eight slots higher. */
+    if (code < 8) return 0;
+    code -= 8;
+    if (code < 89) return xxwidgets_display_pc_usage(code, 0);
+    if (code >= 183 && code <= 194) return 0x68 + code - 183;
+    switch (code) {
+        case 96: return 0x58; /* Keypad Enter */
+        case 97: return 0xe4;
+        case 98: return 0x54;
+        case 99: return 0x46;
+        case 100: return 0xe6;
+        case 102: return 0x4a;
+        case 103: return 0x52;
+        case 104: return 0x4b;
+        case 105: return 0x50;
+        case 106: return 0x4f;
+        case 107: return 0x4d;
+        case 108: return 0x51;
+        case 109: return 0x4e;
+        case 110: return 0x49;
+        case 111: return 0x4c;
+        case 119: return 0x48;
+        case 125: return 0xe3;
+        case 126: return 0xe7;
+        case 127: return 0x65;
+        default: return 0;
+    }
+}
+
+static void gtk_display_text(GtkIMContext *im, gchar *text, gpointer data)
+{
+    (void)im;
+    xxwidgets_display_text(data, text);
+}
+
+static gboolean gtk_canvas_display_key(GtkWidget *native, GdkEventKey *event, gpointer data)
+{
+    xxwidgets_widget *widget = data;
+    if (xxwidgets_display_input_mode(widget) == XXWIDGETS_DISPLAY_DISABLED) return FALSE;
+    gtk_widget_state *state = widget->platform;
+    GdkKeymap *keymap = gdk_keymap_get_for_display(gtk_widget_get_display(native));
+    unsigned locks = (gdk_keymap_get_caps_lock_state(keymap) ? XXWIDGETS_DISPLAY_MOD_CAPS_LOCK : 0) |
+                     (gdk_keymap_get_num_lock_state(keymap) ? XXWIDGETS_DISPLAY_MOD_NUM_LOCK : 0);
+#if GTK_CHECK_VERSION(3, 18, 0)
+    if (gdk_keymap_get_scroll_lock_state(keymap)) locks |= XXWIDGETS_DISPLAY_MOD_SCROLL_LOCK;
+#endif
+    xxwidgets_display_locks(widget, locks);
+    int handled = xxwidgets_display_key(widget, gtk_display_usage(event->hardware_keycode), event->type == GDK_KEY_PRESS, 0);
+    if (handled != 1) return handled != 0;
+    if (!state->display_im) {
+        state->display_im = gtk_im_multicontext_new();
+        g_signal_connect(state->display_im, "commit", G_CALLBACK(gtk_display_text), widget);
+        gtk_im_context_set_client_window(state->display_im, gtk_widget_get_window(native));
+        gtk_im_context_focus_in(state->display_im);
+    }
+    gtk_im_context_filter_keypress(state->display_im, event);
+    return TRUE;
+}
+
+static gboolean gtk_canvas_display_focus(GtkWidget *native, GdkEventFocus *event, gpointer data)
+{
+    xxwidgets_widget *widget = data;
+    gtk_widget_state *state = widget->platform;
+    if (!event->in) xxwidgets_display_reset(widget);
+    if (state->display_im) {
+        if (event->in) {
+            gtk_im_context_set_client_window(state->display_im, gtk_widget_get_window(native));
+            gtk_im_context_focus_in(state->display_im);
+        } else {
+            gtk_im_context_focus_out(state->display_im);
+            gtk_im_context_reset(state->display_im);
+        }
+    }
+    return FALSE;
+}
+
+static gboolean gtk_canvas_display_grab_broken(GtkWidget *native, GdkEventGrabBroken *event, gpointer data)
+{
+    (void)native;
+    xxwidgets_widget *widget = data;
+    gtk_widget_state *state = widget->platform;
+    if (state->display_grab && !event->keyboard && !event->implicit) {
+        /* Our grab already ended. Leave a new native owner alone. */
+        g_clear_object(&state->display_grab);
+        xxwidgets_display_reset(widget);
+    }
+    return FALSE;
+}
+
+static int gtk_canvas_display_position(GtkWidget *native, xxwidgets_widget *widget, double x, double y)
+{
+    return xxwidgets_display_position(widget, x, y, gtk_widget_get_allocated_width(native), gtk_widget_get_allocated_height(native));
+}
+
+static gboolean gtk_canvas_display_scroll(GtkWidget *native, GdkEventScroll *event, gpointer data)
+{
+    xxwidgets_widget *widget = data;
+    if (xxwidgets_display_input_mode(widget) == XXWIDGETS_DISPLAY_DISABLED) return FALSE;
+    double dx = 0, dy = 0;
+    if (gtk_canvas_display_position(native, widget, event->x, event->y)) {
+        if (!gdk_event_get_scroll_deltas((const GdkEvent *)event, &dx, &dy)) {
+            if (event->direction == GDK_SCROLL_UP) dy = -1;
+            else if (event->direction == GDK_SCROLL_DOWN) dy = 1;
+            else if (event->direction == GDK_SCROLL_LEFT) dx = -1;
+            else if (event->direction == GDK_SCROLL_RIGHT) dx = 1;
+        }
+        xxwidgets_display_wheel(widget, (int)lround(dx * 120), (int)lround(-dy * 120));
+    }
+    return TRUE;
+}
+
 static gboolean gtk_canvas_pointer(GtkWidget *native, GdkEventButton *event, gpointer data)
 {
-    if (event->button != 1) return FALSE;
     xxwidgets_widget *w = data;
+    if (xxwidgets_display_input_mode(w) != XXWIDGETS_DISPLAY_DISABLED) {
+        unsigned button = event->button;
+        int pressed = event->type == GDK_BUTTON_PRESS;
+        if (!pressed && event->type != GDK_BUTTON_RELEASE) return TRUE;
+        int inside = gtk_canvas_display_position(native, w, event->x, event->y);
+        if (pressed && inside) gtk_widget_grab_focus(native);
+        if (button == 2) button = 3;
+        else if (button == 3) button = 2;
+        else if (button == 8 || button == 9) button -= 4;
+        else if (button != 1) return TRUE;
+        xxwidgets_display_button(w, button, pressed, inside);
+        return TRUE;
+    }
+    if (event->type == GDK_BUTTON_RELEASE) return FALSE;
+    if (event->button != 1) return FALSE;
     gtk_widget_grab_focus(native);
     if (w->kind == XXWIDGETS_SPLITTER) xxwidgets_splitter_input(w, event->x, event->y, gtk_widget_get_allocated_width(native), gtk_widget_get_allocated_height(native));
     else xxwidgets_canvas_input(w, event->x, event->y, gtk_widget_get_allocated_width(native), gtk_widget_get_allocated_height(native));
@@ -2715,17 +2884,22 @@ static gboolean gtk_canvas_pointer(GtkWidget *native, GdkEventButton *event, gpo
 }
 static gboolean gtk_canvas_motion(GtkWidget *native, GdkEventMotion *event, gpointer data)
 {
-    if (!(event->state & GDK_BUTTON1_MASK)) return FALSE;
     xxwidgets_widget *w = data;
+    if (xxwidgets_display_input_mode(w) != XXWIDGETS_DISPLAY_DISABLED) {
+        if (gtk_canvas_display_position(native, w, event->x, event->y)) xxwidgets_display_motion(w, 0, 0, 0);
+        return TRUE;
+    }
+    if (!(event->state & GDK_BUTTON1_MASK)) return FALSE;
     if (w->kind == XXWIDGETS_SPLITTER) xxwidgets_splitter_input(w, event->x, event->y, gtk_widget_get_allocated_width(native), gtk_widget_get_allocated_height(native));
     else xxwidgets_canvas_input(w, event->x, event->y, gtk_widget_get_allocated_width(native), gtk_widget_get_allocated_height(native));
     return TRUE;
 }
 static gboolean gtk_canvas_key(GtkWidget *native, GdkEventKey *event, gpointer data)
 {
-    (void)native;
     unsigned key = 0, mods = 0;
     xxwidgets_widget *w = data;
+    if (xxwidgets_display_input_mode(w) != XXWIDGETS_DISPLAY_DISABLED) return gtk_canvas_display_key(native, event, data);
+    if (event->type != GDK_KEY_PRESS) return FALSE;
     if (!gtk_key_input(event, &key, &mods)) return FALSE;
     return w->kind == XXWIDGETS_SPLITTER ? xxwidgets_splitter_key(w, (int)key) : xxwidgets_canvas_key(w, (int)key);
 }
@@ -3257,11 +3431,19 @@ static xxwidgets_status gtk_create_backend(xxwidgets_widget *widget)
         case XXWIDGETS_SPLITTER:
             native = gtk_drawing_area_new();
             gtk_widget_set_can_focus(native, TRUE);
-            gtk_widget_add_events(native, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK | GDK_KEY_PRESS_MASK);
+            gtk_widget_add_events(native, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK |
+                                          GDK_KEY_PRESS_MASK | GDK_KEY_RELEASE_MASK | GDK_FOCUS_CHANGE_MASK |
+                                          GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
             g_signal_connect(native, "draw", G_CALLBACK(gtk_canvas_paint), widget);
             g_signal_connect(native, "button-press-event", G_CALLBACK(gtk_canvas_pointer), widget);
+            g_signal_connect(native, "button-release-event", G_CALLBACK(gtk_canvas_pointer), widget);
             g_signal_connect(native, "motion-notify-event", G_CALLBACK(gtk_canvas_motion), widget);
             g_signal_connect(native, "key-press-event", G_CALLBACK(gtk_canvas_key), widget);
+            g_signal_connect(native, "key-release-event", G_CALLBACK(gtk_canvas_key), widget);
+            g_signal_connect(native, "focus-in-event", G_CALLBACK(gtk_canvas_display_focus), widget);
+            g_signal_connect(native, "focus-out-event", G_CALLBACK(gtk_canvas_display_focus), widget);
+            g_signal_connect(native, "grab-broken-event", G_CALLBACK(gtk_canvas_display_grab_broken), widget);
+            g_signal_connect(native, "scroll-event", G_CALLBACK(gtk_canvas_display_scroll), widget);
             break;
         case XXWIDGETS_ENTROPY_PLOT:
             native = gtk_drawing_area_new();
@@ -3543,6 +3725,11 @@ static void gtk_destroy_backend(xxwidgets_widget *widget)
         g_signal_handlers_disconnect_by_data(state->die_im, widget);
         gtk_im_context_set_client_window(state->die_im, NULL);
         g_object_unref(state->die_im);
+    }
+    if (state->display_im) {
+        g_signal_handlers_disconnect_by_data(state->display_im, widget);
+        gtk_im_context_set_client_window(state->display_im, NULL);
+        g_object_unref(state->display_im);
     }
     if (state->die_dragging && native) gtk_grab_remove(native);
     if (state->die_menu) {
@@ -4652,4 +4839,6 @@ const xxwidgets_backend_ops xxwidgets_native_ops = {"GTK3",
                                                     gtk_supports_kind,
                                                     gtk_set_icon,
                                                     NULL /* begin_update: nothing to batch */,
-                                                    NULL /* end_update */};
+                                                    NULL /* end_update */,
+                                                    gtk_display_capture,
+                                                    0};

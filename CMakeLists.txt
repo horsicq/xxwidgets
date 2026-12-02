@@ -327,6 +327,7 @@ set(_xxwidgets_widget_sources
     src/xxwidgets_debugger/xxwidgets_debugger_arm32.c
     src/xxwidgets_debugger/xxwidgets_debugger_arm64.c
     src/xxwidgets_canvas.c
+    src/xxwidgets_display.c
     src/xxwidgets_imageview.c
     src/xxwidgets_hash.c
     src/xxwidgets_hash_dialog.c
@@ -805,6 +806,13 @@ if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
                 add_test(NAME xxwidgets_frames_gtk
                     COMMAND "${XXWIDGETS_XVFB_RUN}" -a -s "-screen 0 1600x1200x24" $<TARGET_FILE:xxwidgets_frames_gtk_tests>)
                 set_tests_properties(xxwidgets_frames_gtk PROPERTIES TIMEOUT 60)
+                add_executable(xxwidgets_display_gtk_tests tests/test_display_gtk.c)
+                target_link_libraries(xxwidgets_display_gtk_tests PRIVATE xxwidgets::xxwidgets PkgConfig::XXWIDGETS_GTK3)
+                target_compile_features(xxwidgets_display_gtk_tests PRIVATE c_std_11)
+                add_test(NAME xxwidgets_display_gtk
+                    COMMAND "${CMAKE_COMMAND}" -E env --unset=DISPLAY --unset=WAYLAND_DISPLAY GDK_BACKEND=x11
+                        "${XXWIDGETS_XVFB_RUN}" -a $<TARGET_FILE:xxwidgets_display_gtk_tests>)
+                set_tests_properties(xxwidgets_display_gtk PROPERTIES TIMEOUT 20)
                 add_executable(xxwidgets_die_main_panel_gtk_tests tests/test_die_main_panel_gtk.c)
                 target_include_directories(xxwidgets_die_main_panel_gtk_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
                 target_link_libraries(xxwidgets_die_main_panel_gtk_tests PRIVATE xxwidgets::xxwidgets PkgConfig::XXWIDGETS_GTK3)
@@ -961,6 +969,11 @@ if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
             add_test(NAME xxwidgets_codepages COMMAND xxwidgets_codepage_tests)
         endif()
         if(_xxwidgets_native STREQUAL "cocoa")
+            add_executable(xxwidgets_display_cocoa_tests tests/test_display_cocoa.m)
+            target_compile_options(xxwidgets_display_cocoa_tests PRIVATE -fno-objc-arc)
+            target_link_libraries(xxwidgets_display_cocoa_tests PRIVATE xxwidgets::xxwidgets "-framework AppKit")
+            add_test(NAME xxwidgets_display_cocoa COMMAND xxwidgets_display_cocoa_tests)
+            set_tests_properties(xxwidgets_display_cocoa PROPERTIES TIMEOUT 20 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
             add_executable(xxwidgets_cocoa_widgets_tests tests/test_cocoa_widgets.m)
             target_compile_options(xxwidgets_cocoa_widgets_tests PRIVATE -fno-objc-arc)
             target_include_directories(xxwidgets_cocoa_widgets_tests PRIVATE "${XXWIDGETS_XXFCLIB_DIR}/include")
@@ -985,6 +998,11 @@ if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
                 PROPERTIES RESOURCE_LOCK xxwidgets_macos_display)
         endif()
         if(_xxwidgets_native STREQUAL "win32")
+            add_executable(xxwidgets_display_win32_tests tests/test_display_win32.c)
+            target_link_libraries(xxwidgets_display_win32_tests PRIVATE xxwidgets::xxwidgets user32)
+            target_compile_features(xxwidgets_display_win32_tests PRIVATE c_std_11)
+            add_test(NAME xxwidgets_display_win32 COMMAND xxwidgets_display_win32_tests)
+            set_tests_properties(xxwidgets_display_win32 PROPERTIES TIMEOUT 20 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
             add_executable(xxwidgets_win32_tests tests/test_win32.c)
             target_include_directories(xxwidgets_win32_tests PRIVATE "${XXWIDGETS_XXFCLIB_DIR}/include")
             target_compile_definitions(xxwidgets_win32_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

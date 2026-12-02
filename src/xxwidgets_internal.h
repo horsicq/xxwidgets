@@ -32,6 +32,7 @@
 #include "xxwidgets/xxwidgets_font_options.h"
 #include "xxwidgets/xxwidgets_disasm_options.h"
 #include "xxwidgets/xxwidgets_canvas.h"
+#include "xxwidgets/xxwidgets_display.h"
 #include "die_engine/xxwidgets_die_signature_edit_internal.h"
 #include "xxwidgets/xxwidget_systemprocessesviewer.h"
 
@@ -113,6 +114,8 @@ typedef struct xxwidgets_backend_ops {
      * update depth goes 0 -> 1, end (repaint once) when it returns to 0. */
     xxwidgets_status (*begin_update)(xxwidgets_widget *window);
     xxwidgets_status (*end_update)(xxwidgets_widget *window);
+    xxwidgets_status (*display_capture)(xxwidgets_widget *widget, int captured);
+    int display_relative;
 } xxwidgets_backend_ops;
 
 #define XXWIDGETS_ABOUT_ITEMS_MAX 64
@@ -149,6 +152,7 @@ struct xxwidgets_app {
     int create_hidden;
     xxwidgets_widget *modal_window;
     xxwidgets_widget *modal_default;
+    xxwidgets_widget *display_capture_widget;
     xxwidgets_font_options font_options;
     xxwidgets_disasm_options disasm_options;
     int save_backup;
@@ -291,10 +295,12 @@ struct xxwidgets_widget {
     uint64_t entropy_revision;
     uint32_t *canvas_pixels;
     unsigned int canvas_width, canvas_height;
+    unsigned int canvas_aspect_num, canvas_aspect_den;
     uint64_t canvas_revision;
     xxwidgets_canvas_label *canvas_labels;
     size_t canvas_label_count;
     struct xxwidgets_imageview *imageview; /* CANVAS turned into an image view (owned). */
+    struct xxwidgets_display_state *display;
     int value;
     int visible;
     int enabled;
@@ -332,6 +338,19 @@ void xxwidgets_frames_dispose(xxwidgets_widget *widget);
 void xxwidgets_focus_after_hide(xxwidgets_widget *widget);
 
 void xxwidgets_canvas_dispose(xxwidgets_widget *);
+void xxwidgets_display_dispose(xxwidgets_widget *);
+void xxwidgets_display_reset(xxwidgets_widget *);
+void xxwidgets_display_reset_unavailable(xxwidgets_app *);
+xxwidgets_display_mode xxwidgets_display_input_mode(const xxwidgets_widget *);
+int xxwidgets_display_keyboard_ready(const xxwidgets_widget *);
+int xxwidgets_display_key(xxwidgets_widget *, unsigned usage, int pressed, int repeat);
+unsigned xxwidgets_display_pc_usage(unsigned scan, int extended);
+void xxwidgets_display_locks(xxwidgets_widget *, unsigned locks);
+void xxwidgets_display_text(xxwidgets_widget *, const char *text);
+int xxwidgets_display_position(xxwidgets_widget *, double x, double y, double width, double height);
+void xxwidgets_display_motion(xxwidgets_widget *, int relative, int dx, int dy);
+void xxwidgets_display_button(xxwidgets_widget *, unsigned button, int pressed, int inside);
+void xxwidgets_display_wheel(xxwidgets_widget *, int dx, int dy);
 void xxwidgets_canvas_fit(const xxwidgets_widget *, double, double, double *, double *, double *, double *);
 void xxwidgets_canvas_input(xxwidgets_widget *, double, double, double, double);
 int xxwidgets_canvas_key(xxwidgets_widget *, int);
