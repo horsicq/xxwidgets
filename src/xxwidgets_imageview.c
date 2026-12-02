@@ -91,12 +91,16 @@ xxwidgets_status xxwidgets_imageview_set_image(xxwidgets_widget *w, const xxwidg
     uint8_t *copy = NULL;
     if (!v) return XXWIDGETS_INVALID_ARGUMENT;
     if (img) {
-        size_t stride = img->stride ? img->stride : (size_t)img->width * 4;
-        if (!img->rgba || !img->width || !img->height || img->width > 65535 || img->height > 65535 || stride < (size_t)img->width * 4)
+        if (!img->rgba || !img->width || !img->height || img->width > 65535 || img->height > 65535)
             return XXWIDGETS_INVALID_ARGUMENT;
-        copy = malloc((size_t)img->width * img->height * 4);
+        size_t row_bytes = (size_t)img->width * 4;
+        size_t stride = img->stride ? img->stride : row_bytes;
+        /* The last source row must fit, including its pixels. The packed copy
+         * fits within the same span because stride is at least row_bytes. */
+        if (stride < row_bytes || img->height - 1 > (SIZE_MAX - row_bytes) / stride) return XXWIDGETS_INVALID_ARGUMENT;
+        copy = malloc(row_bytes * img->height);
         if (!copy) return XXWIDGETS_OUT_OF_MEMORY;
-        for (unsigned y = 0; y < img->height; ++y) memcpy(copy + (size_t)y * img->width * 4, img->rgba + (size_t)y * stride, (size_t)img->width * 4);
+        for (unsigned y = 0; y < img->height; ++y) memcpy(copy + y * row_bytes, img->rgba + y * stride, row_bytes);
     }
     free(v->rgba);
     v->rgba = copy;

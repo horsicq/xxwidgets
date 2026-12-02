@@ -170,16 +170,11 @@ set(_xxwidgets_slice_objects
     $<TARGET_OBJECTS:xxwidgets_threads>
     $<TARGET_OBJECTS:xxwidgets_scan_colors>
     $<TARGET_OBJECTS:xxwidgets_codepages>)
-set(_xxwidgets_use_xxfclib OFF)
-if(XXWIDGETS_USE_XXFCLIB_TARGET)
-    if(NOT TARGET xxfclib::xxfclib)
-        message(FATAL_ERROR "XXWIDGETS_USE_XXFCLIB_TARGET needs an xxfclib::xxfclib target added before xxwidgets")
-    endif()
-    set(_xxwidgets_use_xxfclib ON)
-    set(_xxwidgets_slice_objects)
+if(XXWIDGETS_USE_XXFCLIB_TARGET AND NOT TARGET xxfclib::xxfclib)
+    message(FATAL_ERROR "XXWIDGETS_USE_XXFCLIB_TARGET needs an xxfclib::xxfclib target added before xxwidgets")
 endif()
-add_library(xxwidgets
-    ${_xxwidgets_slice_objects}
+
+set(_xxwidgets_widget_sources
     include/xxwidgets/xxwidgets.h
     include/xxwidgets/xxwidgets_translation.h
     include/xxwidgets/die_engine/xxwidgets_die_signature_edit.h
@@ -303,7 +298,6 @@ add_library(xxwidgets
     src/xxwidgets_table_filter.c
     src/xxwidgets_table.c
     src/xxwidgets_process.c
-    src/xxwidgets_disk_write.c
     src/xxwidgets_file_options.c
     src/xxwidget_systemprocessesviewer.c
     src/xxwidget_systemprocessesviewer_hexview.c
@@ -354,6 +348,10 @@ add_library(xxwidgets
     src/xxwidgets_context_options.c
     src/xxwidgets_optimization_options.c
     src/xxwidgets_options_pages.c
+)
+add_library(xxwidgets
+    ${_xxwidgets_widget_sources}
+    src/xxwidgets_disk_write.c
     src/backends/xxwidgets_tui.c
     ${_xxwidgets_backend_source}
 )
@@ -370,16 +368,17 @@ target_include_directories(xxwidgets
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     PRIVATE src "${XXWIDGETS_XXFCLIB_DIR}/include"
 )
-if(_xxwidgets_use_xxfclib)
+if(XXWIDGETS_USE_XXFCLIB_TARGET)
     target_compile_definitions(xxwidgets PRIVATE XXWIDGETS_BUILDING_LIBRARY)
     target_link_libraries(xxwidgets PUBLIC $<BUILD_INTERFACE:xxfclib::xxfclib>)
 else()
+    target_sources(xxwidgets PRIVATE ${_xxwidgets_slice_objects})
     target_compile_definitions(xxwidgets PRIVATE XXWIDGETS_BUILDING_LIBRARY XXFC_STATIC)
 endif()
 if(NOT _xxwidgets_native STREQUAL "none")
     target_compile_definitions(xxwidgets PRIVATE XXWIDGETS_HAS_NATIVE)
 endif()
-if(NOT BUILD_SHARED_LIBS AND _xxwidgets_use_xxfclib)
+if(NOT BUILD_SHARED_LIBS AND XXWIDGETS_USE_XXFCLIB_TARGET)
     target_compile_definitions(xxwidgets PUBLIC XXWIDGETS_STATIC)
 elseif(NOT BUILD_SHARED_LIBS)
     target_compile_definitions(xxwidgets PUBLIC XXWIDGETS_STATIC XXFC_STATIC)
@@ -827,80 +826,68 @@ if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
                 endif()
             endif()
         endif()
-        # Deterministic API/lifecycle tests don't require a display or terminal.
-        add_executable(xxwidgets_core_tests
-            $<TARGET_OBJECTS:xxwidgets_io>
-            $<TARGET_OBJECTS:xxwidgets_history>
-            $<TARGET_OBJECTS:xxwidgets_translation>
-            $<TARGET_OBJECTS:xxwidgets_threads>
-            $<TARGET_OBJECTS:xxwidgets_scan_colors>
-    $<TARGET_OBJECTS:xxwidgets_codepages>
-            tests/test_core.c
-            tests/test_translation.c
-            tests/test_hex_resize.c
-            tests/test_geometry.c
-            src/xxwidgets.c
-            src/xxwidgets_frames.c
-            src/xxwidgets_layout.c
-            src/xxwidgets_icons.c
-            src/xxwidgets_icons_data.c
-            src/xxwidgets_modality.c
-            src/xxwidgets_translation.c
-            src/xxwidgets_edit.c
-            src/xxwidgets_window.c
-            src/xxwidgets_menu.c
-            src/xxwidgets_listbox.c
-            src/xxwidgets_archiveview.c
-            src/xxwidgets_hex_options.c
-            src/xxwidgets_hexview.c
-            src/xxwidgets_hex_edit.c
-            src/xxwidgets_hex_paste.c
-            src/xxwidgets_hex_cut.c
-            src/xxwidgets_hex_columns.c
-            src/xxwidgets_archivebrowser.c
-            src/xxwidgets_dialog.c
-            src/xxwidgets_about.c
-            src/xxwidgets_combobox.c)
-        target_sources(xxwidgets_core_tests PRIVATE src/xxwidgets_process.c tests/test_process.c)
-        target_sources(xxwidgets_core_tests PRIVATE tests/test_window_modality.c)
-        target_sources(xxwidgets_core_tests PRIVATE src/xxwidget_systemprocessesviewer.c src/xxwidget_systemprocessesviewer_hexview.c ${_xxwidgets_process_memory_source} src/platform/xxwidget_systemprocessesviewer_platform.c ${_xxwidgets_process_dump_source} tests/test_systemprocessesviewer.c)
-        target_sources(xxwidgets_core_tests PRIVATE src/xxwidget_binaryviewer.c src/xxwidget_resourcesviewer.c src/xxwidget_importsviewer.c src/xxwidget_exportsviewer.c src/xxwidget_symbolsviewer.c tests/test_binaryviewers.c)
-        if(APPLE)
-            target_compile_definitions(xxwidgets_core_tests PRIVATE _DARWIN_C_SOURCE)
-        endif()
+        # Each executable supplies its own backend. Build the portable widget
+        # code once, with the deterministic process clock used by these tests.
+        add_library(xxwidgets_test_runtime STATIC ${_xxwidgets_widget_sources} ${_xxwidgets_slice_objects})
+        target_include_directories(xxwidgets_test_runtime PUBLIC include src "${XXWIDGETS_XXFCLIB_DIR}/include")
+        target_compile_features(xxwidgets_test_runtime PUBLIC c_std_11)
+        target_compile_definitions(xxwidgets_test_runtime PUBLIC XXWIDGETS_STATIC XXFC_STATIC PRIVATE XXWIDGETS_TEST_CLOCK)
+        target_link_libraries(xxwidgets_test_runtime PUBLIC ${XXIO_LIBRARIES} Threads::Threads)
         if(WIN32)
-            target_link_libraries(xxwidgets_core_tests PRIVATE shell32 ole32)
+            target_link_libraries(xxwidgets_test_runtime PUBLIC shell32 ole32 advapi32 user32)
+        elseif(UNIX)
+            target_compile_definitions(xxwidgets_test_runtime PUBLIC _POSIX_C_SOURCE=200809L)
+            target_link_libraries(xxwidgets_test_runtime PUBLIC m)
+            if(APPLE)
+                target_compile_definitions(xxwidgets_test_runtime PUBLIC _DARWIN_C_SOURCE)
+            endif()
         endif()
-        target_link_libraries(xxwidgets_core_tests PRIVATE ${XXIO_LIBRARIES} Threads::Threads)
-        target_sources(xxwidgets_core_tests PRIVATE src/xxwidgets_font_options.c
-            src/xxwidgets_disasm_options.c src/xxwidgets_file_options.c tests/test_listing_options.c)
+        if(XXWIDGETS_BUILD_SETTINGS)
+            target_sources(xxwidgets_test_runtime PRIVATE src/xxwidgets_settings.c)
+            target_link_libraries(xxwidgets_test_runtime PUBLIC xxwidgets_xxsettings)
+            target_compile_definitions(xxwidgets_test_runtime PUBLIC XXWIDGETS_WITH_SETTINGS)
+        endif()
+        if(MSVC)
+            target_compile_options(xxwidgets_test_runtime PUBLIC /utf-8)
+        endif()
+
+        function(xxwidgets_add_mock_test target)
+            # The core suite injects a disk clock and join hook into this source.
+            add_executable(${target} ${ARGN} src/xxwidgets_disk_write.c)
+            target_link_libraries(${target} PRIVATE xxwidgets_test_runtime)
+        endfunction()
+        xxwidgets_add_mock_test(xxwidgets_core_tests
+            tests/test_binaryviewers.c
+            tests/test_canvas.c
+            tests/test_core.c
+            tests/test_debugger_session.c
+            tests/test_die_main_panel.c
+            tests/test_disk_sources.c
+            tests/test_disk_write.c
+            tests/test_entropy.c
+            tests/test_extractor.c
+            tests/test_file_drops.c
+            tests/test_geometry.c
+            tests/test_hex_columns.c
+            tests/test_hex_resize.c
+            tests/test_imageview.c
+            tests/test_lazy_tree.c
+            tests/test_listing_options.c
+            tests/test_main_components.c
+            tests/test_process.c
+            tests/test_scan_directory.c
+            tests/test_scan_panel.c
+            tests/test_scan_panel_options.c
+            tests/test_shortcuts.c
+            tests/test_signature_disk_write.c
+            tests/test_strings.c
+            tests/test_strings_source.c
+            tests/test_systemprocessesviewer.c
+            tests/test_table.c
+            tests/test_translation.c
+            tests/test_window_modality.c)
         set(_xxwidgets_listing_fixture "${CMAKE_CURRENT_BINARY_DIR}/listing-options-fixture")
         file(MAKE_DIRECTORY "${_xxwidgets_listing_fixture}/blocked.bin.bak")
-        target_compile_definitions(xxwidgets_core_tests PRIVATE XXWIDGETS_LISTING_TEST_DIR="${_xxwidgets_listing_fixture}")
-        target_sources(xxwidgets_core_tests PRIVATE src/xxwidgets_forms.c)
-        target_include_directories(xxwidgets_core_tests PRIVATE include src "${XXWIDGETS_XXFCLIB_DIR}/include")
-        target_compile_features(xxwidgets_core_tests PRIVATE c_std_11)
-        target_compile_definitions(xxwidgets_core_tests PRIVATE XXWIDGETS_STATIC XXWIDGETS_TEST_CLOCK XXFC_STATIC)
-        if(UNIX)
-            target_compile_definitions(xxwidgets_core_tests PRIVATE _POSIX_C_SOURCE=200809L)
-        endif()
-        target_sources(xxwidgets_core_tests PRIVATE src/xxwidgets_shortcuts.c
-            src/die_engine/xxwidgets_die_signature_edit.c src/die_engine/xxwidgets_die_signature_editor.c)
-        target_sources(xxwidgets_core_tests PRIVATE src/scan/xxwidgets_scanresults.c)
-        target_sources(xxwidgets_core_tests PRIVATE src/xxwidgets_data_struct_table.c src/xxwidgets_data_struct_view.c src/xxwidgets_table_filter.c src/xxwidgets_table.c)
-        target_sources(xxwidgets_core_tests PRIVATE src/xxwidgets_debugger_tables.c src/xxwidgets_debugger.c)
-        target_sources(xxwidgets_core_tests PRIVATE tests/test_debugger_session.c src/xxwidgets_debugger_session.c
-            src/xxwidgets_debugger/xxwidgets_debugger_arch.c
-            src/xxwidgets_debugger/xxwidgets_debugger_x86_16.c
-            src/xxwidgets_debugger/xxwidgets_debugger_x86_32.c
-            src/xxwidgets_debugger/xxwidgets_debugger_x86_64.c
-            src/xxwidgets_debugger/xxwidgets_debugger_arm32.c
-            src/xxwidgets_debugger/xxwidgets_debugger_arm64.c)
-        # Lazy tree source paging and the tree-diff viewer on the mock backend.
-        target_sources(xxwidgets_core_tests PRIVATE tests/test_lazy_tree.c src/xxwidget_treediffviewer.c)
-        target_sources(xxwidgets_core_tests PRIVATE src/xxwidgets_treeview.c src/scan/xxwidgets_scan_panel.c tests/test_scan_panel.c tests/test_scan_panel_options.c
-            src/scan/xxwidgets_scan_options.c src/scan/xxwidgets_scan_directory.c ${_xxwidgets_scan_directory_source}
-            tests/test_scan_directory.c)
         set(_xxwidgets_scan_fixture "${CMAKE_CURRENT_BINARY_DIR}/scan-directory-fixture")
         file(MAKE_DIRECTORY "${_xxwidgets_scan_fixture}/sub/nested" "${_xxwidgets_scan_fixture}/empty" "${CMAKE_CURRENT_BINARY_DIR}/scan-directory-bulk")
         foreach(_scan_file root.bin .hidden fail.bin unicode-λ.bin sub/child.bin sub/nested/deep.bin)
@@ -910,29 +897,10 @@ if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
             file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/scan-directory-bulk/file${_scan_index}.bin" "bulk fixture\n")
         endforeach()
         target_compile_definitions(xxwidgets_core_tests PRIVATE
+            XXWIDGETS_TEST_DISK_CLOCK
+            XXWIDGETS_LISTING_TEST_DIR="${_xxwidgets_listing_fixture}"
             XXWIDGETS_SCAN_FIXTURE="${_xxwidgets_scan_fixture}"
-            XXWIDGETS_SCAN_BULK="${CMAKE_CURRENT_BINARY_DIR}/scan-directory-bulk")
-        target_sources(xxwidgets_core_tests PRIVATE tests/test_shortcuts.c tests/test_hex_columns.c)
-        target_sources(xxwidgets_core_tests PRIVATE tests/test_file_drops.c tests/test_canvas.c tests/test_imageview.c src/xxwidgets_canvas.c src/xxwidgets_imageview.c src/xxwidgets_entropy.c tests/test_entropy.c)
-        target_sources(xxwidgets_core_tests PRIVATE src/xxwidgets_strings.c src/xxwidgets_strings_dialog.c
-            tests/test_strings.c tests/test_strings_source.c tests/test_table.c)
-        target_sources(xxwidgets_core_tests PRIVATE src/xxwidgets_extractor.c src/xxwidgets_type_picker.c tests/test_extractor.c)
-        target_sources(xxwidgets_core_tests PRIVATE src/xxwidgets_disk_write.c tests/test_disk_write.c)
-        target_sources(xxwidgets_core_tests PRIVATE tests/test_disk_sources.c)
-        target_sources(xxwidgets_core_tests PRIVATE tests/test_signature_disk_write.c)
-        target_compile_definitions(xxwidgets_core_tests PRIVATE XXWIDGETS_TEST_DISK_CLOCK)
-        if(UNIX)
-            target_link_libraries(xxwidgets_core_tests PRIVATE m)
-        endif()
-        if(XXWIDGETS_BUILD_SETTINGS)
-            target_sources(xxwidgets_core_tests PRIVATE src/xxwidgets_settings.c)
-            target_link_libraries(xxwidgets_core_tests PRIVATE xxwidgets_xxsettings)
-            target_compile_definitions(xxwidgets_core_tests PRIVATE XXWIDGETS_WITH_SETTINGS)
-        endif()
-        if(MSVC)
-            target_compile_options(xxwidgets_core_tests PRIVATE /utf-8)
-        endif()
-        target_compile_definitions(xxwidgets_core_tests PRIVATE
+            XXWIDGETS_SCAN_BULK="${CMAKE_CURRENT_BINARY_DIR}/scan-directory-bulk"
             XXWIDGETS_TEST_TRANSLATION_PO="${CMAKE_CURRENT_SOURCE_DIR}/po/de.po")
         add_test(NAME xxwidgets_scan_directory COMMAND xxwidgets_core_tests --scan-directory-only)
         add_test(NAME xxwidgets_extractor COMMAND xxwidgets_core_tests --extractor-only)
@@ -945,9 +913,6 @@ if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
         set_tests_properties(xxwidgets_window_modality PROPERTIES TIMEOUT 15 LABELS "window;modality")
         add_test(NAME xxwidgets_geometry COMMAND xxwidgets_core_tests --geometry-only)
         set_tests_properties(xxwidgets_geometry PROPERTIES TIMEOUT 15 LABELS "layout;frames;icons")
-        target_sources(xxwidgets_core_tests PRIVATE tests/test_main_components.c src/xxwidgets_value_field.c
-            src/xxwidgets_file_name_bar.c src/xxwidgets_file_header.c src/xxwidgets_side_panel.c src/xxwidgets_shortcuts_dialog.c
-            src/xxwidgets_button_grid.c src/xxwidgets_format_panel.c tests/test_die_main_panel.c src/xxwidgets_die_main_panel.c)
         add_test(NAME xxwidgets_main_components COMMAND xxwidgets_core_tests --main-components-only)
         set_tests_properties(xxwidgets_main_components PROPERTIES TIMEOUT 15 LABELS "layout;components")
         add_test(NAME xxwidgets_die_main_panel COMMAND xxwidgets_core_tests --die-main-panel-only)
@@ -980,70 +945,13 @@ if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
                 endif()
             endif()
         endif()
-        # Reuse the deterministic core's production sources with an independent
-        # fake backend so search modal transactions run without a desktop.
-        get_target_property(_xxwidgets_search_sources xxwidgets_core_tests SOURCES)
-        list(FILTER _xxwidgets_search_sources EXCLUDE REGEX "^tests/")
-        add_executable(xxwidgets_search_tests tests/test_search_dialog.c
-            src/xxwidgets_search.c ${_xxwidgets_search_sources})
-        if(WIN32)
-            target_link_libraries(xxwidgets_search_tests PRIVATE shell32 ole32)
-        endif()
-        target_include_directories(xxwidgets_search_tests PRIVATE include src "${XXWIDGETS_XXFCLIB_DIR}/include")
-        target_compile_features(xxwidgets_search_tests PRIVATE c_std_11)
-        target_link_libraries(xxwidgets_search_tests PRIVATE ${XXIO_LIBRARIES} Threads::Threads)
-        target_compile_definitions(xxwidgets_search_tests PRIVATE XXWIDGETS_STATIC XXWIDGETS_TEST_CLOCK XXFC_STATIC)
-        if(UNIX)
-            target_compile_definitions(xxwidgets_search_tests PRIVATE _POSIX_C_SOURCE=200809L)
-            target_link_libraries(xxwidgets_search_tests PRIVATE m)
-        endif()
-        if(XXWIDGETS_BUILD_SETTINGS)
-            target_link_libraries(xxwidgets_search_tests PRIVATE xxwidgets_xxsettings)
-            target_compile_definitions(xxwidgets_search_tests PRIVATE XXWIDGETS_WITH_SETTINGS)
-        endif()
+        xxwidgets_add_mock_test(xxwidgets_search_tests tests/test_search_dialog.c)
         add_test(NAME xxwidgets_search COMMAND xxwidgets_search_tests)
         set_tests_properties(xxwidgets_search PROPERTIES TIMEOUT 15 LABELS "smoke;search")
-        add_executable(xxwidgets_options_nested_tests tests/test_options_nested.c
-            src/xxwidgets_options_pages.c src/xxwidgets_database_paths.c
-            src/xxwidgets_context_options.c src/xxwidgets_optimization_options.c
-            ${_xxwidgets_search_sources})
-        target_include_directories(xxwidgets_options_nested_tests PRIVATE include src "${XXWIDGETS_XXFCLIB_DIR}/include")
-        target_compile_features(xxwidgets_options_nested_tests PRIVATE c_std_11)
-        target_compile_definitions(xxwidgets_options_nested_tests PRIVATE XXWIDGETS_STATIC XXWIDGETS_TEST_CLOCK XXFC_STATIC)
-        target_link_libraries(xxwidgets_options_nested_tests PRIVATE ${XXIO_LIBRARIES} Threads::Threads)
-        if(WIN32)
-            target_link_libraries(xxwidgets_options_nested_tests PRIVATE shell32 ole32 advapi32 user32)
-        endif()
-        if(UNIX)
-            target_compile_definitions(xxwidgets_options_nested_tests PRIVATE _POSIX_C_SOURCE=200809L)
-            target_link_libraries(xxwidgets_options_nested_tests PRIVATE m)
-        endif()
-        if(XXWIDGETS_BUILD_SETTINGS)
-            target_link_libraries(xxwidgets_options_nested_tests PRIVATE xxwidgets_xxsettings)
-            target_compile_definitions(xxwidgets_options_nested_tests PRIVATE XXWIDGETS_WITH_SETTINGS)
-        endif()
+        xxwidgets_add_mock_test(xxwidgets_options_nested_tests tests/test_options_nested.c)
         add_test(NAME xxwidgets_options_nested COMMAND xxwidgets_options_nested_tests)
         set_tests_properties(xxwidgets_options_nested PROPERTIES TIMEOUT 15 LABELS "smoke;options;modality")
-        set(_xxwidgets_memory_map_export_sources ${_xxwidgets_search_sources}
-            src/xxwidgets_memory_map.c src/xxwidgets_memory_map_export.c)
-        list(REMOVE_DUPLICATES _xxwidgets_memory_map_export_sources)
-        add_executable(xxwidgets_memory_map_exports_tests tests/test_memory_map_exports.c
-            ${_xxwidgets_memory_map_export_sources})
-        target_include_directories(xxwidgets_memory_map_exports_tests PRIVATE include src "${XXWIDGETS_XXFCLIB_DIR}/include")
-        target_compile_features(xxwidgets_memory_map_exports_tests PRIVATE c_std_11)
-        target_compile_definitions(xxwidgets_memory_map_exports_tests PRIVATE XXWIDGETS_STATIC XXWIDGETS_TEST_CLOCK XXFC_STATIC)
-        target_link_libraries(xxwidgets_memory_map_exports_tests PRIVATE ${XXIO_LIBRARIES} Threads::Threads)
-        if(WIN32)
-            target_link_libraries(xxwidgets_memory_map_exports_tests PRIVATE shell32 ole32 user32)
-        endif()
-        if(UNIX)
-            target_compile_definitions(xxwidgets_memory_map_exports_tests PRIVATE _POSIX_C_SOURCE=200809L)
-            target_link_libraries(xxwidgets_memory_map_exports_tests PRIVATE m)
-        endif()
-        if(XXWIDGETS_BUILD_SETTINGS)
-            target_link_libraries(xxwidgets_memory_map_exports_tests PRIVATE xxwidgets_xxsettings)
-            target_compile_definitions(xxwidgets_memory_map_exports_tests PRIVATE XXWIDGETS_WITH_SETTINGS)
-        endif()
+        xxwidgets_add_mock_test(xxwidgets_memory_map_exports_tests tests/test_memory_map_exports.c)
         add_test(NAME xxwidgets_memory_map_exports COMMAND xxwidgets_memory_map_exports_tests "${CMAKE_CURRENT_BINARY_DIR}")
         set_tests_properties(xxwidgets_memory_map_exports PROPERTIES TIMEOUT 15 LABELS "memory-map;io")
         if(EXISTS "${XXWIDGETS_XXFCLIB_DIR}/tests/test_codepages.c")

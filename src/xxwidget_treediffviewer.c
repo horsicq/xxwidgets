@@ -19,7 +19,6 @@ struct xxwidget_treediffviewer {
     char *path;        /* Path filter in effect, owned. */
     int flat;          /* The roots are search results. */
     uint64_t selected; /* Row whose fields are shown, 0 for none. */
-    xxwidget_treediff_change selected_change;
     xxwidget_treediff_row *rows;
     size_t row_capacity;
     char *text; /* Formatted row texts of the last request. */
@@ -172,6 +171,15 @@ static xxwidgets_status show_blob(xxwidget_treediffviewer *v, int row)
     return status;
 }
 
+/* The tree keeps the change sign as the first character of its row text. */
+static xxwidget_treediff_change row_change(const char *text)
+{
+    size_t i;
+    for (i = 1; i < XXWIDGET_TREEDIFF_CHANGE_COUNT; ++i)
+        if (text[0] == change_signs[i]) return (xxwidget_treediff_change)i;
+    return XXWIDGET_TREEDIFF_CONTEXT;
+}
+
 static xxwidgets_status show_status(xxwidget_treediffviewer *v)
 {
     char text[256];
@@ -181,7 +189,7 @@ static xxwidgets_status show_status(xxwidget_treediffviewer *v)
     if (xxwidgets_treeview_get_selection(C(v, TREE), &index, &node) == XXWIDGETS_OK && index != SIZE_MAX && node.text) name = node.text;
     if (!v->selected) snprintf(text, sizeof(text), "%s", XXW_TR(v->owner->app, "No selection"));
     else
-        snprintf(text, sizeof(text), "%s: %s | %zu %s", XXW_TR(v->owner->app, change_names[v->selected_change]), name, v->field_count,
+        snprintf(text, sizeof(text), "%s: %s | %zu %s", XXW_TR(v->owner->app, change_names[row_change(name)]), name, v->field_count,
                  xxwidgets_app_ngettext(v->owner->app, "field", "fields", v->field_count));
     /* A cut name may end inside a UTF-8 sequence: drop the partial character. */
     if (!xxwidgets_valid_utf8(text)) {
@@ -190,17 +198,6 @@ static xxwidgets_status show_status(xxwidget_treediffviewer *v)
         if (length && ((unsigned char)text[length - 1] & 0x80)) text[--length] = 0;
     }
     return xxwidgets_widget_set_text(C(v, STATUS), xxwidgets_valid_utf8(text) ? text : "");
-}
-
-/* The selected row's change, read back from its sign (the tree keeps text). */
-static xxwidget_treediff_change selected_change(xxwidget_treediffviewer *v)
-{
-    xxwidgets_tree_node node;
-    size_t index, i;
-    if (xxwidgets_treeview_get_selection(C(v, TREE), &index, &node) != XXWIDGETS_OK || index == SIZE_MAX || !node.text) return XXWIDGET_TREEDIFF_CONTEXT;
-    for (i = 1; i < XXWIDGET_TREEDIFF_CHANGE_COUNT; ++i)
-        if (node.text[0] == change_signs[i]) return (xxwidget_treediff_change)i;
-    return XXWIDGET_TREEDIFF_CONTEXT;
 }
 
 /* Details of the selected row: the table (first row with a blob selected)
@@ -214,13 +211,7 @@ static xxwidgets_status show_details(xxwidget_treediffviewer *v)
     xxwidgets_status status = xxwidgets_treeview_source_selection(C(v, TREE), &id);
     if (status != XXWIDGETS_OK) return status;
     status = load_fields(v, id);
-    if (status != XXWIDGETS_OK) {
-        /* The source failed: what was shown stays, for the row shown. */
-        v->field_count = 0;
-        return status;
-    }
-    v->selected = id;
-    v->selected_change = selected_change(v);
+    if (status != XXWIDGETS_OK) return status;
     if (v->field_count) {
         if (v->field_count > SIZE_MAX / 3 / sizeof(*cells)) return XXWIDGETS_OUT_OF_MEMORY;
         cells = (const char **)malloc(v->field_count * 3 * sizeof(*cells));
@@ -235,7 +226,9 @@ static xxwidgets_status show_details(xxwidget_treediffviewer *v)
     }
     status = xxwidgets_table_set_rows(C(v, DETAILS), (const char *const *)cells, v->field_count);
     free(cells);
-    if (status == XXWIDGETS_OK && row >= 0) status = xxwidgets_widget_set_value(C(v, DETAILS), row);
+    if (status != XXWIDGETS_OK) return status;
+    v->selected = id;
+    if (row >= 0) status = xxwidgets_widget_set_value(C(v, DETAILS), row);
     if (status == XXWIDGETS_OK) status = show_blob(v, row);
     if (status == XXWIDGETS_OK) status = show_status(v);
     return status;
@@ -317,7 +310,7 @@ static xxwidgets_status apply_filter(xxwidget_treediffviewer *v, unsigned int ki
         (void)xxwidgets_treeview_source_selection(C(v, TREE), &now);
         if (now != selected) (void)reveal(v, selected);
     }
-    return show_details(v);
+    return XXWIDGETS_OK;
 }
 
 static unsigned int checked_kinds(xxwidget_treediffviewer *v)
@@ -343,7 +336,7 @@ static xxwidgets_status filter_from_controls(xxwidget_treediffviewer *v)
     status = required ? xxwidgets_widget_get_text(C(v, PATH), text, required, NULL) : XXWIDGETS_OK;
     if (status == XXWIDGETS_OK) status = apply_filter(v, checked_kinds(v), text);
     free(text);
-    return status;
+    return status == XXWIDGETS_OK ? show_details(v) : status;
 }
 
 xxwidgets_status xxwidget_treediffviewer_set_rect(xxwidget_treediffviewer *v, xxwidgets_rect b)
@@ -513,7 +506,9 @@ xxwidgets_status xxwidget_treediffviewer_set_filter(xxwidget_treediffviewer *v, 
         for (i = 1; i < XXWIDGET_TREEDIFF_CHANGE_COUNT; ++i) (void)xxwidgets_checkcombobox_set_checked(C(v, KINDS), i - 1, previous_checks[i] != 0);
     }
     free(previous_text);
-    return status;
+    /* Once the tree uses the new filter, its controls must keep that filter
+     * even if the selected row's details cannot be displayed. */
+    return status == XXWIDGETS_OK ? show_details(v) : status;
 }
 
 xxwidgets_status xxwidget_treediffviewer_get_filter(const xxwidget_treediffviewer *v, unsigned int *kinds, const char **path)

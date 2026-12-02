@@ -65,6 +65,12 @@ static int member(const xxwidgets_format_panel *panel, xxwidgets_format_item ite
     return (specs[item].page_mask & PAGE(panel->page)) != 0 && panel->shown[item];
 }
 
+/* These controls are measured and placed by their containing value field. */
+static int resource_field_button(int item)
+{
+    return item == XXWIDGETS_FORMAT_ITEM_PE_MANIFEST || item == XXWIDGETS_FORMAT_ITEM_PE_VERSION;
+}
+
 static const char *main_text(const xxwidgets_format_panel *panel)
 {
     return panel->main_label ? panel->main_label : default_main[panel->page];
@@ -178,7 +184,7 @@ xxwidgets_status xxwidgets_format_panel_get_preferred_size(xxwidgets_format_pane
         for (i = 0; status == XXWIDGETS_OK && i < XXWIDGETS_FORMAT_ITEM_COUNT; ++i) {
             int include = (specs[i].page_mask & PAGE(page)) != 0;
             if (i >= XXWIDGETS_FORMAT_ITEM_ARCHIVE_MANIFEST_MF && i <= XXWIDGETS_FORMAT_ITEM_ARCHIVE_UNPACK) include = 0;
-            if (!include || i == XXWIDGETS_FORMAT_ITEM_PE_MANIFEST || i == XXWIDGETS_FORMAT_ITEM_PE_VERSION) continue;
+            if (!include || resource_field_button(i)) continue;
             status = item_width(panel, i, &w);
             if (status != XXWIDGETS_OK) break;
             if (specs[i].row2) row2 += w + (row2 ? m.spacing : 0);
@@ -207,7 +213,7 @@ xxwidgets_status xxwidgets_format_panel_get_minimum_size(xxwidgets_format_panel 
         for (i = 0; i < XXWIDGETS_FORMAT_ITEM_COUNT; ++i) {
             int include = (specs[i].page_mask & PAGE(page)) != 0;
             if (i >= XXWIDGETS_FORMAT_ITEM_ARCHIVE_MANIFEST_MF && i <= XXWIDGETS_FORMAT_ITEM_ARCHIVE_UNPACK) include = 0;
-            if (!include || i == XXWIDGETS_FORMAT_ITEM_PE_MANIFEST || i == XXWIDGETS_FORMAT_ITEM_PE_VERSION) continue;
+            if (!include || resource_field_button(i)) continue;
             if (specs[i].row2) ++row2;
             else ++row1;
         }
@@ -243,7 +249,7 @@ xxwidgets_status xxwidgets_format_panel_set_bounds(xxwidgets_format_panel *panel
     }
     for (i = 1; status == XXWIDGETS_OK && i < XXWIDGETS_FORMAT_ITEM_COUNT; ++i) {
         int w;
-        if (specs[i].row2 || !member(panel, (xxwidgets_format_item)i)) continue;
+        if (specs[i].row2 || resource_field_button(i) || !member(panel, (xxwidgets_format_item)i)) continue;
         status = item_width(panel, i, &w);
         if (status == XXWIDGETS_OK) row_total += w + (row_total ? m.spacing : 0);
     }
@@ -252,7 +258,7 @@ xxwidgets_status xxwidgets_format_panel_set_bounds(xxwidgets_format_panel *panel
     row_left = left + main_width + (main_width && row_total ? m.spacing : 0);
     for (i = XXWIDGETS_FORMAT_ITEM_COUNT; status == XXWIDGETS_OK && i-- > 1;) {
         int w;
-        if (specs[i].row2 || !member(panel, (xxwidgets_format_item)i)) continue;
+        if (specs[i].row2 || resource_field_button(i) || !member(panel, (xxwidgets_format_item)i)) continue;
         status = item_width(panel, i, &w);
         if (row_total > row_available) w = xxwidgets_component_max(m.control_height, (int)((long long)w * row_available / row_total));
         if (w > right - row_left) w = xxwidgets_component_max(1, right - row_left);

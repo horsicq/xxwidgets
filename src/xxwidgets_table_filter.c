@@ -140,11 +140,15 @@ int xxwidgets_tabular_row(const xxwidgets_widget *widget, int value)
     return row == SIZE_MAX || row > INT_MAX ? -1 : (int)row;
 }
 
+static void free_filters(char **filters, size_t count)
+{
+    for (size_t i = 0; i < count; ++i) free(filters[i]);
+    free(filters);
+}
+
 void xxwidgets_table_filter_dispose(xxwidgets_widget *widget)
 {
-    size_t i;
-    for (i = 0; i < widget->table_filter_count; ++i) free(widget->table_filters[i]);
-    free(widget->table_filters);
+    free_filters(widget->table_filters, widget->table_filter_count);
     free(widget->table_rows);
     widget->table_filters = NULL;
     widget->table_rows = NULL;
@@ -152,61 +156,83 @@ void xxwidgets_table_filter_dispose(xxwidgets_widget *widget)
     widget->table_rows_valid = 0;
 }
 
-static xxwidgets_status store_filter(xxwidgets_widget *widget, size_t column, const char *text, int *changed)
+static void install_filters(xxwidgets_widget *widget, char **filters, size_t count)
 {
-    char *copy;
-    *changed = 0;
-    if (!xxwidgets_table_filterable(widget) || !text || !xxwidgets_valid_utf8(text) || column >= xxwidgets_tabular_column_count(widget))
-        return XXWIDGETS_INVALID_ARGUMENT;
-    if (column < widget->table_filter_count && widget->table_filters[column] ? !strcmp(widget->table_filters[column], text) : !text[0]) return XXWIDGETS_OK;
-    if (column >= widget->table_filter_count) {
-        char **grown = (char **)realloc(widget->table_filters, (column + 1) * sizeof(*grown));
-        if (!grown) return XXWIDGETS_OUT_OF_MEMORY;
-        memset(grown + widget->table_filter_count, 0, (column + 1 - widget->table_filter_count) * sizeof(*grown));
-        widget->table_filters = grown;
-        widget->table_filter_count = column + 1;
-    }
-    copy = xxwidgets_strdup(text);
-    if (!copy) return XXWIDGETS_OUT_OF_MEMORY;
-    free(widget->table_filters[column]);
-    widget->table_filters[column] = copy;
+    widget->table_filters = filters;
+    widget->table_filter_count = count;
     ++widget->table_filter_revision;
     widget->table_rows_valid = 0;
-    *changed = 1;
-    return XXWIDGETS_OK;
 }
 
-/* The shown rows changed: a selection they hide is dropped, then the native
- * view is rebuilt. Returns whether the value changed. */
-static xxwidgets_status refilter(xxwidgets_widget *widget, int *selection_changed)
+/* The caller owns both arrays until the backend accepts the change. */
+static xxwidgets_status apply_filters(xxwidgets_widget *widget, char **filters, size_t count)
 {
+    char **previous = widget->table_filters;
+    size_t previous_count = widget->table_filter_count;
+    int selection = widget->value;
     xxwidgets_status status;
-    *selection_changed = 0;
-    if (widget->value >= 0 && xxwidgets_tabular_row(widget, widget->value) < 0) {
-        widget->value = -1;
-        *selection_changed = 1;
-    }
+    install_filters(widget, filters, count);
+    if (selection >= 0 && xxwidgets_tabular_row(widget, selection) < 0) widget->value = -1;
     ++widget->app->syncing;
     status = widget->app->ops->sync(widget);
+    if (status != XXWIDGETS_OK) {
+        install_filters(widget, previous, previous_count);
+        widget->value = selection;
+        (void)widget->app->ops->sync(widget);
+    }
     --widget->app->syncing;
     return status;
 }
 
+static xxwidgets_status change_filter(xxwidgets_widget *widget, size_t column, const char *text, int user_input)
+{
+    char **filters, **previous;
+    char *copy = NULL;
+    size_t count, previous_count;
+    int selection;
+    xxwidgets_status status;
+    if (!xxwidgets_table_filterable(widget) || !text || !xxwidgets_valid_utf8(text) || column >= xxwidgets_tabular_column_count(widget))
+        return XXWIDGETS_INVALID_ARGUMENT;
+    if (!strcmp(xxwidgets_table_filter(widget, column), text)) return XXWIDGETS_OK;
+    previous = widget->table_filters;
+    previous_count = widget->table_filter_count;
+    count = column < previous_count ? previous_count : column + 1;
+    filters = (char **)calloc(count, sizeof(*filters));
+    if (!filters) return XXWIDGETS_OUT_OF_MEMORY;
+    if (text[0]) {
+        copy = xxwidgets_strdup(text);
+        if (!copy) {
+            free(filters);
+            return XXWIDGETS_OUT_OF_MEMORY;
+        }
+    }
+    /* Unedited columns retain their existing strings. */
+    if (previous_count) memcpy(filters, previous, previous_count * sizeof(*filters));
+    filters[column] = copy;
+    selection = widget->value;
+    status = apply_filters(widget, filters, count);
+    if (status != XXWIDGETS_OK) {
+        free(copy);
+        free(filters);
+        return status;
+    }
+    if (column < previous_count) free(previous[column]);
+    free(previous);
+    if (user_input) {
+        if (selection != widget->value) xxwidgets_emit(widget, XXWIDGETS_EVENT_SELECT, -1);
+        xxwidgets_emit(widget, XXWIDGETS_EVENT_CHANGE, (int)column);
+    }
+    return XXWIDGETS_OK;
+}
+
 xxwidgets_status xxwidgets_table_set_filter(xxwidgets_widget *table, size_t column, const char *text)
 {
-    int changed, selection;
-    xxwidgets_status status = store_filter(table, column, text, &changed);
-    return status == XXWIDGETS_OK && changed ? refilter(table, &selection) : status;
+    return change_filter(table, column, text, 0);
 }
 
 xxwidgets_status xxwidgets_table_filter_input(xxwidgets_widget *widget, size_t column, const char *text)
 {
-    int changed, selection = 0;
-    xxwidgets_status status = store_filter(widget, column, text, &changed);
-    if (status == XXWIDGETS_OK && changed) status = refilter(widget, &selection);
-    if (status == XXWIDGETS_OK && selection) xxwidgets_emit(widget, XXWIDGETS_EVENT_SELECT, -1);
-    if (status == XXWIDGETS_OK && changed) xxwidgets_emit(widget, XXWIDGETS_EVENT_CHANGE, (int)column);
-    return status;
+    return change_filter(widget, column, text, 1);
 }
 
 const char *xxwidgets_table_filter(const xxwidgets_widget *table, size_t column)
@@ -216,17 +242,16 @@ const char *xxwidgets_table_filter(const xxwidgets_widget *table, size_t column)
 
 xxwidgets_status xxwidgets_table_clear_filters(xxwidgets_widget *table)
 {
-    int selection;
-    size_t i;
+    char **previous;
+    size_t count;
+    xxwidgets_status status;
     if (!xxwidgets_table_filterable(table)) return XXWIDGETS_INVALID_ARGUMENT;
     if (!filters_active(table) && !table->table_external_filters) return XXWIDGETS_OK;
-    for (i = 0; i < table->table_filter_count; ++i) {
-        free(table->table_filters[i]);
-        table->table_filters[i] = NULL;
-    }
-    ++table->table_filter_revision;
-    table->table_rows_valid = 0;
-    return refilter(table, &selection);
+    previous = table->table_filters;
+    count = table->table_filter_count;
+    status = apply_filters(table, NULL, 0);
+    if (status == XXWIDGETS_OK) free_filters(previous, count);
+    return status;
 }
 
 size_t xxwidgets_table_visible_count(const xxwidgets_widget *table)

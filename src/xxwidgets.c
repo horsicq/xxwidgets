@@ -299,6 +299,32 @@ const char *xxwidgets_status_string(xxwidgets_status status)
     }
 }
 
+static void free_widget(xxwidgets_widget *widget)
+{
+    for (size_t i = 0; i < widget->item_count; ++i) free(widget->items[i]);
+    free(widget->items);
+    xxwidgets_archiveview_dispose(widget);
+    xxwidgets_archivebrowser_dispose(widget);
+    xxwidgets_combobox_dispose(widget);
+    xxwidgets_scanresults_dispose(widget);
+    xxwidgets_binaryviewer_dispose(widget);
+    xxwidgets_table_filter_dispose(widget);
+    xxwidgets_debugger_table_dispose(widget);
+    xxwidgets_text_table_dispose(widget);
+    free(widget->processes);
+    xxwidgets_data_struct_table_dispose(widget);
+    xxwidgets_entropy_table_dispose(widget);
+    xxwidgets_canvas_dispose(widget);
+    xxwidgets_die_edit_dispose(widget);
+    xxwidgets_treeview_dispose(widget);
+    xxwidgets_shortcuts_dispose(widget);
+    xxwidgets_menu_dispose(widget);
+    xxwidgets_hexview_dispose(widget);
+    xxwidgets_frames_dispose(widget);
+    free(widget->text);
+    free(widget);
+}
+
 xxwidgets_status xxwidgets_widget_create(xxwidgets_app *app, xxwidgets_widget *parent, xxwidgets_kind kind, const char *text, xxwidgets_rect rect,
                                          xxwidgets_widget **out_widget)
 {
@@ -330,21 +356,12 @@ xxwidgets_status xxwidgets_widget_create(xxwidgets_app *app, xxwidgets_widget *p
     if (kind == XXWIDGETS_HEXVIEW) xxwidgets_hexview_init(widget);
     if (kind == XXWIDGETS_SCANRESULTS || kind == XXWIDGET_SYSTEMPROCESSESVIEWER) xxwidgets_scanresults_init(widget);
     if (kind == XXWIDGETS_DATA_STRUCT_TABLE) xxwidgets_data_struct_table_init(widget);
-    if (kind == XXWIDGETS_DIE_SIGNATURE_EDIT) {
-        status = xxwidgets_die_edit_init(widget);
-        if (status != XXWIDGETS_OK) {
-            free(widget->text);
-            free(widget);
-            return status;
-        }
-    }
-    if (kind == XXWIDGETS_TABLE) {
-        status = xxwidgets_text_table_init(widget);
-        if (status != XXWIDGETS_OK) {
-            free(widget->text);
-            free(widget);
-            return status;
-        }
+    status = XXWIDGETS_OK;
+    if (kind == XXWIDGETS_DIE_SIGNATURE_EDIT) status = xxwidgets_die_edit_init(widget);
+    if (kind == XXWIDGETS_TABLE) status = xxwidgets_text_table_init(widget);
+    if (status != XXWIDGETS_OK) {
+        free_widget(widget);
+        return status;
     }
     tail = &app->widgets;
     while (*tail) tail = &(*tail)->next;
@@ -357,9 +374,7 @@ xxwidgets_status xxwidgets_widget_create(xxwidgets_app *app, xxwidgets_widget *p
         app->ops->destroy(widget);
         --app->syncing;
         *tail = NULL;
-        xxwidgets_die_edit_dispose(widget);
-        free(widget->text);
-        free(widget);
+        free_widget(widget);
         return status;
     }
     *out_widget = widget;
@@ -369,7 +384,6 @@ xxwidgets_status xxwidgets_widget_create(xxwidgets_app *app, xxwidgets_widget *p
 xxwidgets_status xxwidgets_widget_destroy(xxwidgets_widget *widget)
 {
     xxwidgets_widget **link, *child;
-    size_t i;
     xxwidgets_app *app;
     if (!widget) return XXWIDGETS_INVALID_ARGUMENT;
     app = widget->app;
@@ -391,28 +405,7 @@ xxwidgets_status xxwidgets_widget_destroy(xxwidgets_widget *widget)
     link = &app->widgets;
     while (*link && *link != widget) link = &(*link)->next;
     if (*link) *link = widget->next;
-    for (i = 0; i < widget->item_count; ++i) free(widget->items[i]);
-    free(widget->items);
-    xxwidgets_archiveview_dispose(widget);
-    xxwidgets_archivebrowser_dispose(widget);
-    xxwidgets_combobox_dispose(widget);
-    xxwidgets_scanresults_dispose(widget);
-    xxwidgets_binaryviewer_dispose(widget);
-    xxwidgets_table_filter_dispose(widget);
-    xxwidgets_debugger_table_dispose(widget);
-    xxwidgets_text_table_dispose(widget);
-    free(widget->processes);
-    xxwidgets_data_struct_table_dispose(widget);
-    xxwidgets_entropy_table_dispose(widget);
-    xxwidgets_canvas_dispose(widget);
-    xxwidgets_die_edit_dispose(widget);
-    xxwidgets_treeview_dispose(widget);
-    xxwidgets_shortcuts_dispose(widget);
-    xxwidgets_menu_dispose(widget);
-    xxwidgets_hexview_dispose(widget);
-    xxwidgets_frames_dispose(widget);
-    free(widget->text);
-    free(widget);
+    free_widget(widget);
     return XXWIDGETS_OK;
 }
 

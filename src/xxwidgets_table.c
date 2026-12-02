@@ -212,7 +212,6 @@ xxwidgets_status xxwidgets_text_table_replace(xxwidgets_widget *widget, const ch
     size_t widths[XXWIDGETS_TABLE_MAX_COLUMNS], columns, count, line_columns = 0, previous_count, previous_line_columns;
     size_t previous_widths[XXWIDGETS_TABLE_MAX_COLUMNS], previous_rows;
     char **previous_cells, **previous_display;
-    uint64_t revision;
     int value, displayed = 0;
     xxwidgets_status status = XXWIDGETS_OK;
     if (!table_widget(widget) || (!cells && rows) || rows > INT_MAX) return XXWIDGETS_INVALID_ARGUMENT;
@@ -268,12 +267,11 @@ xxwidgets_status xxwidgets_text_table_replace(xxwidgets_widget *widget, const ch
         previous_lines = widget->items;
         previous_count = widget->item_count;
         previous_line_columns = widget->archive_columns;
-        revision = widget->debugger_revision;
         value = widget->value;
         widget->items = lines;
         widget->item_count = rows;
         widget->archive_columns = line_columns;
-        widget->debugger_revision = revision + 1;
+        ++widget->debugger_revision;
         /* The row asked for when the filters show it, else the first one shown. */
         if (selection >= 0 && (size_t)selection < rows && xxwidgets_tabular_row(widget, selection) >= 0) widget->value = selection;
         else widget->value = xxwidgets_tabular_rows(widget) ? xxwidgets_tabular_value(widget, 0) : -1;
@@ -289,7 +287,8 @@ xxwidgets_status xxwidgets_text_table_replace(xxwidgets_widget *widget, const ch
         widget->items = previous_lines;
         widget->item_count = previous_count;
         widget->archive_columns = previous_line_columns;
-        widget->debugger_revision = revision;
+        /* Discard row mappings the backend or selection built for the failed update. */
+        ++widget->debugger_revision;
         widget->value = value;
     }
     state->cells = previous_cells;
