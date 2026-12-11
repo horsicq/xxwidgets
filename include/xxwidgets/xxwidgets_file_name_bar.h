@@ -54,8 +54,20 @@ typedef enum xxwidgets_file_name_bar_action {
     XXWIDGETS_FILE_NAME_BAR_ACTION_EDITED  /* the user changed PATH; no file is unloaded */
 } xxwidgets_file_name_bar_action;
 
-/* flags: 0 (reserved). */
+enum {
+    /* No Recent files button: CONTROL(RECENT) is NULL and the path starts
+     * the row. For a bar without a recent list, such as an output folder. */
+    XXWIDGETS_FILE_NAME_BAR_NO_RECENT = 1u << 0,
+    /* Browse picks a folder: its tooltip is "Choose folder" (the application
+     * still opens the dialog, XXWIDGETS_FILE_DIALOG_FOLDER). */
+    XXWIDGETS_FILE_NAME_BAR_FOLDER = 1u << 1
+};
+/* flags: a combination of the XXWIDGETS_FILE_NAME_BAR_* bits above, or 0. */
 XXWIDGETS_API xxwidgets_status xxwidgets_file_name_bar_create(xxwidgets_widget *owner, unsigned int flags, xxwidgets_file_name_bar **out);
+/* Replaces the "File name" caption, which is also the path's tooltip while
+ * no path is loaded: caption is untranslated (shown through the app catalog)
+ * and copied; NULL restores "File name". Lay out again after a change. */
+XXWIDGETS_API xxwidgets_status xxwidgets_file_name_bar_set_caption(xxwidgets_file_name_bar *bar, const char *caption);
 XXWIDGETS_API xxwidgets_status xxwidgets_file_name_bar_destroy(xxwidgets_file_name_bar *bar);
 XXWIDGETS_API xxwidgets_status xxwidgets_file_name_bar_set_bounds(xxwidgets_file_name_bar *bar, xxwidgets_rect units);
 XXWIDGETS_API xxwidgets_status xxwidgets_file_name_bar_get_preferred_height(xxwidgets_file_name_bar *bar, int *height);

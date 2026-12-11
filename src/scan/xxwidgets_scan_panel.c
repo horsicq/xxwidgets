@@ -32,7 +32,8 @@
 #include <wchar.h>
 
 #define SCAN_PANEL_OPTIONS \
-    (XXWIDGETS_SCAN_PANEL_ENGINE_ROW | XXWIDGETS_SCAN_PANEL_HIDE_FILE_TYPE | XXWIDGETS_SCAN_PANEL_FIXED_CAPTIONS | XXWIDGETS_SCAN_PANEL_HIDE_TAG_FILTERS)
+    (XXWIDGETS_SCAN_PANEL_ENGINE_ROW | XXWIDGETS_SCAN_PANEL_HIDE_FILE_TYPE | XXWIDGETS_SCAN_PANEL_FIXED_CAPTIONS | XXWIDGETS_SCAN_PANEL_HIDE_TAG_FILTERS | \
+     XXWIDGETS_SCAN_PANEL_HIDE_ENGINE | XXWIDGETS_SCAN_PANEL_HIDE_SIGNATURES | XXWIDGETS_SCAN_PANEL_HIDE_DIRECTORY)
 
 struct xxwidgets_scan_panel {
     xxwidgets_widget *owner;
@@ -667,7 +668,9 @@ static int control_shown(unsigned int options, size_t i, int has_value)
         case XXWIDGETS_SCAN_PANEL_FILE_TYPE:
         case XXWIDGETS_SCAN_PANEL_FILE_TYPE_LABEL: return !(options & XXWIDGETS_SCAN_PANEL_HIDE_FILE_TYPE);
         case XXWIDGETS_SCAN_PANEL_ENGINE:
-        case XXWIDGETS_SCAN_PANEL_ENGINE_LABEL: return (options & XXWIDGETS_SCAN_PANEL_ENGINE_ROW) != 0;
+        case XXWIDGETS_SCAN_PANEL_ENGINE_LABEL: return (options & XXWIDGETS_SCAN_PANEL_ENGINE_ROW) && !(options & XXWIDGETS_SCAN_PANEL_HIDE_ENGINE);
+        case XXWIDGETS_SCAN_PANEL_SIGNATURES: return !(options & XXWIDGETS_SCAN_PANEL_HIDE_SIGNATURES);
+        case XXWIDGETS_SCAN_PANEL_DIRECTORY: return !(options & XXWIDGETS_SCAN_PANEL_HIDE_DIRECTORY);
         case XXWIDGETS_SCAN_PANEL_INCLUDE_TAGS:
         case XXWIDGETS_SCAN_PANEL_EXCLUDE_TAGS: return !(options & XXWIDGETS_SCAN_PANEL_HIDE_TAG_FILTERS);
         case XXWIDGETS_SCAN_PANEL_ENDIANNESS:
@@ -703,7 +706,7 @@ static xxwidgets_status apply_visibility(xxwidgets_scan_panel *panel, int visibl
         xxwidgets_widget *frames[5] = {panel->engine_frame, panel->info_frames[0], panel->info_frames[1], panel->info_frames[2], panel->info_frames[3]};
         for (i = 0; i < 5; ++i) {
             if (!frames[i]) continue;
-            status = xxwidgets_widget_set_visible(frames[i], visible && engine_row);
+            status = xxwidgets_widget_set_visible(frames[i], visible && engine_row && (i || !(options & XXWIDGETS_SCAN_PANEL_HIDE_ENGINE)));
             if (status != XXWIDGETS_OK && result == XXWIDGETS_OK) result = status;
         }
     }
@@ -1051,6 +1054,9 @@ static xxwidgets_status scan_frame_layout(xxwidgets_scan_panel *panel, xxwidgets
     unsigned int options = panel->options;
     int engine_row = (options & XXWIDGETS_SCAN_PANEL_ENGINE_ROW) != 0;
     int hide_tags = (options & XXWIDGETS_SCAN_PANEL_HIDE_TAG_FILTERS) != 0;
+    int hide_engine = (options & XXWIDGETS_SCAN_PANEL_HIDE_ENGINE) != 0;
+    int hide_signatures = (options & XXWIDGETS_SCAN_PANEL_HIDE_SIGNATURES) != 0;
+    int hide_directory = (options & XXWIDGETS_SCAN_PANEL_HIDE_DIRECTORY) != 0;
     int inset2, box_height, bar_height, pad, tree_minimum, width, height, top_minimum, bar_minimum, row2_minimum;
     int directory, log, report, elapsed, tree_y, bar_y, row2_y, button_y, i;
     xxwidgets_status status = xxwidgets_app_get_metrics(app, &m);
@@ -1063,7 +1069,7 @@ static xxwidgets_status scan_frame_layout(xxwidgets_scan_panel *panel, xxwidgets
              larger(preferred_width(c[XXWIDGETS_SCAN_PANEL_FILE_TYPE_LABEL], NULL), preferred_width(c[XXWIDGETS_SCAN_PANEL_FILE_TYPE], NULL)) + inset2,
              font_units(&m, 157) + inset2, 0, 0, (options & XXWIDGETS_SCAN_PANEL_HIDE_FILE_TYPE) != 0);
     plan_box(&boxes[FRAME_ENGINE], larger(preferred_width(c[XXWIDGETS_SCAN_PANEL_ENGINE_LABEL], NULL), preferred_width(c[XXWIDGETS_SCAN_PANEL_ENGINE], NULL)) + inset2,
-             font_units(&m, 286) + inset2, 0, 1, !engine_row);
+             font_units(&m, 286) + inset2, 0, 1, !engine_row || hide_engine);
     for (i = 0; i < 4; ++i) {
         xxwidgets_widget *value = engine_row && panel->info_values[i] ? panel->info_values[i] : c[info_controls[i][1]];
         int minimum = larger(preferred_width(c[info_controls[i][0]], NULL), preferred_width(value, info_samples[i])) + inset2;
@@ -1077,7 +1083,7 @@ static xxwidgets_status scan_frame_layout(xxwidgets_scan_panel *panel, xxwidgets
      * (Qt: 60 = 23 + 6 + 31). */
     pad = m.frame_inset + m.panel_inset;
     bar_height = 2 * m.control_height + m.spacing + pad;
-    plan_box(&bar[BAR_SIGNATURES], preferred_width(c[XXWIDGETS_SCAN_PANEL_SIGNATURES], NULL), font_units(&m, 114), 0, 0, 0);
+    plan_box(&bar[BAR_SIGNATURES], preferred_width(c[XXWIDGETS_SCAN_PANEL_SIGNATURES], NULL), font_units(&m, 114), 0, 0, hide_signatures);
     plan_box(&bar[BAR_FLAGS], preferred_width(c[XXWIDGETS_SCAN_PANEL_FLAGS], XXW_TR(app, "Flags")), font_units(&m, 214), 0, 0, 0);
     plan_box(&bar[BAR_DATABASES], preferred_width(c[XXWIDGETS_SCAN_PANEL_DATABASES], XXW_TR(app, XXW_N_("Database"))), font_units(&m, 214), 0, 0, 0);
     /* The tag combos show a summary ("All tags", "No excluded tags"), not
@@ -1091,7 +1097,7 @@ static xxwidgets_status scan_frame_layout(xxwidgets_scan_panel *panel, xxwidgets
     plan_box(&bar[BAR_SPACER], 0, 0, 0, 1, 0);
     bar[BAR_SPACER].spacer = 1;
     plan_box(&bar[BAR_SCAN], preferred_width(c[XXWIDGETS_SCAN_PANEL_SCAN], NULL), font_units(&m, 143), 0, 0, 0);
-    directory = larger(preferred_width(c[XXWIDGETS_SCAN_PANEL_DIRECTORY], NULL), font_units(&m, 114));
+    directory = hide_directory ? 0 : larger(preferred_width(c[XXWIDGETS_SCAN_PANEL_DIRECTORY], NULL), font_units(&m, 114));
     log = larger(preferred_width(c[XXWIDGETS_SCAN_PANEL_LOG], NULL), font_units(&m, 114));
     /* Report is square (H) in units; cells keep its "[>]". */
     report = m.unit_is_cell ? preferred_width(c[XXWIDGETS_SCAN_PANEL_REPORT], NULL) : m.control_height;
@@ -1100,7 +1106,7 @@ static xxwidgets_status scan_frame_layout(xxwidgets_scan_panel *panel, xxwidgets
      * three control heights. */
     top_minimum = xxwidgets_layout_line_minimum(boxes, FRAME_BOXES, m.spacing);
     bar_minimum = xxwidgets_layout_line_minimum(bar, BAR_ITEMS, m.spacing);
-    row2_minimum = directory + log + report + elapsed + bar[BAR_SCAN].minimum + 4 * m.spacing;
+    row2_minimum = directory + log + report + elapsed + bar[BAR_SCAN].minimum + (hide_directory ? 3 : 4) * m.spacing;
     tree_minimum = 3 * m.control_height;
     plan->minimum_width = larger(top_minimum, larger(bar_minimum, row2_minimum));
     plan->minimum_height = box_height + tree_minimum + bar_height + 2 * m.spacing;
@@ -1155,10 +1161,12 @@ static xxwidgets_status scan_frame_layout(xxwidgets_scan_panel *panel, xxwidgets
     plan->elapsed_value = xxwidgets_layout_rect(bar[BAR_SCAN].position - m.spacing - elapsed, row2_y, elapsed, m.control_height + pad);
     plan->controls[XXWIDGETS_SCAN_PANEL_ELAPSED] = plan->elapsed_value;
     plan->controls[XXWIDGETS_SCAN_PANEL_REPORT] = xxwidgets_layout_rect(plan->elapsed_value.x - m.spacing - report, button_y, report, m.control_height);
-    plan->controls[XXWIDGETS_SCAN_PANEL_DIRECTORY] = xxwidgets_layout_rect(units.x, button_y, directory, m.control_height);
-    plan->controls[XXWIDGETS_SCAN_PANEL_LOG] = xxwidgets_layout_rect(units.x + directory + m.spacing, button_y, log, m.control_height);
-    plan->placed[XXWIDGETS_SCAN_PANEL_ELAPSED] = plan->placed[XXWIDGETS_SCAN_PANEL_REPORT] = plan->placed[XXWIDGETS_SCAN_PANEL_DIRECTORY] =
-        plan->placed[XXWIDGETS_SCAN_PANEL_LOG] = 1;
+    if (!hide_directory) {
+        plan->controls[XXWIDGETS_SCAN_PANEL_DIRECTORY] = xxwidgets_layout_rect(units.x, button_y, directory, m.control_height);
+        plan->placed[XXWIDGETS_SCAN_PANEL_DIRECTORY] = 1;
+    }
+    plan->controls[XXWIDGETS_SCAN_PANEL_LOG] = xxwidgets_layout_rect(units.x + (hide_directory ? 0 : directory + m.spacing), button_y, log, m.control_height);
+    plan->placed[XXWIDGETS_SCAN_PANEL_ELAPSED] = plan->placed[XXWIDGETS_SCAN_PANEL_REPORT] = plan->placed[XXWIDGETS_SCAN_PANEL_LOG] = 1;
     return XXWIDGETS_OK;
 }
 

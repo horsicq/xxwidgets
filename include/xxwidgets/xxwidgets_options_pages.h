@@ -28,6 +28,7 @@
 #include "xxwidgets/xxwidgets_font_options.h"
 #include "xxwidgets/xxwidgets_hex_options.h"
 #include "xxwidgets/xxwidgets_optimization_options.h"
+#include "xxwidgets/xxwidgets_scan_options.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -112,6 +113,43 @@ typedef struct xxwidgets_database_paths_page_values {
     void *user;
 } xxwidgets_database_paths_page_values;
 XXWIDGETS_API xxwidgets_status xxwidgets_options_page_database_paths(xxwidgets_options_page *page, const char *title, xxwidgets_database_paths_page_values *values);
+
+/* Detect It Easy's scan settings: the xxwidgets_scan_options form (Deep,
+ * Heuristic, Verbose, Aggressive, Hide unknown, Format and the custom
+ * database). OK writes the form into *options; Default restores
+ * xxwidgets_scan_options_init. options must hold valid XXWIDGETS_SCAN_* bits. */
+XXWIDGETS_API xxwidgets_status xxwidgets_options_page_scan(xxwidgets_options_page *page, const char *title, xxwidgets_scan_options *options);
+
+/* A page of an application's own settings: one row per field, top to bottom.
+ * CHECKBOX edits value (0 or 1); EDIT shows label above a one-line field that
+ * edits text (a caller-owned UTF-8 buffer of capacity bytes, NUL-terminated);
+ * LABEL is a note. OK writes every field; a text that does not fit in its
+ * buffer keeps the dialog open on this page. Default restores default_value
+ * and default_text (NULL is ""). values, its fields and their labels are
+ * borrowed and must outlive the dialog; 1..32 fields. */
+typedef enum xxwidgets_form_field_kind {
+    XXWIDGETS_FORM_CHECKBOX = 0,
+    XXWIDGETS_FORM_EDIT,
+    XXWIDGETS_FORM_LABEL,
+    /* A bold heading over the fields after it, a little apart from the
+     * fields before it. */
+    XXWIDGETS_FORM_SECTION
+} xxwidgets_form_field_kind;
+
+typedef struct xxwidgets_form_field {
+    xxwidgets_form_field_kind kind;
+    const char *label;
+    int value, default_value;     /* CHECKBOX */
+    char *text;                   /* EDIT */
+    size_t capacity;              /* EDIT: bytes in text, including the NUL */
+    const char *default_text;     /* EDIT */
+} xxwidgets_form_field;
+#define XXWIDGETS_FORM_FIELDS_MAX 32
+typedef struct xxwidgets_form_page_values {
+    xxwidgets_form_field *fields;
+    size_t count;
+} xxwidgets_form_page_values;
+XXWIDGETS_API xxwidgets_status xxwidgets_options_page_form(xxwidgets_options_page *page, const char *title, xxwidgets_form_page_values *values);
 
 /* Explorer context menu. OK registers or removes the menu when the checkbox
  * differs from the actual registration; Default unchecks it. Returns

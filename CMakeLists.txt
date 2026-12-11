@@ -235,6 +235,7 @@ set(_xxwidgets_widget_sources
     include/xxwidgets/xxwidgets_icons.h
     include/xxwidgets/xxwidgets_value_field.h
     include/xxwidgets/xxwidgets_file_name_bar.h
+    include/xxwidgets/xxwidgets_script_panel.h
     include/xxwidgets/xxwidgets_file_header.h
     include/xxwidgets/xxwidgets_button_grid.h
     include/xxwidgets/xxwidgets_format_panel.h
@@ -252,6 +253,7 @@ set(_xxwidgets_widget_sources
     src/xxwidgets_components_internal.h
     src/xxwidgets_value_field.c
     src/xxwidgets_file_name_bar.c
+    src/xxwidgets_script_panel.c
     src/xxwidgets_file_header.c
     src/xxwidgets_button_grid.c
     src/xxwidgets_format_panel.c
@@ -294,6 +296,7 @@ set(_xxwidgets_widget_sources
     src/xxwidgets_archivebrowser.c
     src/xxwidgets_dialog.c
     src/xxwidgets_about.c
+    src/xxwidgets_result_dialog.c
     src/xxwidgets_open_url.c
     src/xxwidgets_table_filter.c
     src/xxwidgets_table.c

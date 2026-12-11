@@ -2663,8 +2663,10 @@ static gboolean gtk_canvas_paint(GtkWidget *native, cairo_t *cr, gpointer data)
     xxwidgets_widget *w = data;
     int width = gtk_widget_get_allocated_width(native), height = gtk_widget_get_allocated_height(native), dark = gtk_dark_theme(native);
     double grey = dark ? 0.20 : 0.92;
-    cairo_set_source_rgb(cr, grey, grey, grey);
-    cairo_paint(cr);
+    if (!w->canvas_picture) {
+        cairo_set_source_rgb(cr, grey, grey, grey);
+        cairo_paint(cr);
+    }
     if (w->kind == XXWIDGETS_SPLITTER) {
         grey = dark ? 0.38 : 0.55;
         cairo_set_source_rgb(cr, grey, grey, grey);
@@ -2688,7 +2690,7 @@ static gboolean gtk_canvas_paint(GtkWidget *native, cairo_t *cr, gpointer data)
     cairo_translate(cr, x, y);
     cairo_scale(cr, rw / w->canvas_width, rh / w->canvas_height);
     cairo_set_source_surface(cr, surface, 0, 0);
-    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_NEAREST);
+    cairo_pattern_set_filter(cairo_get_source(cr), w->canvas_picture ? CAIRO_FILTER_BEST : CAIRO_FILTER_NEAREST);
     cairo_paint(cr);
     cairo_restore(cr);
     cairo_surface_destroy(surface);

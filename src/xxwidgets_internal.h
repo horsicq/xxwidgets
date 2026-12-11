@@ -134,6 +134,8 @@ struct xxwidgets_about_dialog {
     xxwidgets_about_item items[XXWIDGETS_ABOUT_ITEMS_MAX];
     size_t item_count;
     int showing;
+    xxwidgets_about_poll_fn poll;
+    void *poll_user;
 };
 
 struct xxwidgets_app {
@@ -297,6 +299,7 @@ struct xxwidgets_widget {
     unsigned int canvas_width, canvas_height;
     unsigned int canvas_aspect_num, canvas_aspect_den;
     uint64_t canvas_revision;
+    int canvas_picture; /* xxwidgets_canvas_set_picture: no backdrop, smooth scaling, no selection. */
     xxwidgets_canvas_label *canvas_labels;
     size_t canvas_label_count;
     struct xxwidgets_imageview *imageview; /* CANVAS turned into an image view (owned). */

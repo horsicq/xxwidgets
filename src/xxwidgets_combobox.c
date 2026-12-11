@@ -456,3 +456,70 @@ const char *xxwidgets_combobox_caption(xxwidgets_widget *widget)
     }
     return widget->combo->summary;
 }
+
+/* UTF-8 to wchar_t (UTF-16 surrogates where wchar_t is 16 bits); invalid
+ * bytes become U+FFFD. Returns the units written, out NUL-terminated. */
+static size_t combobox_utf8_to_wide(const char *text, wchar_t *out, size_t capacity)
+{
+    const unsigned char *p = (const unsigned char *)text;
+    size_t n = 0;
+    while (*p && n + 2 < capacity) {
+        unsigned long c = 0xFFFD;
+        int extra = 0;
+        if (*p < 0x80) c = *p;
+        else if ((*p & 0xE0) == 0xC0) { c = *p & 0x1F; extra = 1; }
+        else if ((*p & 0xF0) == 0xE0) { c = *p & 0x0F; extra = 2; }
+        else if ((*p & 0xF8) == 0xF0) { c = *p & 0x07; extra = 3; }
+        ++p;
+        for (int i = 0; i < extra; ++i) {
+            if ((*p & 0xC0) != 0x80) { c = 0xFFFD; break; }
+            c = (c << 6) | (*p++ & 0x3F);
+        }
+        if (sizeof(wchar_t) == 2 && c > 0xFFFF) {
+            c -= 0x10000;
+            out[n++] = (wchar_t)(0xD800 + (c >> 10));
+            out[n++] = (wchar_t)(0xDC00 + (c & 0x3FF));
+        } else
+            out[n++] = (wchar_t)c;
+    }
+    out[n] = 0;
+    return n;
+}
+
+xxwidgets_status xxwidgets_combobox_set_items(xxwidgets_widget *widget, const char *const *labels, size_t count)
+{
+    xx_meta_string *records;
+    xx_str_w_s *strings;
+    wchar_t **texts;
+    xxwidgets_status status;
+    size_t i;
+    if (!widget || (count && !labels)) return XXWIDGETS_INVALID_ARGUMENT;
+    if (!count) return xxwidgets_combobox_set_records(widget, NULL, 0);
+    for (i = 0; i < count; ++i)
+        if (!labels[i] || !xxwidgets_valid_utf8(labels[i])) return XXWIDGETS_INVALID_ARGUMENT;
+    records = (xx_meta_string *)calloc(count, sizeof(*records));
+    strings = (xx_str_w_s *)calloc(count, sizeof(*strings));
+    texts = (wchar_t **)calloc(count, sizeof(*texts));
+    status = records && strings && texts ? XXWIDGETS_OK : XXWIDGETS_OUT_OF_MEMORY;
+    for (i = 0; status == XXWIDGETS_OK && i < count; ++i) {
+        size_t capacity = 2 * strlen(labels[i]) + 3;
+        texts[i] = (wchar_t *)malloc(capacity * sizeof(wchar_t));
+        if (!texts[i]) {
+            status = XXWIDGETS_OUT_OF_MEMORY;
+            break;
+        }
+        strings[i].data = texts[i];
+        strings[i].length = combobox_utf8_to_wide(labels[i], texts[i], capacity);
+        strings[i].capacity = capacity;
+        strings[i].is_view = true;
+        records[i].meta_string = strings + i;
+        records[i].var.type = XX_VAR_TYPE_UINT64;
+        records[i].var.val.u64 = i;
+    }
+    if (status == XXWIDGETS_OK) status = xxwidgets_combobox_set_records(widget, records, count);
+    for (i = 0; texts && i < count; ++i) free(texts[i]);
+    free(texts);
+    free(strings);
+    free(records);
+    return status;
+}

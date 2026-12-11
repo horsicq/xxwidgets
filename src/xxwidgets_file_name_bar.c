@@ -30,6 +30,8 @@ struct xxwidgets_file_name_bar {
     xxwidgets_widget *owner;
     xxwidgets_widget *controls[XXWIDGETS_FILE_NAME_BAR_CONTROL_COUNT];
     char *loaded; /* the loaded path (PATH's tooltip), or NULL */
+    char *caption; /* set_caption's caption, or NULL for "File name" */
+    unsigned int flags;
     xxwidgets_rect bounds;
     int has_bounds;
 };
@@ -37,6 +39,17 @@ struct xxwidgets_file_name_bar {
 static const char *const caption_text = XXW_N_("File name");
 static const char *const recent_text = XXW_N_("Recent files");
 static const char *const browse_text = XXW_N_("Open file");
+static const char *const folder_text = XXW_N_("Choose folder");
+
+static const char *bar_caption(const xxwidgets_file_name_bar *bar)
+{
+    return XXW_TR(bar->owner->app, bar->caption ? bar->caption : caption_text);
+}
+
+static const char *bar_browse(const xxwidgets_file_name_bar *bar)
+{
+    return XXW_TR(bar->owner->app, (bar->flags & XXWIDGETS_FILE_NAME_BAR_FOLDER) ? folder_text : browse_text);
+}
 
 static xxwidgets_status apply_texts(xxwidgets_file_name_bar *bar)
 {
@@ -45,12 +58,14 @@ static xxwidgets_status apply_texts(xxwidgets_file_name_bar *bar)
     xxwidgets_status status = xxwidgets_app_get_metrics(app, &metrics);
     /* Icon-only buttons; without icons they show Qt 3.11's ">" and "...". */
     int icons = status == XXWIDGETS_OK && metrics.small_icon > 0;
-    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_text(bar->controls[XXWIDGETS_FILE_NAME_BAR_CAPTION], XXW_TR(app, caption_text));
-    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_text(bar->controls[XXWIDGETS_FILE_NAME_BAR_RECENT], icons ? XXW_TR(app, recent_text) : ">");
-    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_tooltip(bar->controls[XXWIDGETS_FILE_NAME_BAR_RECENT], XXW_TR(app, recent_text));
-    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_text(bar->controls[XXWIDGETS_FILE_NAME_BAR_BROWSE], icons ? XXW_TR(app, browse_text) : "...");
-    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_tooltip(bar->controls[XXWIDGETS_FILE_NAME_BAR_BROWSE], XXW_TR(app, browse_text));
-    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_tooltip(bar->controls[XXWIDGETS_FILE_NAME_BAR_PATH], bar->loaded ? bar->loaded : XXW_TR(app, caption_text));
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_text(bar->controls[XXWIDGETS_FILE_NAME_BAR_CAPTION], bar_caption(bar));
+    if (status == XXWIDGETS_OK && bar->controls[XXWIDGETS_FILE_NAME_BAR_RECENT]) {
+        status = xxwidgets_widget_set_text(bar->controls[XXWIDGETS_FILE_NAME_BAR_RECENT], icons ? XXW_TR(app, recent_text) : ">");
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_tooltip(bar->controls[XXWIDGETS_FILE_NAME_BAR_RECENT], XXW_TR(app, recent_text));
+    }
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_text(bar->controls[XXWIDGETS_FILE_NAME_BAR_BROWSE], icons ? bar_browse(bar) : "...");
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_tooltip(bar->controls[XXWIDGETS_FILE_NAME_BAR_BROWSE], bar_browse(bar));
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_tooltip(bar->controls[XXWIDGETS_FILE_NAME_BAR_PATH], bar->loaded ? bar->loaded : bar_caption(bar));
     return status;
 }
 
@@ -62,25 +77,28 @@ xxwidgets_status xxwidgets_file_name_bar_create(xxwidgets_widget *owner, unsigne
     xxwidgets_status status;
     if (!out) return XXWIDGETS_INVALID_ARGUMENT;
     *out = NULL;
-    if (!owner || owner->kind != XXWIDGETS_WINDOW || flags) return XXWIDGETS_INVALID_ARGUMENT;
+    if (!owner || owner->kind != XXWIDGETS_WINDOW || (flags & ~(unsigned int)(XXWIDGETS_FILE_NAME_BAR_NO_RECENT | XXWIDGETS_FILE_NAME_BAR_FOLDER)))
+        return XXWIDGETS_INVALID_ARGUMENT;
     app = owner->app;
     if (xxwidgets_component_busy(app)) return XXWIDGETS_BUSY;
     bar = (xxwidgets_file_name_bar *)calloc(1, sizeof(*bar));
     if (!bar) return XXWIDGETS_OUT_OF_MEMORY;
     bar->owner = owner;
+    bar->flags = flags;
     /* Creation (Tab) order: caption, frame, Recent, path, Browse. */
     status = xxwidgets_widget_create(app, owner, XXWIDGETS_LABEL, XXW_TR(app, caption_text), start, &bar->controls[XXWIDGETS_FILE_NAME_BAR_CAPTION]);
     if (status == XXWIDGETS_OK && xxwidgets_app_supports_kind(app, XXWIDGETS_GROUP))
         status = xxwidgets_widget_create(app, owner, XXWIDGETS_GROUP, "", start, &bar->controls[XXWIDGETS_FILE_NAME_BAR_FRAME]);
-    if (status == XXWIDGETS_OK)
+    if (status == XXWIDGETS_OK && !(flags & XXWIDGETS_FILE_NAME_BAR_NO_RECENT)) {
         status = xxwidgets_widget_create(app, owner, XXWIDGETS_BUTTON, XXW_TR(app, recent_text), start, &bar->controls[XXWIDGETS_FILE_NAME_BAR_RECENT]);
-    if (status == XXWIDGETS_OK) status = xxwidgets_button_set_icon_id(bar->controls[XXWIDGETS_FILE_NAME_BAR_RECENT], XXWIDGETS_ICON_LIST, XXWIDGETS_ICON_ONLY);
+        if (status == XXWIDGETS_OK) status = xxwidgets_button_set_icon_id(bar->controls[XXWIDGETS_FILE_NAME_BAR_RECENT], XXWIDGETS_ICON_LIST, XXWIDGETS_ICON_ONLY);
+        /* The recent list starts empty. */
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(bar->controls[XXWIDGETS_FILE_NAME_BAR_RECENT], 0);
+    }
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_create(app, owner, XXWIDGETS_EDIT, "", start, &bar->controls[XXWIDGETS_FILE_NAME_BAR_PATH]);
     if (status == XXWIDGETS_OK)
         status = xxwidgets_widget_create(app, owner, XXWIDGETS_BUTTON, XXW_TR(app, browse_text), start, &bar->controls[XXWIDGETS_FILE_NAME_BAR_BROWSE]);
     if (status == XXWIDGETS_OK) status = xxwidgets_button_set_icon_id(bar->controls[XXWIDGETS_FILE_NAME_BAR_BROWSE], XXWIDGETS_ICON_OPEN, XXWIDGETS_ICON_ONLY);
-    /* The recent list starts empty. */
-    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(bar->controls[XXWIDGETS_FILE_NAME_BAR_RECENT], 0);
     if (status == XXWIDGETS_OK) status = apply_texts(bar);
     if (status != XXWIDGETS_OK) {
         xxwidgets_file_name_bar_destroy(bar);
@@ -103,7 +121,30 @@ xxwidgets_status xxwidgets_file_name_bar_destroy(xxwidgets_file_name_bar *bar)
         bar->controls[i] = NULL;
     }
     free(bar->loaded);
+    free(bar->caption);
     free(bar);
+    return XXWIDGETS_OK;
+}
+
+xxwidgets_status xxwidgets_file_name_bar_set_caption(xxwidgets_file_name_bar *bar, const char *caption)
+{
+    char *copy = NULL, *previous;
+    xxwidgets_status status;
+    if (!bar || (caption && !xxwidgets_valid_utf8(caption))) return XXWIDGETS_INVALID_ARGUMENT;
+    if (caption) {
+        copy = xxwidgets_strdup(caption);
+        if (!copy) return XXWIDGETS_OUT_OF_MEMORY;
+    }
+    previous = bar->caption;
+    bar->caption = copy;
+    status = apply_texts(bar);
+    if (status != XXWIDGETS_OK) {
+        bar->caption = previous;
+        free(copy);
+        (void)apply_texts(bar);
+        return status;
+    }
+    free(previous);
     return XXWIDGETS_OK;
 }
 
@@ -117,9 +158,13 @@ xxwidgets_widget *xxwidgets_file_name_bar_control(const xxwidgets_file_name_bar 
 static xxwidgets_status button_widths(xxwidgets_file_name_bar *bar, const xxwidgets_metrics *metrics, int *recent, int *browse)
 {
     int w, h;
-    xxwidgets_status status = xxwidgets_widget_get_preferred_size(bar->controls[XXWIDGETS_FILE_NAME_BAR_RECENT], &w, &h);
-    if (status != XXWIDGETS_OK) return status;
-    *recent = metrics->unit_is_cell ? w : xxwidgets_component_max(xxwidgets_component_icon_button(metrics, w), xxwidgets_component_qt(metrics, 24));
+    xxwidgets_status status = XXWIDGETS_OK;
+    *recent = 0;
+    if (bar->controls[XXWIDGETS_FILE_NAME_BAR_RECENT]) {
+        status = xxwidgets_widget_get_preferred_size(bar->controls[XXWIDGETS_FILE_NAME_BAR_RECENT], &w, &h);
+        if (status != XXWIDGETS_OK) return status;
+        *recent = metrics->unit_is_cell ? w : xxwidgets_component_max(xxwidgets_component_icon_button(metrics, w), xxwidgets_component_qt(metrics, 24));
+    }
     status = xxwidgets_widget_get_preferred_size(bar->controls[XXWIDGETS_FILE_NAME_BAR_BROWSE], &w, &h);
     if (status != XXWIDGETS_OK) return status;
     *browse = metrics->unit_is_cell ? w : xxwidgets_component_max(xxwidgets_component_icon_button(metrics, w), xxwidgets_component_qt(metrics, 80));
@@ -141,6 +186,7 @@ xxwidgets_status xxwidgets_file_name_bar_set_bounds(xxwidgets_file_name_bar *bar
     row = units.y + top + inset;
     memset(items, 0, sizeof(items));
     items[0].minimum = items[0].preferred = recent;
+    items[0].hidden = !bar->controls[XXWIDGETS_FILE_NAME_BAR_RECENT];
     items[1].minimum = 1;
     items[1].preferred = 1;
     items[1].stretch = 1;
@@ -149,7 +195,7 @@ xxwidgets_status xxwidgets_file_name_bar_set_bounds(xxwidgets_file_name_bar *bar
     status = xxwidgets_layout_place(bar->controls[XXWIDGETS_FILE_NAME_BAR_CAPTION], xxwidgets_layout_rect(units.x, units.y, units.width, metrics.label_height));
     if (status == XXWIDGETS_OK)
         status = xxwidgets_layout_place(bar->controls[XXWIDGETS_FILE_NAME_BAR_FRAME], xxwidgets_layout_rect(units.x, units.y + top, units.width, units.height - top));
-    if (status == XXWIDGETS_OK)
+    if (status == XXWIDGETS_OK && bar->controls[XXWIDGETS_FILE_NAME_BAR_RECENT])
         status =
             xxwidgets_layout_place(bar->controls[XXWIDGETS_FILE_NAME_BAR_RECENT], xxwidgets_layout_rect(items[0].position, row, items[0].size, metrics.control_height));
     if (status == XXWIDGETS_OK)
@@ -186,7 +232,7 @@ xxwidgets_status xxwidgets_file_name_bar_get_minimum_width(xxwidgets_file_name_b
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_preferred_size(bar->controls[XXWIDGETS_FILE_NAME_BAR_CAPTION], &caption, &h);
     if (status != XXWIDGETS_OK) return status;
     /* A short path: about Qt's 80 units. */
-    *width = xxwidgets_component_max(caption, 2 * metrics.panel_inset + recent + browse + 2 * metrics.spacing + xxwidgets_component_qt(&metrics, 80));
+    *width = xxwidgets_component_max(caption, 2 * metrics.panel_inset + recent + browse + (recent ? 2 : 1) * metrics.spacing + xxwidgets_component_qt(&metrics, 80));
     return XXWIDGETS_OK;
 }
 
@@ -219,12 +265,13 @@ xxwidgets_status xxwidgets_file_name_bar_set_loaded_path(xxwidgets_file_name_bar
     previous = bar->loaded;
     bar->loaded = copy;
     free(previous);
-    return xxwidgets_widget_set_tooltip(bar->controls[XXWIDGETS_FILE_NAME_BAR_PATH], copy ? copy : XXW_TR(bar->owner->app, caption_text));
+    return xxwidgets_widget_set_tooltip(bar->controls[XXWIDGETS_FILE_NAME_BAR_PATH], copy ? copy : bar_caption(bar));
 }
 
 xxwidgets_status xxwidgets_file_name_bar_set_recent_available(xxwidgets_file_name_bar *bar, int available)
 {
     if (!bar || (available != 0 && available != 1)) return XXWIDGETS_INVALID_ARGUMENT;
+    if (!bar->controls[XXWIDGETS_FILE_NAME_BAR_RECENT]) return XXWIDGETS_OK;
     return xxwidgets_widget_set_enabled(bar->controls[XXWIDGETS_FILE_NAME_BAR_RECENT], available);
 }
 

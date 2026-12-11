@@ -497,6 +497,10 @@ XXWIDGETS_API xxwidgets_status xxwidgets_combobox_get_record(const xxwidgets_wid
  * output variant before calling: this method does not release its old value.
  * Native selection emits SELECT with the record index, after updating state. */
 XXWIDGETS_API xxwidgets_status xxwidgets_combobox_get_current(xxwidgets_widget *widget, xx_var *value);
+/* Convenience for plain lists: UTF-8 labels (copied), each record's value its
+ * index as a UINT64; selects the first. NULL/0 clears. Same rules as
+ * set_records otherwise. */
+XXWIDGETS_API xxwidgets_status xxwidgets_combobox_set_items(xxwidgets_widget *widget, const char *const *labels, size_t count);
 XXWIDGETS_API xxwidgets_status xxwidgets_checkcombobox_set_checked(xxwidgets_widget *widget, size_t index, int checked);
 XXWIDGETS_API xxwidgets_status xxwidgets_checkcombobox_is_checked(const xxwidgets_widget *widget, size_t index, int *checked);
 /* Checkbox combo only. Returns pointers to checked records in input order.
@@ -583,7 +587,7 @@ typedef enum xxwidgets_about_text {
 } xxwidgets_about_text;
 
 /* Rich About content, in the Detect It Easy layout: the image on the left,
- * Info and Libraries tabs on the right. Native backends that support it show
+ * Info, Libraries and Social Media tabs on the right. Native backends that support it show
  * that layout once any item is added; others append the items to the text.
  * text is a bold caption; value follows it and becomes a link when link is
  * set. Links starting with http://, https:// or mailto: open in the default
@@ -592,7 +596,8 @@ typedef enum xxwidgets_about_text {
 typedef enum xxwidgets_about_item_kind {
     XXWIDGETS_ABOUT_ITEM_SOCIAL = 0, /* "Follow me" button: text is its label, link its URL. */
     XXWIDGETS_ABOUT_ITEM_INFO,       /* Centered line on the Info tab. */
-    XXWIDGETS_ABOUT_ITEM_LIBRARY     /* Centered line on the Libraries tab. */
+    XXWIDGETS_ABOUT_ITEM_LIBRARY,    /* Centered line on the Libraries tab. */
+    XXWIDGETS_ABOUT_ITEM_SOCIAL_MEDIA /* Button on the Social Media tab: text is its label, link its URL. */
 } xxwidgets_about_item_kind;
 
 /* Reusable About content, independent of an app/window. Text is copied UTF-8;
@@ -615,11 +620,47 @@ XXWIDGETS_API xxwidgets_status xxwidgets_about_dialog_add_item(xxwidgets_about_d
                                                                const char *link);
 XXWIDGETS_API xxwidgets_status xxwidgets_about_dialog_clear_items(xxwidgets_about_dialog *dialog);
 XXWIDGETS_API size_t xxwidgets_about_dialog_item_count(const xxwidgets_about_dialog *dialog);
+/* Optional callback while the dialog is shown, on the UI thread: once right
+ * after it appears, then about every 30 ms between event polls. window is the
+ * dialog's window (borrowed for the call). Returning nonzero closes the
+ * dialog as Close does. For timed or scripted dismissal, such as a splash
+ * screen or a GUI test. NULL removes it; BUSY while showing. */
+typedef int (*xxwidgets_about_poll_fn)(xxwidgets_widget *window, void *user);
+XXWIDGETS_API xxwidgets_status xxwidgets_about_dialog_set_poll(xxwidgets_about_dialog *dialog, xxwidgets_about_poll_fn poll, void *user);
 /* Application-modal, on the owner's UI thread, outside input callbacks/polling.
  * All other application windows are disabled while open, then restored to
  * their previous enabled states. Content may be shown repeatedly with
  * different owners. Close/Enter/Escape dismiss; nested shows return BUSY. */
 XXWIDGETS_API xxwidgets_status xxwidgets_about_dialog_show(xxwidgets_about_dialog *dialog, xxwidgets_widget *owner);
+
+/* A finished job's summary: a bold heading, an optional line under it, then
+ * caption and value rows, with Copy (when copy_text is set) and a close
+ * button. Each value sits in a selectable read-only box where the backend
+ * has one (XXWIDGETS_VALUE), else in a label. Measured layout in units, so it
+ * fits its text on native backends and in the terminal alike. */
+typedef struct xxwidgets_result_row {
+    const char *caption; /* UTF-8, e.g. "Size" */
+    const char *value;   /* UTF-8; NULL is empty */
+} xxwidgets_result_row;
+#define XXWIDGETS_RESULT_ROWS_MAX 32
+typedef int (*xxwidgets_result_poll_fn)(xxwidgets_widget *window, void *user);
+typedef struct xxwidgets_result_dialog_content {
+    const char *title;       /* window title */
+    const char *heading;     /* bold first line */
+    const char *message;     /* optional line under the heading */
+    const xxwidgets_result_row *rows;
+    size_t count;            /* 0..XXWIDGETS_RESULT_ROWS_MAX */
+    const char *copy_text;   /* optional: what Copy puts on the clipboard */
+    const char *close_label; /* NULL: "OK" */
+    /* Optional, as xxwidgets_about_dialog_set_poll: called once after the
+     * dialog appears, then about every 30 ms; nonzero closes it. */
+    xxwidgets_result_poll_fn poll;
+    void *poll_user;
+} xxwidgets_result_dialog_content;
+/* Application-modal; Enter, Escape, the close button and closing the window
+ * dismiss it. Content is borrowed for the call. Same owner, UI-thread and
+ * BUSY rules as xxwidgets_about_dialog_show. */
+XXWIDGETS_API xxwidgets_status xxwidgets_result_dialog(xxwidgets_widget *owner, const xxwidgets_result_dialog_content *content);
 
 /* Scrollable, selectable UTF-8 text with Close and a Copy all button on native
  * desktops. Copy uses the system clipboard and reports success on the button.

@@ -851,7 +851,7 @@ static unsigned cocoa_display_usage(unsigned code)
 - (NSUInteger)characterIndexForPoint:(NSPoint)point { (void)point; return NSNotFound; }
 - (void)resetCursorRects {[super resetCursorRects];if(widget->kind==XXWIDGETS_SPLITTER)[self addCursorRect:[self bounds] cursor:widget->rect.height>widget->rect.width?[NSCursor resizeLeftRightCursor]:[NSCursor resizeUpDownCursor]];}
 - (void)drawRect:(NSRect)dirty {
-    (void)dirty;NSRect bounds=[self bounds];[[NSColor colorWithCalibratedWhite:0.95 alpha:1] setFill];NSRectFill(bounds);
+    (void)dirty;NSRect bounds=[self bounds];if(!widget->canvas_picture){[[NSColor colorWithCalibratedWhite:0.95 alpha:1] setFill];NSRectFill(bounds);}
     if(widget->kind==XXWIDGETS_SPLITTER){[[NSColor separatorColor] setFill];NSRectFill(bounds);return;}
     xxwidgets_imageview_prepare(widget,bounds.size.width,bounds.size.height);
     if(!widget->canvas_pixels||!widget->canvas_width||!widget->canvas_height)return;
@@ -860,7 +860,7 @@ static unsigned cocoa_display_usage(unsigned code)
         if(rep){unsigned char *data=[rep bitmapData];for(size_t i=0;i<(size_t)widget->canvas_width*widget->canvas_height;++i){uint32_t p=widget->canvas_pixels[i];data[i*4]=(unsigned char)(p>>24);data[i*4+1]=(unsigned char)(p>>16);data[i*4+2]=(unsigned char)(p>>8);data[i*4+3]=(unsigned char)p;}
             cachedImage=[[NSImage alloc] initWithSize:NSMakeSize(widget->canvas_width,widget->canvas_height)];[cachedImage addRepresentation:rep];[rep release];imageRevision=widget->canvas_revision;}}
     double x,y,w,h;xxwidgets_canvas_fit(widget,bounds.size.width,bounds.size.height,&x,&y,&w,&h);
-    [[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationNone];[cachedImage drawInRect:NSMakeRect(x,y,w,h) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
+    [[NSGraphicsContext currentContext] setImageInterpolation:widget->canvas_picture?NSImageInterpolationHigh:NSImageInterpolationNone];[cachedImage drawInRect:NSMakeRect(x,y,w,h) fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
     for(size_t i=0;i<widget->canvas_label_count;++i){xxwidgets_canvas_label *label=widget->canvas_labels+i;uint32_t c=label->color;NSColor *color=[NSColor colorWithCalibratedRed:(c>>24)/255.0 green:((c>>16)&255)/255.0 blue:((c>>8)&255)/255.0 alpha:1];
         [[NSString stringWithUTF8String:label->text] drawAtPoint:NSMakePoint(x+label->x*w/widget->canvas_width,y+label->y*h/widget->canvas_height) withAttributes:@{NSFontAttributeName:[NSFont userFixedPitchFontOfSize:11],NSForegroundColorAttributeName:color}];}
     if(widget->value>=0){double px=x+(widget->value%widget->canvas_width)*w/widget->canvas_width,py=y+(widget->value/widget->canvas_width)*h/widget->canvas_height;[[NSColor systemRedColor]setStroke];NSFrameRectWithWidth(NSMakeRect(px,py,MAX(2,w/widget->canvas_width),MAX(2,h/widget->canvas_height)),1.5);}

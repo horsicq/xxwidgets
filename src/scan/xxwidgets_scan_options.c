@@ -121,6 +121,31 @@ xxwidgets_status xxwidgets_scan_options_widget_set(xxwidgets_scan_options_widget
     return XXWIDGETS_OK;
 }
 
+/* On native backends the cell rects leave a blank row between checkboxes:
+ * place the controls in units instead, one control height apart, with the
+ * two captions bold. The terminal keeps the cell rects. */
+static xxwidgets_status option_frames(xxwidgets_scan_options_widget *widget, xxwidgets_rect bounds)
+{
+    xxwidgets_metrics m;
+    xxwidgets_status status = xxwidgets_app_get_metrics(widget->owner->app, &m);
+    if (status != XXWIDGETS_OK || m.unit_is_cell) return status;
+    int x = bounds.x * m.cell_width, y = bounds.y * m.cell_height, width = bounds.width * m.cell_width;
+    int gap = 2 * m.spacing, first = (width - gap) / 2, second = width - first - gap, rows = y + m.label_height + m.spacing / 2;
+    xxwidgets_rect frames[XXWIDGETS_SCAN_OPTIONS_CONTROL_COUNT];
+    size_t i;
+    for (i = 0; i < 6; ++i) frames[i] = (xxwidgets_rect){x, rows + (int)i * m.control_height, first, m.control_height};
+    frames[XXWIDGETS_SCAN_OPTIONS_DATABASE_EXTRA] = frames[XXWIDGETS_SCAN_OPTIONS_DATABASE_CUSTOM] = (xxwidgets_rect){x + first + gap, rows, second, m.control_height};
+    frames[XXWIDGETS_SCAN_OPTIONS_FLAGS_LABEL] = (xxwidgets_rect){x, y, first, m.label_height};
+    frames[XXWIDGETS_SCAN_OPTIONS_DATABASES_LABEL] = (xxwidgets_rect){x + first + gap, y, second, m.label_height};
+    frames[XXWIDGETS_SCAN_OPTIONS_MAIN_DATABASE_LABEL] =
+        (xxwidgets_rect){x + first + gap, rows + m.control_height + (m.control_height - m.label_height) / 2, second, m.label_height};
+    for (i = 0; i < XXWIDGETS_SCAN_OPTIONS_CONTROL_COUNT && status == XXWIDGETS_OK; ++i)
+        if (widget->controls[i]) status = xxwidgets_widget_set_frame(widget->controls[i], frames[i]);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_bold(widget->controls[XXWIDGETS_SCAN_OPTIONS_FLAGS_LABEL], 1);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_bold(widget->controls[XXWIDGETS_SCAN_OPTIONS_DATABASES_LABEL], 1);
+    return status;
+}
+
 xxwidgets_status xxwidgets_scan_options_widget_create(xxwidgets_widget *owner, xxwidgets_rect bounds, xxwidgets_scan_options_widget **out_widget)
 {
     static const char *const labels[XXWIDGETS_SCAN_OPTIONS_CONTROL_COUNT] = {XXW_N_("Deep scan"),
@@ -152,6 +177,8 @@ xxwidgets_status xxwidgets_scan_options_widget_create(xxwidgets_widget *owner, x
         status = xxwidgets_widget_create(owner->app, owner, i < 8 ? XXWIDGETS_CHECKBOX : XXWIDGETS_LABEL, XXW_TR(owner->app, labels[i]), rects[i], &widget->controls[i]);
         if (status != XXWIDGETS_OK) goto failed;
     }
+    status = option_frames(widget, bounds);
+    if (status != XXWIDGETS_OK) goto failed;
     xxwidgets_scan_options_init(&defaults);
     status = xxwidgets_scan_options_widget_set(widget, &defaults);
     if (status != XXWIDGETS_OK) goto failed;
@@ -198,7 +225,7 @@ xxwidgets_status xxwidgets_scan_options_widget_set_rect(xxwidgets_scan_options_w
             return status;
         }
     }
-    return XXWIDGETS_OK;
+    return option_frames(widget, bounds);
 }
 
 typedef struct scan_options_state {

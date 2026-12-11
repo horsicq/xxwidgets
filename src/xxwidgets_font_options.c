@@ -194,7 +194,11 @@ static xxwidgets_status preview_font_row(const font_row *row, size_t role, const
 {
     char text[192];
     xxwidgets_status status;
-    snprintf(text, sizeof(text), "AaBb 0123 - %s, %u pt%s%s", font->family[0] ? font->family : "Default family", font->point_size, font->bold ? ", bold" : "",
+    char size[32];
+    /* 0 is the system size: say so rather than "0 pt". */
+    if (font->point_size) snprintf(size, sizeof(size), "%u pt", font->point_size);
+    else snprintf(size, sizeof(size), "default size");
+    snprintf(text, sizeof(text), "AaBb 0123 - %s, %s%s%s", font->family[0] ? font->family : "default font", size, font->bold ? ", bold" : "",
              font->italic ? ", italic" : "");
     status = xxwidgets_widget_set_text(row->preview, text);
     if (status == XXWIDGETS_OK && row->preview->app->ops->preview_font) status = row->preview->app->ops->preview_font(row->preview, (xxwidgets_font_role)role, font);

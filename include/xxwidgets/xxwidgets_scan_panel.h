@@ -165,7 +165,14 @@ enum {
      * (xxwidgets_checkcombobox_set_fixed_caption). */
     XXWIDGETS_SCAN_PANEL_FIXED_CAPTIONS = 1u << 2,
     /* The include/exclude tag filters stay hidden. */
-    XXWIDGETS_SCAN_PANEL_HIDE_TAG_FILTERS = 1u << 3
+    XXWIDGETS_SCAN_PANEL_HIDE_TAG_FILTERS = 1u << 3,
+    /* With ENGINE_ROW, the Scan engine box stays hidden and Endianness, Mode,
+     * Architecture and Type share row E (for a program with one engine). */
+    XXWIDGETS_SCAN_PANEL_HIDE_ENGINE = 1u << 4,
+    /* The Signatures button stays hidden; Flags starts the scan bar. */
+    XXWIDGETS_SCAN_PANEL_HIDE_SIGNATURES = 1u << 5,
+    /* The Directory button stays hidden; Log starts the second bar row. */
+    XXWIDGETS_SCAN_PANEL_HIDE_DIRECTORY = 1u << 6
 };
 /* Shows, hides and restyles controls for options; emits no events. Unknown
  * bits: INVALID_ARGUMENT. Lay out again (set_bounds) after a change. */

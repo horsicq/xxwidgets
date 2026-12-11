@@ -142,8 +142,17 @@ void xxwidgets_canvas_fit(const xxwidgets_widget *w, double width, double height
         *y = (height - *rh) / 2;
     }
 }
+xxwidgets_status xxwidgets_canvas_set_picture(xxwidgets_widget *w, int picture)
+{
+    if (!w || w->kind != XXWIDGETS_CANVAS) return XXWIDGETS_INVALID_ARGUMENT;
+    w->canvas_picture = picture != 0;
+    w->value = -1;
+    ++w->canvas_revision;
+    return canvas_sync(w);
+}
 void xxwidgets_canvas_input(xxwidgets_widget *w, double x, double y, double width, double height)
 {
+    if (w && w->canvas_picture) return;
     if (!xxwidgets_focusable(w)) return;
     if (w->imageview) {
         xxwidgets_imageview_input(w, x, y, width, height);

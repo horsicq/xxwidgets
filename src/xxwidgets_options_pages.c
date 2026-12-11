@@ -225,6 +225,38 @@ rejected:
     return select_page(state, i);
 }
 
+/* Native backends: Default, OK and Cancel at the natural button height,
+ * fitted to their text, lined up with the category list on the left and the
+ * pages on the right (both 2 cells in); the terminal keeps the cells. */
+static xxwidgets_status place_buttons(options_state *state)
+{
+    xxwidgets_widget *buttons[3] = {state->defaults, state->ok, state->cancel};
+    xxwidgets_metrics m;
+    xxwidgets_rect window;
+    int widths[3], width = 0, height = 0, x, y;
+    size_t i;
+    xxwidgets_status status = xxwidgets_app_get_metrics(state->window->app, &m);
+    if (status != XXWIDGETS_OK || m.unit_is_cell) return status;
+    status = xxwidgets_widget_get_frame(state->window, &window);
+    for (i = 0; i < 3 && status == XXWIDGETS_OK; ++i) {
+        status = xxwidgets_widget_measure_text(buttons[i], buttons[i]->text, &width, &height);
+        widths[i] = width + 6 * m.cell_width;
+        if (widths[i] < 12 * m.cell_width) widths[i] = 12 * m.cell_width;
+    }
+    if (status != XXWIDGETS_OK) return status;
+    /* OK and Cancel share one width. */
+    if (widths[1] < widths[2]) widths[1] = widths[2];
+    widths[2] = widths[1];
+    int inset = 2 * m.cell_width;
+    y = window.height - inset - m.control_height;
+    x = window.width - inset - widths[2];
+    status = xxwidgets_widget_set_frame(state->cancel, (xxwidgets_rect){x, y, widths[2], m.control_height});
+    x -= m.spacing + widths[1];
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_frame(state->ok, (xxwidgets_rect){x, y, widths[1], m.control_height});
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_frame(state->defaults, (xxwidgets_rect){inset, y, widths[0], m.control_height});
+    return status;
+}
+
 xxwidgets_status xxwidgets_options_pages_dialog(xxwidgets_widget *owner, const char *title, const xxwidgets_options_page *pages, size_t count, size_t *page,
                                                 int *accepted)
 {
@@ -295,6 +327,7 @@ xxwidgets_status xxwidgets_options_pages_dialog(xxwidgets_widget *owner, const c
         status = xxwidgets_widget_create(app, state.window, XXWIDGETS_BUTTON, XXW_TR(app, "OK"), (xxwidgets_rect){width - 28, button_y, 12, 2}, &state.ok);
     if (status == XXWIDGETS_OK)
         status = xxwidgets_widget_create(app, state.window, XXWIDGETS_BUTTON, XXW_TR(app, "Cancel"), (xxwidgets_rect){width - 14, button_y, 12, 2}, &state.cancel);
+    if (status == XXWIDGETS_OK) status = place_buttons(&state);
     if (status == XXWIDGETS_OK) status = xxwidgets_window_set_shortcuts(state.window, shortcuts, 1);
     if (status == XXWIDGETS_OK) status = conceal_hidden(&state);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state.list, (int)first);
@@ -823,5 +856,247 @@ xxwidgets_status xxwidgets_options_page_context(xxwidgets_options_page *page, co
     page->apply = context_page_apply;
     page->destroy = context_page_destroy;
     page->user = (void *)config;
+    return XXWIDGETS_OK;
+}
+
+/* Scan page: the embedded xxwidgets_scan_options form. */
+typedef struct scan_page {
+    xxwidgets_scan_options_widget *form;
+    xxwidgets_scan_options *options;
+} scan_page;
+
+static xxwidgets_status scan_page_create(xxwidgets_widget *dialog, xxwidgets_rect bounds, void *user, void **out)
+{
+    scan_page *page = (scan_page *)calloc(1, sizeof(*page));
+    xxwidgets_status status;
+    if (!page) return XXWIDGETS_OUT_OF_MEMORY;
+    page->options = (xxwidgets_scan_options *)user;
+    status = xxwidgets_scan_options_widget_create(dialog, (xxwidgets_rect){bounds.x, bounds.y, bounds.width, 13}, &page->form);
+    if (status == XXWIDGETS_OK) status = xxwidgets_scan_options_widget_set(page->form, page->options);
+    if (status != XXWIDGETS_OK) {
+        if (page->form) (void)xxwidgets_scan_options_widget_destroy(page->form);
+        free(page);
+        return status;
+    }
+    *out = page;
+    return XXWIDGETS_OK;
+}
+
+static xxwidgets_status scan_page_reset(void *state)
+{
+    xxwidgets_scan_options defaults;
+    xxwidgets_status status = xxwidgets_scan_options_init(&defaults);
+    return status == XXWIDGETS_OK ? xxwidgets_scan_options_widget_set(((scan_page *)state)->form, &defaults) : status;
+}
+
+static int scan_page_apply(void *state, char *error, size_t capacity)
+{
+    scan_page *page = (scan_page *)state;
+    xxwidgets_scan_options edited;
+    if (xxwidgets_scan_options_widget_get(page->form, &edited) != XXWIDGETS_OK) {
+        copy_error(error, capacity, "Cannot read the scan settings.");
+        return 0;
+    }
+    *page->options = edited;
+    return 1;
+}
+
+static xxwidgets_status scan_page_destroy(void *state)
+{
+    scan_page *page = (scan_page *)state;
+    xxwidgets_status status = xxwidgets_scan_options_widget_destroy(page->form);
+    free(page);
+    return status;
+}
+
+xxwidgets_status xxwidgets_options_page_scan(xxwidgets_options_page *page, const char *title, xxwidgets_scan_options *options)
+{
+    if (!page || !title || !options) return XXWIDGETS_INVALID_ARGUMENT;
+    memset(page, 0, sizeof(*page));
+    page->title = title;
+    page->width = 60;
+    page->height = 13;
+    page->create = scan_page_create;
+    page->reset = scan_page_reset;
+    page->apply = scan_page_apply;
+    page->destroy = scan_page_destroy;
+    page->user = options;
+    return XXWIDGETS_OK;
+}
+
+/* Form page: an application's own checkboxes and text fields. */
+typedef struct form_page {
+    xxwidgets_form_field *fields;
+    size_t count;
+    xxwidgets_widget *controls[XXWIDGETS_FORM_FIELDS_MAX];
+    xxwidgets_widget *labels[XXWIDGETS_FORM_FIELDS_MAX];
+    xxwidgets_app *app;
+} form_page;
+
+static xxwidgets_status form_page_destroy(void *state)
+{
+    form_page *page = (form_page *)state;
+    xxwidgets_status result = XXWIDGETS_OK;
+    size_t i;
+    for (i = 0; i < page->count; ++i) {
+        xxwidgets_status status = XXWIDGETS_OK;
+        if (page->controls[i]) status = xxwidgets_widget_destroy(page->controls[i]);
+        if (page->labels[i] && status == XXWIDGETS_OK) status = xxwidgets_widget_destroy(page->labels[i]);
+        if (result == XXWIDGETS_OK) result = status;
+    }
+    free(page);
+    return result;
+}
+
+static xxwidgets_status form_page_fill(form_page *page, int defaults)
+{
+    size_t i;
+    for (i = 0; i < page->count; ++i) {
+        const xxwidgets_form_field *field = &page->fields[i];
+        xxwidgets_status status = XXWIDGETS_OK;
+        if (field->kind == XXWIDGETS_FORM_CHECKBOX)
+            status = xxwidgets_widget_set_value(page->controls[i], defaults ? field->default_value != 0 : field->value != 0);
+        else if (field->kind == XXWIDGETS_FORM_EDIT)
+            status = xxwidgets_widget_set_text(page->controls[i], defaults ? (field->default_text ? field->default_text : "") : field->text);
+        if (status != XXWIDGETS_OK) return status;
+    }
+    return XXWIDGETS_OK;
+}
+
+/* Native backends: the fields one control height apart, in units; a
+ * section heading starts a new group. The terminal keeps the cell rows. */
+static xxwidgets_status form_page_frames(form_page *page, xxwidgets_rect bounds)
+{
+    xxwidgets_metrics m;
+    xxwidgets_status status = xxwidgets_app_get_metrics(page->app, &m);
+    size_t i;
+    if (status != XXWIDGETS_OK || m.unit_is_cell) return status;
+    int x = bounds.x * m.cell_width, y = bounds.y * m.cell_height, width = bounds.width * m.cell_width;
+    int H = m.control_height, L = m.label_height, S = m.spacing;
+    for (i = 0; i < page->count && status == XXWIDGETS_OK; ++i) {
+        const xxwidgets_form_field *field = &page->fields[i];
+        if (field->kind == XXWIDGETS_FORM_CHECKBOX) {
+            status = xxwidgets_widget_set_frame(page->controls[i], (xxwidgets_rect){x, y, width, H});
+            y += H + S / 2;
+        } else if (field->kind == XXWIDGETS_FORM_EDIT) {
+            status = xxwidgets_widget_set_frame(page->labels[i], (xxwidgets_rect){x, y, width, L});
+            if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_frame(page->controls[i], (xxwidgets_rect){x, y + L + S / 2, width, H});
+            y += L + S / 2 + H + S;
+        } else if (field->kind == XXWIDGETS_FORM_SECTION) {
+            if (i) y += S;
+            status = xxwidgets_widget_set_frame(page->labels[i], (xxwidgets_rect){x, y, width, L});
+            y += L + S;
+        } else {
+            status = xxwidgets_widget_set_frame(page->labels[i], (xxwidgets_rect){x, y, width, L});
+            y += L + S;
+        }
+    }
+    return status;
+}
+
+static xxwidgets_status form_page_create(xxwidgets_widget *dialog, xxwidgets_rect bounds, void *user, void **out)
+{
+    const xxwidgets_form_page_values *values = (const xxwidgets_form_page_values *)user;
+    form_page *page = (form_page *)calloc(1, sizeof(*page));
+    xxwidgets_status status = XXWIDGETS_OK;
+    int y = bounds.y;
+    size_t i;
+    if (!page) return XXWIDGETS_OUT_OF_MEMORY;
+    page->fields = values->fields;
+    page->count = values->count;
+    page->app = dialog->app;
+    for (i = 0; status == XXWIDGETS_OK && i < page->count; ++i) {
+        const xxwidgets_form_field *field = &page->fields[i];
+        xxwidgets_rect row = {bounds.x, y, bounds.width, 1};
+        if (field->kind == XXWIDGETS_FORM_CHECKBOX) {
+            status = xxwidgets_widget_create(dialog->app, dialog, XXWIDGETS_CHECKBOX, field->label, row, &page->controls[i]);
+            y += 2;
+        } else if (field->kind == XXWIDGETS_FORM_EDIT) {
+            status = xxwidgets_widget_create(dialog->app, dialog, XXWIDGETS_LABEL, field->label, row, &page->labels[i]);
+            row.y = y + 1;
+            if (status == XXWIDGETS_OK) status = xxwidgets_widget_create(dialog->app, dialog, XXWIDGETS_EDIT, "", row, &page->controls[i]);
+            y += 3;
+        } else {
+            status = xxwidgets_widget_create(dialog->app, dialog, XXWIDGETS_LABEL, field->label, row, &page->labels[i]);
+            if (status == XXWIDGETS_OK && field->kind == XXWIDGETS_FORM_SECTION) status = xxwidgets_widget_set_bold(page->labels[i], 1);
+            y += 2;
+        }
+    }
+    if (status == XXWIDGETS_OK) status = form_page_frames(page, bounds);
+    if (status == XXWIDGETS_OK) status = form_page_fill(page, 0);
+    if (status != XXWIDGETS_OK) {
+        (void)form_page_destroy(page);
+        return status;
+    }
+    *out = page;
+    return XXWIDGETS_OK;
+}
+
+static xxwidgets_status form_page_reset(void *state)
+{
+    return form_page_fill((form_page *)state, 1);
+}
+
+static int form_page_validate(void *state, char *error, size_t capacity)
+{
+    form_page *page = (form_page *)state;
+    size_t i, size;
+    for (i = 0; i < page->count; ++i) {
+        const xxwidgets_form_field *field = &page->fields[i];
+        if (field->kind != XXWIDGETS_FORM_EDIT) continue;
+        if (xxwidgets_widget_get_text(page->controls[i], NULL, 0, &size) != XXWIDGETS_OK || size > field->capacity) {
+            if (error && capacity) snprintf(error, capacity, XXW_TR(page->app, "%s: the text is too long."), field->label);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int form_page_apply(void *state, char *error, size_t capacity)
+{
+    form_page *page = (form_page *)state;
+    size_t i;
+    if (!form_page_validate(state, error, capacity)) return 0;
+    for (i = 0; i < page->count; ++i) {
+        xxwidgets_form_field *field = &page->fields[i];
+        if (field->kind == XXWIDGETS_FORM_CHECKBOX) {
+            int value = 0;
+            if (xxwidgets_widget_get_value(page->controls[i], &value) != XXWIDGETS_OK) {
+                copy_error(error, capacity, "Cannot read the settings.");
+                return 0;
+            }
+            field->value = value != 0;
+        } else if (field->kind == XXWIDGETS_FORM_EDIT) {
+            if (xxwidgets_widget_get_text(page->controls[i], field->text, field->capacity, NULL) != XXWIDGETS_OK) {
+                copy_error(error, capacity, "Cannot read the settings.");
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+xxwidgets_status xxwidgets_options_page_form(xxwidgets_options_page *page, const char *title, xxwidgets_form_page_values *values)
+{
+    int height = 0;
+    size_t i;
+    if (!page || !title || !values || !values->fields || !values->count || values->count > XXWIDGETS_FORM_FIELDS_MAX) return XXWIDGETS_INVALID_ARGUMENT;
+    for (i = 0; i < values->count; ++i) {
+        const xxwidgets_form_field *field = &values->fields[i];
+        if (!field->label || !xxwidgets_valid_utf8(field->label) || field->kind > XXWIDGETS_FORM_SECTION) return XXWIDGETS_INVALID_ARGUMENT;
+        if (field->kind == XXWIDGETS_FORM_EDIT && (!field->text || !field->capacity || !memchr(field->text, 0, field->capacity) || !xxwidgets_valid_utf8(field->text)))
+            return XXWIDGETS_INVALID_ARGUMENT;
+        height += field->kind == XXWIDGETS_FORM_EDIT ? 3 : 2;
+    }
+    memset(page, 0, sizeof(*page));
+    page->title = title;
+    page->width = 60;
+    page->height = height > 60 ? 60 : height;
+    page->create = form_page_create;
+    page->reset = form_page_reset;
+    page->validate = form_page_validate;
+    page->apply = form_page_apply;
+    page->destroy = form_page_destroy;
+    page->user = values;
     return XXWIDGETS_OK;
 }

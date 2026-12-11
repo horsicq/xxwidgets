@@ -24,6 +24,11 @@ XXWIDGETS_API xxwidgets_status xxwidgets_canvas_select(xxwidgets_widget *, unsig
 /* Read the selected source pixel. UNAVAILABLE means no selection (including
  * immediately after set_pixels). Errors preserve both output coordinates. */
 XXWIDGETS_API xxwidgets_status xxwidgets_canvas_get_selection(const xxwidgets_widget *, unsigned int *x, unsigned int *y);
+/* Picture mode, for a photo or a logo rather than data: the canvas draws no
+ * backdrop of its own (transparent pixels show the window), scales the
+ * image smoothly to fit with its aspect ratio, and takes no selection or
+ * pointer input. Off by default. */
+XXWIDGETS_API xxwidgets_status xxwidgets_canvas_set_picture(xxwidgets_widget *, int picture);
 /* Native drag splitters emit DRAG with absolute parent cell coordinates x/y;
  * value is x for vertical splitters, y for horizontal. Arrows move one cell. */
 #ifdef __cplusplus
