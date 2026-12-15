@@ -154,6 +154,11 @@ struct xxwidgets_app {
     int create_hidden;
     xxwidgets_widget *modal_window;
     xxwidgets_widget *modal_default;
+    /* xxwidgets_app_set_modal_poll: called after each poll while a modal
+     * window is active. modal_polling guards against re-entry. */
+    xxwidgets_modal_poll_fn modal_poll;
+    void *modal_poll_user;
+    int modal_polling;
     xxwidgets_widget *display_capture_widget;
     xxwidgets_font_options font_options;
     xxwidgets_disasm_options disasm_options;

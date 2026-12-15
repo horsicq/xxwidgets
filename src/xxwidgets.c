@@ -256,8 +256,93 @@ xxwidgets_status xxwidgets_app_poll(xxwidgets_app *app, int timeout_ms)
     app->polling = 1;
     status = app->ops->poll(app, timeout_ms);
     app->polling = 0;
+    if (status == XXWIDGETS_OK && app->modal_window && app->modal_poll && !app->modal_polling && !app->quit) {
+        xxwidgets_widget *window = app->modal_window;
+        int close;
+        app->modal_polling = 1;
+        close = app->modal_poll(window, app->modal_poll_user);
+        app->modal_polling = 0;
+        /* The poll may have closed it already (a clicked OK). */
+        if (close && app->modal_window == window) xxwidgets_emit(window, XXWIDGETS_EVENT_CLOSE, 0);
+    }
     if (status == XXWIDGETS_OK && !app->modal_window) xxwidgets_hexview_deferred(app);
     return status;
+}
+
+xxwidgets_status xxwidgets_app_set_modal_poll(xxwidgets_app *app, xxwidgets_modal_poll_fn poll, void *user)
+{
+    if (!app) return XXWIDGETS_INVALID_ARGUMENT;
+    app->modal_poll = poll;
+    app->modal_poll_user = poll ? user : NULL;
+    return XXWIDGETS_OK;
+}
+
+size_t xxwidgets_widget_child_count(const xxwidgets_widget *widget)
+{
+    size_t count = 0;
+    if (!widget) return 0;
+    for (const xxwidgets_widget *child = widget->app->widgets; child; child = child->next) count += child->parent == widget;
+    return count;
+}
+
+xxwidgets_widget *xxwidgets_widget_child(const xxwidgets_widget *widget, size_t index)
+{
+    if (!widget) return NULL;
+    for (xxwidgets_widget *child = widget->app->widgets; child; child = child->next)
+        if (child->parent == widget && index-- == 0) return child;
+    return NULL;
+}
+
+xxwidgets_widget *xxwidgets_widget_parent(const xxwidgets_widget *widget)
+{
+    return widget ? widget->parent : NULL;
+}
+
+int xxwidgets_widget_is_visible(const xxwidgets_widget *widget)
+{
+    if (!widget) return 0;
+    for (; widget; widget = widget->parent)
+        if (!widget->visible) return 0;
+    return 1;
+}
+
+int xxwidgets_widget_is_enabled(const xxwidgets_widget *widget)
+{
+    const xxwidgets_widget *window = widget;
+    if (!widget || widget->app->quit) return 0;
+    for (; widget; widget = widget->parent) {
+        if (!widget->enabled) return 0;
+        window = widget;
+    }
+    if (window->kind == XXWIDGETS_WINDOW && !xxwidgets_modality_enabled(window)) return 0;
+    /* While a modal window is active only its own controls take input. */
+    return !window->app->modal_window || window->app->modal_window == window;
+}
+
+xxwidgets_status xxwidgets_widget_select(xxwidgets_widget *widget, int index)
+{
+    xxwidgets_status status;
+    if (!widget || index < 0 || (widget->kind != XXWIDGETS_LISTBOX && widget->kind != XXWIDGETS_COMBOBOX)) return XXWIDGETS_INVALID_ARGUMENT;
+    if (widget->app->dispatch_depth || widget->app->syncing) return XXWIDGETS_BUSY;
+    if (!xxwidgets_widget_is_visible(widget) || !xxwidgets_widget_is_enabled(widget)) return XXWIDGETS_UNAVAILABLE;
+    status = xxwidgets_widget_set_value(widget, index);
+    if (status == XXWIDGETS_OK) xxwidgets_emit(widget, XXWIDGETS_EVENT_SELECT, index);
+    return status;
+}
+
+xxwidgets_status xxwidgets_widget_click(xxwidgets_widget *widget)
+{
+    if (!widget) return XXWIDGETS_INVALID_ARGUMENT;
+    if (widget->kind != XXWIDGETS_BUTTON && widget->kind != XXWIDGETS_CHECKBOX) return XXWIDGETS_INVALID_ARGUMENT;
+    if (widget->app->dispatch_depth || widget->app->syncing) return XXWIDGETS_BUSY;
+    if (!xxwidgets_widget_is_visible(widget) || !xxwidgets_widget_is_enabled(widget)) return XXWIDGETS_UNAVAILABLE;
+    if (widget->kind == XXWIDGETS_CHECKBOX) {
+        xxwidgets_status status = xxwidgets_widget_set_value(widget, !widget->value);
+        if (status != XXWIDGETS_OK) return status;
+        xxwidgets_emit(widget, XXWIDGETS_EVENT_CHANGE, widget->value);
+    } else
+        xxwidgets_emit(widget, XXWIDGETS_EVENT_CLICK, 0);
+    return XXWIDGETS_OK;
 }
 
 int xxwidgets_app_run(xxwidgets_app *app)

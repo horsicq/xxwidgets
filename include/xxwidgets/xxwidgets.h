@@ -1170,6 +1170,37 @@ XXWIDGETS_API xxwidgets_status xxwidgets_widget_set_frame(xxwidgets_widget *widg
 XXWIDGETS_API xxwidgets_status xxwidgets_widget_get_frame(const xxwidgets_widget *widget, xxwidgets_rect *frame);
 /* 1 once set_frame placed the widget, else 0. */
 XXWIDGETS_API int xxwidgets_widget_has_frame(const xxwidgets_widget *widget);
+
+/* Inspection, for smoke tests and accessibility tools. Emit no events.
+ *
+ * The widget's direct children in creation order: count, and the child at
+ * index (NULL past the end). A window's controls are its children; a
+ * component's controls are children of the window it was created in. */
+XXWIDGETS_API size_t xxwidgets_widget_child_count(const xxwidgets_widget *widget);
+XXWIDGETS_API xxwidgets_widget *xxwidgets_widget_child(const xxwidgets_widget *widget, size_t index);
+/* The parent window or control; NULL for a top-level window. */
+XXWIDGETS_API xxwidgets_widget *xxwidgets_widget_parent(const xxwidgets_widget *widget);
+/* 1 when the widget and every ancestor are visible, else 0. */
+XXWIDGETS_API int xxwidgets_widget_is_visible(const xxwidgets_widget *widget);
+/* 1 when the widget accepts input: it, its ancestors and its window are
+ * enabled and no modal window blocks it; else 0. */
+XXWIDGETS_API int xxwidgets_widget_is_enabled(const xxwidgets_widget *widget);
+/* Clicks a BUTTON or CHECKBOX as the user does: a CHECKBOX
+ * toggles and emits CHANGE, a BUTTON emits CLICK. Refused (UNAVAILABLE)
+ * when the widget is hidden or does not accept input, so a test cannot press
+ * what a user could not; BUSY inside an event callback. */
+XXWIDGETS_API xxwidgets_status xxwidgets_widget_click(xxwidgets_widget *widget);
+/* Chooses row index of a LISTBOX or COMBOBOX as the user does: sets the
+ * value and emits SELECT. Refused as xxwidgets_widget_click. */
+XXWIDGETS_API xxwidgets_status xxwidgets_widget_select(xxwidgets_widget *widget, int index);
+
+/* Called after each xxwidgets_app_poll while a modal window (a dialog shown
+ * by xxwidgets: options, text, about, result, file chooser excepted) is
+ * active, with that window. It may inspect the dialog and click its
+ * controls; returning nonzero closes the dialog as its close box does
+ * (Cancel). For smoke tests that drive dialogs. NULL removes it. */
+typedef int (*xxwidgets_modal_poll_fn)(xxwidgets_widget *window, void *user);
+XXWIDGETS_API xxwidgets_status xxwidgets_app_set_modal_poll(xxwidgets_app *app, xxwidgets_modal_poll_fn poll, void *user);
 /* The geometry the platform actually gave the control, in units relative to
  * its window's client area (for checks such as smoke tests). A window: x and
  * y 0 and its current client size. */
