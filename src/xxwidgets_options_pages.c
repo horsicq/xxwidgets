@@ -863,17 +863,41 @@ xxwidgets_status xxwidgets_options_page_context(xxwidgets_options_page *page, co
 typedef struct scan_page {
     xxwidgets_scan_options_widget *form;
     xxwidgets_scan_options *options;
+    /* xxwidgets_options_page_scan_values: Scan after open. */
+    int *scan_after_open;
+    xxwidgets_widget *after_open;
 } scan_page;
 
-static xxwidgets_status scan_page_create(xxwidgets_widget *dialog, xxwidgets_rect bounds, void *user, void **out)
+#define SCAN_PAGE_FORM_HEIGHT 13
+
+static xxwidgets_status scan_page_open(xxwidgets_widget *dialog, xxwidgets_rect bounds, scan_page *page, void **out)
 {
-    scan_page *page = (scan_page *)calloc(1, sizeof(*page));
     xxwidgets_status status;
-    if (!page) return XXWIDGETS_OUT_OF_MEMORY;
-    page->options = (xxwidgets_scan_options *)user;
-    status = xxwidgets_scan_options_widget_create(dialog, (xxwidgets_rect){bounds.x, bounds.y, bounds.width, 13}, &page->form);
+    status = xxwidgets_scan_options_widget_create(dialog, (xxwidgets_rect){bounds.x, bounds.y, bounds.width, SCAN_PAGE_FORM_HEIGHT}, &page->form);
     if (status == XXWIDGETS_OK) status = xxwidgets_scan_options_widget_set(page->form, page->options);
+    if (status == XXWIDGETS_OK && page->scan_after_open) {
+        status = xxwidgets_widget_create(dialog->app, dialog, XXWIDGETS_CHECKBOX, XXW_TR(dialog->app, "Scan after open"),
+                                         (xxwidgets_rect){bounds.x, bounds.y + SCAN_PAGE_FORM_HEIGHT + 1, bounds.width < 30 ? bounds.width : 30, 1}, &page->after_open);
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(page->after_open, *page->scan_after_open != 0);
+        /* A measured (native) form is shorter than its 13 cells: keep the
+         * checkbox one row under the last flag, in the flags' column. */
+        xxwidgets_widget *deep = xxwidgets_scan_options_widget_control(page->form, XXWIDGETS_SCAN_OPTIONS_DEEP);
+        xxwidgets_widget *heuristic = xxwidgets_scan_options_widget_control(page->form, XXWIDGETS_SCAN_OPTIONS_HEURISTIC);
+        xxwidgets_widget *last = xxwidgets_scan_options_widget_control(page->form, XXWIDGETS_SCAN_OPTIONS_FORMAT);
+        if (status == XXWIDGETS_OK && deep && heuristic && last && xxwidgets_widget_has_frame(last)) {
+            xxwidgets_rect first, second, below;
+            status = xxwidgets_widget_get_frame(deep, &first);
+            if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_frame(heuristic, &second);
+            if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_frame(last, &below);
+            if (status == XXWIDGETS_OK) {
+                int pitch = second.y > first.y ? second.y - first.y : below.height;
+                below.y += 2 * pitch;
+                status = xxwidgets_widget_set_frame(page->after_open, below);
+            }
+        }
+    }
     if (status != XXWIDGETS_OK) {
+        if (page->after_open) (void)xxwidgets_widget_destroy(page->after_open);
         if (page->form) (void)xxwidgets_scan_options_widget_destroy(page->form);
         free(page);
         return status;
@@ -882,11 +906,32 @@ static xxwidgets_status scan_page_create(xxwidgets_widget *dialog, xxwidgets_rec
     return XXWIDGETS_OK;
 }
 
+static xxwidgets_status scan_page_create(xxwidgets_widget *dialog, xxwidgets_rect bounds, void *user, void **out)
+{
+    scan_page *page = (scan_page *)calloc(1, sizeof(*page));
+    if (!page) return XXWIDGETS_OUT_OF_MEMORY;
+    page->options = (xxwidgets_scan_options *)user;
+    return scan_page_open(dialog, bounds, page, out);
+}
+
+static xxwidgets_status scan_values_page_create(xxwidgets_widget *dialog, xxwidgets_rect bounds, void *user, void **out)
+{
+    xxwidgets_scan_page_values *values = (xxwidgets_scan_page_values *)user;
+    scan_page *page = (scan_page *)calloc(1, sizeof(*page));
+    if (!page) return XXWIDGETS_OUT_OF_MEMORY;
+    page->options = &values->options;
+    page->scan_after_open = &values->scan_after_open;
+    return scan_page_open(dialog, bounds, page, out);
+}
+
 static xxwidgets_status scan_page_reset(void *state)
 {
+    scan_page *page = (scan_page *)state;
     xxwidgets_scan_options defaults;
     xxwidgets_status status = xxwidgets_scan_options_init(&defaults);
-    return status == XXWIDGETS_OK ? xxwidgets_scan_options_widget_set(((scan_page *)state)->form, &defaults) : status;
+    if (status == XXWIDGETS_OK) status = xxwidgets_scan_options_widget_set(page->form, &defaults);
+    if (status == XXWIDGETS_OK && page->after_open) status = xxwidgets_widget_set_value(page->after_open, 1);
+    return status;
 }
 
 static int scan_page_apply(void *state, char *error, size_t capacity)
@@ -898,6 +943,14 @@ static int scan_page_apply(void *state, char *error, size_t capacity)
         return 0;
     }
     *page->options = edited;
+    if (page->after_open) {
+        int checked = 0;
+        if (xxwidgets_widget_get_value(page->after_open, &checked) != XXWIDGETS_OK) {
+            copy_error(error, capacity, "Cannot read the scan settings.");
+            return 0;
+        }
+        *page->scan_after_open = checked != 0;
+    }
     return 1;
 }
 
@@ -905,6 +958,10 @@ static xxwidgets_status scan_page_destroy(void *state)
 {
     scan_page *page = (scan_page *)state;
     xxwidgets_status status = xxwidgets_scan_options_widget_destroy(page->form);
+    if (page->after_open) {
+        xxwidgets_status destroyed = xxwidgets_widget_destroy(page->after_open);
+        if (status == XXWIDGETS_OK) status = destroyed;
+    }
     free(page);
     return status;
 }
@@ -921,6 +978,18 @@ xxwidgets_status xxwidgets_options_page_scan(xxwidgets_options_page *page, const
     page->apply = scan_page_apply;
     page->destroy = scan_page_destroy;
     page->user = options;
+    return XXWIDGETS_OK;
+}
+
+xxwidgets_status xxwidgets_options_page_scan_values(xxwidgets_options_page *page, const char *title, xxwidgets_scan_page_values *values)
+{
+    xxwidgets_status status;
+    if (!values || (values->scan_after_open != 0 && values->scan_after_open != 1)) return XXWIDGETS_INVALID_ARGUMENT;
+    status = xxwidgets_options_page_scan(page, title, &values->options);
+    if (status != XXWIDGETS_OK) return status;
+    page->height = SCAN_PAGE_FORM_HEIGHT + 2;
+    page->create = scan_values_page_create;
+    page->user = values;
     return XXWIDGETS_OK;
 }
 

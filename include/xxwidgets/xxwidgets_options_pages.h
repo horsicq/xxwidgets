@@ -120,6 +120,17 @@ XXWIDGETS_API xxwidgets_status xxwidgets_options_page_database_paths(xxwidgets_o
  * xxwidgets_scan_options_init. options must hold valid XXWIDGETS_SCAN_* bits. */
 XXWIDGETS_API xxwidgets_status xxwidgets_options_page_scan(xxwidgets_options_page *page, const char *title, xxwidgets_scan_options *options);
 
+/* The same Scan page with Detect It Easy's "Scan after open" checkbox under
+ * the form: whether opening a file scans it at once. OK writes options and
+ * scan_after_open (0 or 1); Default restores xxwidgets_scan_options_init and
+ * checks Scan after open, as in Detect It Easy. values is borrowed until the
+ * dialog returns. */
+typedef struct xxwidgets_scan_page_values {
+    xxwidgets_scan_options options;
+    int scan_after_open;
+} xxwidgets_scan_page_values;
+XXWIDGETS_API xxwidgets_status xxwidgets_options_page_scan_values(xxwidgets_options_page *page, const char *title, xxwidgets_scan_page_values *values);
+
 /* A page of an application's own settings: one row per field, top to bottom.
  * CHECKBOX edits value (0 or 1); EDIT shows label above a one-line field that
  * edits text (a caller-owned UTF-8 buffer of capacity bytes, NUL-terminated);
