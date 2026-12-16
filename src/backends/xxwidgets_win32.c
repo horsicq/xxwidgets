@@ -2337,6 +2337,10 @@ static xxwidgets_status win32_init(xxwidgets_app *app)
     window_class.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
     window_class.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     window_class.lpszClassName = state->class_name;
+    /* The application's icon: resource 1 of the executable, when it has one
+     * (NULL otherwise keeps the system default). */
+    window_class.hIcon = (HICON)LoadImageW(state->instance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED);
+    window_class.hIconSm = (HICON)LoadImageW(state->instance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     state->window_class = RegisterClassExW(&window_class);
     if (!state->window_class) {
         if (state->owns_font) DeleteObject(state->font);
