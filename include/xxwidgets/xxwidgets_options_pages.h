@@ -134,7 +134,9 @@ XXWIDGETS_API xxwidgets_status xxwidgets_options_page_scan_values(xxwidgets_opti
 /* A page of an application's own settings: one row per field, top to bottom.
  * CHECKBOX edits value (0 or 1); EDIT shows label above a one-line field that
  * edits text (a caller-owned UTF-8 buffer of capacity bytes, NUL-terminated);
- * LABEL is a note. OK writes every field; a text that does not fit in its
+ * LABEL is a note. COMBOBOX shows label above a list of items (item_count
+ * UTF-8 strings) and edits value, the chosen index (default_value for
+ * Default). OK writes every field; a text that does not fit in its
  * buffer keeps the dialog open on this page. Default restores default_value
  * and default_text (NULL is ""). values, its fields and their labels are
  * borrowed and must outlive the dialog; 1..32 fields. */
@@ -144,7 +146,8 @@ typedef enum xxwidgets_form_field_kind {
     XXWIDGETS_FORM_LABEL,
     /* A bold heading over the fields after it, a little apart from the
      * fields before it. */
-    XXWIDGETS_FORM_SECTION
+    XXWIDGETS_FORM_SECTION,
+    XXWIDGETS_FORM_COMBOBOX
 } xxwidgets_form_field_kind;
 
 typedef struct xxwidgets_form_field {
@@ -154,6 +157,8 @@ typedef struct xxwidgets_form_field {
     char *text;                   /* EDIT */
     size_t capacity;              /* EDIT: bytes in text, including the NUL */
     const char *default_text;     /* EDIT */
+    const char *const *items;     /* COMBOBOX: the choices, borrowed */
+    size_t item_count;            /* COMBOBOX: 1.. items; value indexes them */
 } xxwidgets_form_field;
 #define XXWIDGETS_FORM_FIELDS_MAX 32
 typedef struct xxwidgets_form_page_values {

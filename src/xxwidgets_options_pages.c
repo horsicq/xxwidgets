@@ -1025,6 +1025,8 @@ static xxwidgets_status form_page_fill(form_page *page, int defaults)
         xxwidgets_status status = XXWIDGETS_OK;
         if (field->kind == XXWIDGETS_FORM_CHECKBOX)
             status = xxwidgets_widget_set_value(page->controls[i], defaults ? field->default_value != 0 : field->value != 0);
+        else if (field->kind == XXWIDGETS_FORM_COMBOBOX)
+            status = xxwidgets_widget_set_value(page->controls[i], defaults ? field->default_value : field->value);
         else if (field->kind == XXWIDGETS_FORM_EDIT)
             status = xxwidgets_widget_set_text(page->controls[i], defaults ? (field->default_text ? field->default_text : "") : field->text);
         if (status != XXWIDGETS_OK) return status;
@@ -1047,7 +1049,7 @@ static xxwidgets_status form_page_frames(form_page *page, xxwidgets_rect bounds)
         if (field->kind == XXWIDGETS_FORM_CHECKBOX) {
             status = xxwidgets_widget_set_frame(page->controls[i], (xxwidgets_rect){x, y, width, H});
             y += H + S / 2;
-        } else if (field->kind == XXWIDGETS_FORM_EDIT) {
+        } else if (field->kind == XXWIDGETS_FORM_EDIT || field->kind == XXWIDGETS_FORM_COMBOBOX) {
             status = xxwidgets_widget_set_frame(page->labels[i], (xxwidgets_rect){x, y, width, L});
             if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_frame(page->controls[i], (xxwidgets_rect){x, y + L + S / 2, width, H});
             y += L + S / 2 + H + S;
@@ -1084,6 +1086,12 @@ static xxwidgets_status form_page_create(xxwidgets_widget *dialog, xxwidgets_rec
             status = xxwidgets_widget_create(dialog->app, dialog, XXWIDGETS_LABEL, field->label, row, &page->labels[i]);
             row.y = y + 1;
             if (status == XXWIDGETS_OK) status = xxwidgets_widget_create(dialog->app, dialog, XXWIDGETS_EDIT, "", row, &page->controls[i]);
+            y += 3;
+        } else if (field->kind == XXWIDGETS_FORM_COMBOBOX) {
+            status = xxwidgets_widget_create(dialog->app, dialog, XXWIDGETS_LABEL, field->label, row, &page->labels[i]);
+            row.y = y + 1;
+            if (status == XXWIDGETS_OK) status = xxwidgets_widget_create(dialog->app, dialog, XXWIDGETS_COMBOBOX, "", row, &page->controls[i]);
+            if (status == XXWIDGETS_OK) status = xxwidgets_combobox_set_items(page->controls[i], field->items, field->item_count);
             y += 3;
         } else {
             status = xxwidgets_widget_create(dialog->app, dialog, XXWIDGETS_LABEL, field->label, row, &page->labels[i]);
@@ -1135,6 +1143,13 @@ static int form_page_apply(void *state, char *error, size_t capacity)
                 return 0;
             }
             field->value = value != 0;
+        } else if (field->kind == XXWIDGETS_FORM_COMBOBOX) {
+            int value = -1;
+            if (xxwidgets_widget_get_value(page->controls[i], &value) != XXWIDGETS_OK || value < 0 || (size_t)value >= field->item_count) {
+                copy_error(error, capacity, "Cannot read the settings.");
+                return 0;
+            }
+            field->value = value;
         } else if (field->kind == XXWIDGETS_FORM_EDIT) {
             if (xxwidgets_widget_get_text(page->controls[i], field->text, field->capacity, NULL) != XXWIDGETS_OK) {
                 copy_error(error, capacity, "Cannot read the settings.");
@@ -1152,10 +1167,18 @@ xxwidgets_status xxwidgets_options_page_form(xxwidgets_options_page *page, const
     if (!page || !title || !values || !values->fields || !values->count || values->count > XXWIDGETS_FORM_FIELDS_MAX) return XXWIDGETS_INVALID_ARGUMENT;
     for (i = 0; i < values->count; ++i) {
         const xxwidgets_form_field *field = &values->fields[i];
-        if (!field->label || !xxwidgets_valid_utf8(field->label) || field->kind > XXWIDGETS_FORM_SECTION) return XXWIDGETS_INVALID_ARGUMENT;
+        if (!field->label || !xxwidgets_valid_utf8(field->label) || field->kind > XXWIDGETS_FORM_COMBOBOX) return XXWIDGETS_INVALID_ARGUMENT;
+        if (field->kind == XXWIDGETS_FORM_COMBOBOX) {
+            size_t item;
+            if (!field->items || !field->item_count || field->value < 0 || (size_t)field->value >= field->item_count || field->default_value < 0 ||
+                (size_t)field->default_value >= field->item_count)
+                return XXWIDGETS_INVALID_ARGUMENT;
+            for (item = 0; item < field->item_count; ++item)
+                if (!field->items[item] || !xxwidgets_valid_utf8(field->items[item])) return XXWIDGETS_INVALID_ARGUMENT;
+        }
         if (field->kind == XXWIDGETS_FORM_EDIT && (!field->text || !field->capacity || !memchr(field->text, 0, field->capacity) || !xxwidgets_valid_utf8(field->text)))
             return XXWIDGETS_INVALID_ARGUMENT;
-        height += field->kind == XXWIDGETS_FORM_EDIT ? 3 : 2;
+        height += field->kind == XXWIDGETS_FORM_EDIT || field->kind == XXWIDGETS_FORM_COMBOBOX ? 3 : 2;
     }
     memset(page, 0, sizeof(*page));
     page->title = title;
