@@ -322,7 +322,8 @@ int xxwidgets_widget_is_enabled(const xxwidgets_widget *widget)
 xxwidgets_status xxwidgets_widget_select(xxwidgets_widget *widget, int index)
 {
     xxwidgets_status status;
-    if (!widget || index < 0 || (widget->kind != XXWIDGETS_LISTBOX && widget->kind != XXWIDGETS_COMBOBOX)) return XXWIDGETS_INVALID_ARGUMENT;
+    if (!widget || index < 0 || (widget->kind != XXWIDGETS_LISTBOX && widget->kind != XXWIDGETS_COMBOBOX && widget->kind != XXWIDGETS_TREEVIEW))
+        return XXWIDGETS_INVALID_ARGUMENT;
     if (widget->app->dispatch_depth || widget->app->syncing) return XXWIDGETS_BUSY;
     if (!xxwidgets_widget_is_visible(widget) || !xxwidgets_widget_is_enabled(widget)) return XXWIDGETS_UNAVAILABLE;
     status = xxwidgets_widget_set_value(widget, index);

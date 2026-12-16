@@ -1194,8 +1194,9 @@ XXWIDGETS_API int xxwidgets_widget_is_enabled(const xxwidgets_widget *widget);
  * when the widget is hidden or does not accept input, so a test cannot press
  * what a user could not; BUSY inside an event callback. */
 XXWIDGETS_API xxwidgets_status xxwidgets_widget_click(xxwidgets_widget *widget);
-/* Chooses row index of a LISTBOX or COMBOBOX as the user does: sets the
- * value and emits SELECT. Refused as xxwidgets_widget_click. */
+/* Chooses row index of a LISTBOX, COMBOBOX or TREEVIEW (node index) as the
+ * user does: sets the value and emits SELECT. Refused as
+ * xxwidgets_widget_click. */
 XXWIDGETS_API xxwidgets_status xxwidgets_widget_select(xxwidgets_widget *widget, int index);
 
 /* Called after each xxwidgets_app_poll while a modal window (a dialog shown
