@@ -1,5 +1,6 @@
 #include "xxwidgets_internal.h"
 #include "die_engine/xxwidgets_die_signature_edit_internal.h"
+#include "codeview/xxwidgets_codeview_internal.h"
 
 #import <AppKit/AppKit.h>
 #include <math.h>
@@ -264,7 +265,7 @@ static void cocoa_widget_fonts(xxwidgets_widget *widget)
     }
     NSFont *font = state->preview_font ? state->preview_font :
         cocoa_role_font(widget, xxwidgets_widget_font_role(widget));
-    if (!state->preview_font && (widget->kind == XXWIDGETS_HEXVIEW || widget->kind == XXWIDGETS_ARCHIVEVIEW || widget->kind == XXWIDGETS_DIE_SIGNATURE_EDIT || xxwidgets_debugger_table_kind(widget))) {
+    if (!state->preview_font && (widget->kind == XXWIDGETS_HEXVIEW || widget->kind == XXWIDGETS_ARCHIVEVIEW || xxwidgets_codeview_kind(widget) || xxwidgets_debugger_table_kind(widget))) {
         font = widget->kind == XXWIDGETS_HEXVIEW ? (state->hex_font ? state->hex_font : app->fonts[XXWIDGETS_FONT_HEX_VIEWS] ? app->fonts[XXWIDGETS_FONT_HEX_VIEWS] : [NSFont userFixedPitchFontOfSize:[NSFont systemFontSize]]) :
             widget->kind == XXWIDGETS_DEBUGGER_DISASM ? (app->fonts[XXWIDGETS_FONT_DISASM_VIEWS] ? app->fonts[XXWIDGETS_FONT_DISASM_VIEWS] : [NSFont userFixedPitchFontOfSize:[NSFont systemFontSize]]) :
             app->formatted_font ? app->formatted_font : [NSFont userFixedPitchFontOfSize:[NSFont systemFontSize]];
@@ -1063,23 +1064,23 @@ static int cocoa_key_input(NSEvent *event, unsigned int *out_key, unsigned int *
 - (BOOL)handleKey:(int)key modifiers:(unsigned int)modifiers;
 @end
 
-static NSColor *cocoa_signature_color(xxwidgets_die_signature_style style)
+/* Whether the view draws on a dark appearance (macOS 10.14 and later). */
+static int cocoa_signature_dark(void)
 {
-    uint32_t rgb = xxwidgets_die_edit_color(style);
-    NSColor *color = [NSColor colorWithCalibratedRed:((rgb >> 16) & 255) / 255.0
-        green:((rgb >> 8) & 255) / 255.0 blue:(rgb & 255) / 255.0 alpha:1];
     if (@available(macOS 10.14, *)) {
         NSAppearance *drawing = [NSApp effectiveAppearance];
         if (@available(macOS 11.0, *)) drawing = [NSAppearance currentDrawingAppearance];
         NSString *appearance = [drawing bestMatchFromAppearancesWithNames:
             @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
-        if ([appearance isEqualToString:NSAppearanceNameDarkAqua]) {
-            CGFloat hue, saturation, brightness, alpha;
-            [color getHue:&hue saturation:&saturation brightness:&brightness alpha:&alpha];
-            color = [NSColor colorWithCalibratedHue:hue saturation:saturation * 0.65 brightness:MAX(0.85, brightness) alpha:alpha];
-        }
+        return [appearance isEqualToString:NSAppearanceNameDarkAqua];
     }
-    return color;
+    return 0;
+}
+
+static NSColor *cocoa_signature_rgb(uint32_t rgb)
+{
+    return [NSColor colorWithCalibratedRed:((rgb >> 16) & 255) / 255.0
+        green:((rgb >> 8) & 255) / 255.0 blue:(rgb & 255) / 255.0 alpha:1];
 }
 
 /* Public selection offsets are UTF-8 bytes. AppKit text services use UTF-16;
@@ -1149,19 +1150,19 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
 - (void)refresh
 {
     if (!signature_widget) return;
-    xxwidgets_die_edit_view view;
-    xxwidgets_die_edit_view_get(signature_widget, &view);
+    xxwidgets_codeview_view view;
+    xxwidgets_codeview_view_get(signature_widget, &view);
     cell_width = MAX(1, ceil([@"0" sizeWithAttributes:@{NSFontAttributeName:signature_font}].width));
     line_height = MAX(1, ceil([signature_font ascender] - [signature_font descender] + [signature_font leading]) + 3);
-    gutter_width = (view.gutter_columns + 1) * cell_width;
+    gutter_width = view.gutter_columns ? (view.gutter_columns + 1) * cell_width : 2;
     NSSize size = [self bounds].size;
     CGFloat width = MAX(0, size.width - scroller_width), height = MAX(0, size.height - scroller_width);
     [vertical_scroller setFrame:NSMakeRect(width, 0, scroller_width, height)];
     [horizontal_scroller setFrame:NSMakeRect(gutter_width, height, MAX(0, width - gutter_width), scroller_width)];
     page_rows = MAX((size_t)1, (size_t)floor(height / line_height));
     page_columns = MAX((size_t)1, (size_t)floor(MAX(0, width - gutter_width - 4) / cell_width));
-    xxwidgets_die_edit_page(signature_widget, page_rows, page_columns);
-    xxwidgets_die_edit_view_get(signature_widget, &view);
+    xxwidgets_codeview_page(signature_widget, page_rows, page_columns);
+    xxwidgets_codeview_view_get(signature_widget, &view);
     size_t vertical_range = view.line_count > page_rows ? view.line_count - page_rows : 0;
     size_t total_columns = view.max_columns + 1; /* Include the end-of-line caret cell. */
     size_t horizontal_range = total_columns > page_columns ? total_columns - page_columns : 0;
@@ -1178,8 +1179,8 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
 - (void)scrollChanged:(NSScroller *)sender
 {
     if (!signature_widget || !xxwidgets_focusable(signature_widget)) return;
-    xxwidgets_die_edit_view view;
-    xxwidgets_die_edit_view_get(signature_widget, &view);
+    xxwidgets_codeview_view view;
+    xxwidgets_codeview_view_get(signature_widget, &view);
     BOOL vertical = sender == vertical_scroller;
     size_t page = vertical ? page_rows : page_columns;
     size_t total = vertical ? view.line_count : view.max_columns + 1;
@@ -1193,7 +1194,7 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
         delta = (int)llround([sender doubleValue] * range) - (int)first; break;
     default: break;
     }
-    xxwidgets_die_edit_scroll(signature_widget, vertical ? delta : 0, vertical ? 0 : delta);
+    xxwidgets_codeview_scroll(signature_widget, vertical ? delta : 0, vertical ? 0 : delta);
     [self refresh];
 }
 - (void)drawRect:(NSRect)dirty
@@ -1202,18 +1203,24 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
     NSRect bounds = [self bounds];
     [[NSColor textBackgroundColor] setFill]; NSRectFill(bounds);
     if (!signature_widget || !signature_font) return;
-    xxwidgets_die_edit_view view;
-    xxwidgets_die_edit_view_get(signature_widget, &view);
+    xxwidgets_codeview_view view;
+    xxwidgets_codeview_view_get(signature_widget, &view);
     CGFloat width = MAX(0, bounds.size.width - scroller_width);
     CGFloat height = MAX(0, bounds.size.height - scroller_width);
-    [[NSColor controlBackgroundColor] setFill]; NSRectFill(NSMakeRect(0, 0, MIN(gutter_width, width), height));
-    [[NSColor separatorColor] setFill]; NSRectFill(NSMakeRect(gutter_width - 1, 0, 1, height));
+    if (view.gutter_columns) {
+        [[NSColor controlBackgroundColor] setFill]; NSRectFill(NSMakeRect(0, 0, MIN(gutter_width, width), height));
+        [[NSColor separatorColor] setFill]; NSRectFill(NSMakeRect(gutter_width - 1, 0, 1, height));
+    }
+    int dark = cocoa_signature_dark();
+    NSFont *bold_font = [[NSFontManager sharedFontManager] convertFont:signature_font toHaveTrait:NSBoldFontMask];
+    NSFont *italic_font = [[NSFontManager sharedFontManager] convertFont:signature_font toHaveTrait:NSItalicFontMask];
+    NSFont *bold_italic_font = [[NSFontManager sharedFontManager] convertFont:bold_font toHaveTrait:NSItalicFontMask];
     NSRect text_rect = NSMakeRect(gutter_width, 0, MAX(0, width - gutter_width), height);
     size_t cells_count = page_columns + 1;
-    xxwidgets_die_edit_cell *cells = calloc(cells_count, sizeof(*cells));
+    xxwidgets_codeview_cell *cells = calloc(cells_count, sizeof(*cells));
     if (!cells) return;
     BOOL focused = [[self window] firstResponder] == self && [[self window] isKeyWindow];
-    size_t current = xxwidgets_die_edit_caret_line(signature_widget);
+    size_t current = xxwidgets_codeview_caret_line(signature_widget);
     caret_point = NSMakePoint(gutter_width + 2, 0);
     NSColor *selection = focused ? [NSColor selectedTextBackgroundColor] : [NSColor unemphasizedSelectedTextBackgroundColor];
     NSDictionary *number_attributes = @{NSFontAttributeName:signature_font, NSForegroundColorAttributeName:[NSColor secondaryLabelColor]};
@@ -1221,17 +1228,23 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
         size_t line = view.first_line + row;
         CGFloat y = row * line_height;
         int breakpoint, execution;
-        xxwidgets_die_edit_line_marker(signature_widget, line, &breakpoint, &execution);
-        NSString *number = [NSString stringWithFormat:@"%zu", line + 1];
-        [number drawAtPoint:NSMakePoint(MAX(1, gutter_width - cell_width - [number sizeWithAttributes:number_attributes].width), y + 1)
-            withAttributes:number_attributes];
-        if (breakpoint) {
+        uint32_t marker;
+        xxwidgets_codeview_line_marker(signature_widget, line, dark, &breakpoint, &execution, &marker);
+        if (view.gutter_columns) {
+            NSString *number = [NSString stringWithFormat:@"%zu", line + 1];
+            [number drawAtPoint:NSMakePoint(MAX(1, gutter_width - cell_width - [number sizeWithAttributes:number_attributes].width), y + 1)
+                withAttributes:number_attributes];
+        }
+        if (breakpoint && view.gutter_columns) {
             CGFloat diameter = MAX(3, MIN(cell_width, line_height) * 0.65);
             [[NSColor systemRedColor] setFill];
             [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect((cell_width - diameter) / 2,
                 y + (line_height - diameter) / 2, diameter, diameter)] fill];
         }
-        if (execution) {
+        if (execution && !view.gutter_columns) {
+            [[[NSColor systemYellowColor] colorWithAlphaComponent:0.20] setFill];
+            NSRectFill(NSIntersectionRect(text_rect, NSMakeRect(gutter_width, y, text_rect.size.width, line_height)));
+        } else if (execution) {
             CGFloat left = cell_width + 1, right = cell_width * 2 - 1, middle = y + line_height / 2;
             NSBezierPath *arrow = [NSBezierPath bezierPath];
             [arrow moveToPoint:NSMakePoint(left, middle - line_height * 0.20)];
@@ -1244,24 +1257,32 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
             [arrow closePath]; [[NSColor systemOrangeColor] setFill]; [arrow fill];
             [[[NSColor systemYellowColor] colorWithAlphaComponent:0.20] setFill];
             NSRectFill(NSIntersectionRect(text_rect, NSMakeRect(gutter_width, y, text_rect.size.width, line_height)));
+        } else if (marker != XXWIDGETS_CODE_COLOR_DEFAULT) {
+            [cocoa_signature_rgb(marker) setFill];
+            NSRectFill(NSIntersectionRect(text_rect, NSMakeRect(gutter_width, y, text_rect.size.width, line_height)));
         } else if (!view.read_only && line == current) {
             [[NSColor colorWithCalibratedWhite:0.5 alpha:0.08] setFill];
             NSRectFill(NSIntersectionRect(text_rect, NSMakeRect(gutter_width, y, text_rect.size.width, line_height)));
         }
-        xxwidgets_die_edit_render_line(signature_widget, line, view.first_column, cells, cells_count);
+        xxwidgets_codeview_render_line(signature_widget, line, view.first_column, cells, cells_count);
         [NSGraphicsContext saveGraphicsState]; NSRectClip(text_rect);
         for (size_t column = 0; column < cells_count; ++column) {
-            xxwidgets_die_edit_cell *cell = cells + column;
+            xxwidgets_codeview_cell *cell = cells + column;
             NSRect rect = NSMakeRect(gutter_width + 2 + column * cell_width, y, cell_width, line_height);
+            uint32_t foreground, background;
+            int bold, italic;
+            xxwidgets_codeview_style_colors(signature_widget, cell->style, dark, &foreground, &background, &bold, &italic);
             if (cell->selected) { [selection setFill]; NSRectFill(rect); }
+            else if (background != XXWIDGETS_CODE_COLOR_DEFAULT) { [cocoa_signature_rgb(background) setFill]; NSRectFill(rect); }
             if (cell->scalar && cell->scalar != ' ') {
-                char utf8[5]; xxwidgets_die_edit_encode(cell->scalar, utf8);
+                char utf8[5]; xxwidgets_codeview_encode(cell->scalar, utf8);
                 NSString *text = [NSString stringWithUTF8String:utf8];
                 NSColor *color = cell->selected && focused ? [NSColor selectedTextColor] :
-                    cell->style == XXWIDGETS_DIE_STYLE_TEXT ? [NSColor textColor] : cocoa_signature_color(cell->style);
+                    foreground == XXWIDGETS_CODE_COLOR_DEFAULT ? [NSColor textColor] : cocoa_signature_rgb(foreground);
+                NSFont *font = bold && italic ? bold_italic_font : bold ? bold_font : italic ? italic_font : signature_font;
                 [NSGraphicsContext saveGraphicsState]; NSRectClip(rect);
                 [text drawAtPoint:NSMakePoint(rect.origin.x, y + 1)
-                    withAttributes:@{NSFontAttributeName:signature_font, NSForegroundColorAttributeName:color}];
+                    withAttributes:@{NSFontAttributeName:font ? font : signature_font, NSForegroundColorAttributeName:color}];
                 [NSGraphicsContext restoreGraphicsState];
             }
             if (cell->caret) {
@@ -1287,17 +1308,17 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
     if (!signature_widget || !xxwidgets_focusable(signature_widget)) return;
     [[self window] makeFirstResponder:self]; [self unmarkText];
     NSPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
-    xxwidgets_die_edit_view view; xxwidgets_die_edit_view_get(signature_widget, &view);
+    xxwidgets_codeview_view view; xxwidgets_codeview_view_get(signature_widget, &view);
     int lines = point.y < 0 ? -1 : point.y >= page_rows * line_height ? 1 : 0;
     int columns = point.x < gutter_width ? -1 : point.x >= gutter_width + page_columns * cell_width ? 1 : 0;
     if (extend && (lines || columns)) {
-        xxwidgets_die_edit_scroll(signature_widget, lines, columns);
-        xxwidgets_die_edit_view_get(signature_widget, &view);
+        xxwidgets_codeview_scroll(signature_widget, lines, columns);
+        xxwidgets_codeview_view_get(signature_widget, &view);
     }
     size_t row = (size_t)MAX(0, floor(point.y / line_height));
     size_t column = (size_t)MAX(0, floor((point.x - gutter_width - 2) / cell_width + 0.5));
     [self retain];
-    xxwidgets_die_edit_point(signature_widget, view.first_line + MIN(row, page_rows), view.first_column + column, extend);
+    xxwidgets_codeview_point(signature_widget, view.first_line + MIN(row, page_rows), view.first_column + column, extend);
     [self refresh]; [self release];
 }
 - (void)mouseDown:(NSEvent *)event { [self mousePoint:event extend:([event modifierFlags] & NSEventModifierFlagShift) != 0]; }
@@ -1311,7 +1332,7 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
     wheel_columns -= [event scrollingDeltaX] / MAX(1, scale_x);
     int lines = (int)wheel_lines, columns = (int)wheel_columns;
     wheel_lines -= lines; wheel_columns -= columns;
-    if (lines || columns) { xxwidgets_die_edit_scroll(signature_widget, lines, columns); [self refresh]; }
+    if (lines || columns) { xxwidgets_codeview_scroll(signature_widget, lines, columns); [self refresh]; }
 }
 - (void)editKey:(int)key modifiers:(unsigned int)modifiers
 {
@@ -1322,7 +1343,7 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
     if (!signature_widget || !xxwidgets_focusable(signature_widget)) return NO;
     /* CHANGE/SELECT handlers may destroy this control synchronously. */
     [self retain]; [self unmarkText];
-    BOOL handled = xxwidgets_die_edit_key(signature_widget, key, modifiers) != 0;
+    BOOL handled = xxwidgets_codeview_key(signature_widget, key, modifiers) != 0;
     [self refresh]; [self release];
     return handled;
 }
@@ -1395,11 +1416,11 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
     SEL action = [item action];
     if (action == @selector(copy:) || action == @selector(cut:)) {
         size_t offset, length;
-        xxwidgets_die_signature_edit_get_selection(signature_widget, &offset, &length);
-        return length && (action != @selector(cut:) || !xxwidgets_die_signature_edit_read_only(signature_widget));
+        xxwidgets_codeview_get_selection(signature_widget, &offset, &length);
+        return length && (action != @selector(cut:) || xxwidgets_codeview_editable(signature_widget));
     }
     if (action == @selector(selectAll:)) return YES;
-    return !xxwidgets_die_signature_edit_read_only(signature_widget);
+    return xxwidgets_codeview_editable(signature_widget);
 }
 - (BOOL)hasMarkedText { return [marked_text length] != 0; }
 - (NSRange)markedRange
@@ -1411,8 +1432,8 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
 {
     if (!signature_widget) return NSMakeRange(NSNotFound, 0);
     size_t offset = 0, length = 0;
-    xxwidgets_die_signature_edit_get_selection(signature_widget, &offset, &length);
-    const char *source = xxwidgets_die_signature_edit_source(signature_widget);
+    xxwidgets_codeview_get_selection(signature_widget, &offset, &length);
+    const char *source = xxwidgets_codeview_text(signature_widget);
     NSString *prefix = [[[NSString alloc] initWithBytes:source length:offset encoding:NSUTF8StringEncoding] autorelease];
     NSString *selected = [[[NSString alloc] initWithBytes:source + offset length:length encoding:NSUTF8StringEncoding] autorelease];
     return [marked_text length] ? NSMakeRange([prefix length] + marked_selection.location, marked_selection.length) :
@@ -1420,13 +1441,13 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
 }
 - (void)setMarkedText:(id)text selectedRange:(NSRange)selection replacementRange:(NSRange)replacement
 {
-    if (!signature_widget || !xxwidgets_focusable(signature_widget) || xxwidgets_die_signature_edit_read_only(signature_widget)) return;
+    if (!signature_widget || !xxwidgets_focusable(signature_widget) || !xxwidgets_codeview_editable(signature_widget)) return;
     NSString *string = [text isKindOfClass:[NSAttributedString class]] ? [text string] : text;
     if (replacement.location != NSNotFound && ![self hasMarkedText]) {
         size_t offset, length;
-        NSString *source = [NSString stringWithUTF8String:xxwidgets_die_signature_edit_source(signature_widget)];
+        NSString *source = [NSString stringWithUTF8String:xxwidgets_codeview_text(signature_widget)];
         if (!cocoa_signature_utf16_bytes(source, replacement, &offset, &length)) return;
-        xxwidgets_die_signature_edit_set_selection(signature_widget, offset, length);
+        xxwidgets_codeview_set_selection(signature_widget, offset, length);
     }
     NSString *copy = [string copy]; [marked_text release]; marked_text = copy;
     selection.location = MIN(selection.location, [string length]);
@@ -1436,26 +1457,26 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
 - (void)unmarkText { [marked_text release]; marked_text = nil; marked_selection = NSMakeRange(0, 0); [self setNeedsDisplay:YES]; }
 - (void)insertText:(id)text replacementRange:(NSRange)replacement
 {
-    if (!signature_widget || !xxwidgets_focusable(signature_widget) || xxwidgets_die_signature_edit_read_only(signature_widget)) return;
+    if (!signature_widget || !xxwidgets_focusable(signature_widget) || !xxwidgets_codeview_editable(signature_widget)) return;
     NSString *string = [text isKindOfClass:[NSAttributedString class]] ? [text string] : text;
     if (replacement.location != NSNotFound && ![self hasMarkedText]) {
         size_t offset, length;
-        NSString *source = [NSString stringWithUTF8String:xxwidgets_die_signature_edit_source(signature_widget)];
+        NSString *source = [NSString stringWithUTF8String:xxwidgets_codeview_text(signature_widget)];
         if (!cocoa_signature_utf16_bytes(source, replacement, &offset, &length)) return;
-        xxwidgets_die_signature_edit_set_selection(signature_widget, offset, length);
+        xxwidgets_codeview_set_selection(signature_widget, offset, length);
     }
     [self retain];
     [string retain];
     [self unmarkText];
     const char *utf8 = [string UTF8String];
-    if (utf8) xxwidgets_die_edit_input(signature_widget, utf8);
+    if (utf8) xxwidgets_codeview_input(signature_widget, utf8);
     [string release]; [self refresh]; [self release];
 }
 - (NSArray *)validAttributesForMarkedText { return @[NSUnderlineStyleAttributeName, NSForegroundColorAttributeName, NSBackgroundColorAttributeName]; }
 - (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actual
 {
     if (!signature_widget) return nil;
-    NSString *source = [NSString stringWithUTF8String:xxwidgets_die_signature_edit_source(signature_widget)];
+    NSString *source = [NSString stringWithUTF8String:xxwidgets_codeview_text(signature_widget)];
     if (range.location == NSNotFound || range.location > [source length]) return nil;
     range.length = MIN(range.length, [source length] - range.location);
     if (actual) *actual = range;
@@ -1467,9 +1488,9 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
     (void)range;
     if (actual) *actual = [self selectedRange];
     size_t line = 1, column = 1;
-    xxwidgets_die_edit_view view;
-    xxwidgets_die_edit_view_get(signature_widget, &view);
-    xxwidgets_die_signature_edit_position(signature_widget, &line, &column);
+    xxwidgets_codeview_view view;
+    xxwidgets_codeview_view_get(signature_widget, &view);
+    xxwidgets_codeview_position(signature_widget, &line, &column);
     CGFloat x = gutter_width + 2 + ((double)column - 1 - (double)view.first_column) * cell_width;
     CGFloat y = ((double)line - 1 - (double)view.first_line) * line_height;
     NSRect rect = [self convertRect:NSMakeRect(x, y, cell_width, line_height) toView:nil];
@@ -1479,17 +1500,19 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
 {
     if (!signature_widget) return NSNotFound;
     point = [self convertPoint:[[self window] convertPointFromScreen:point] fromView:nil];
-    xxwidgets_die_edit_view view;
-    xxwidgets_die_edit_view_get(signature_widget, &view);
+    xxwidgets_codeview_view view;
+    xxwidgets_codeview_view_get(signature_widget, &view);
     size_t target_line = view.first_line + (size_t)MAX(0, floor(point.y / MAX(1, line_height)));
     size_t target_column = view.first_column + (size_t)MAX(0, floor((point.x - gutter_width - 2) / MAX(1, cell_width)));
-    const unsigned char *p = (const unsigned char *)xxwidgets_die_signature_edit_source(signature_widget);
-    size_t line = 0, column = 0;
+    const unsigned char *p = (const unsigned char *)xxwidgets_codeview_text(signature_widget);
+    size_t line = 0, column = 0, tab = xxwidgets_codeview_tab_width(signature_widget);
     NSUInteger index = 0;
+    if (!p) return NSNotFound;
+    if (!tab) tab = 4;
     while (*p) {
         if (line == target_line && (column >= target_column || *p == '\n')) break;
         if (*p == '\n') { ++line; column = 0; }
-        else column += *p == '\t' ? 4 - column % 4 : 1;
+        else column += *p == '\t' ? tab - column % tab : 1;
         index += *p >= 0xf0 ? 2 : 1;
         do { ++p; } while ((*p & 0xc0) == 0x80);
     }
@@ -2943,7 +2966,7 @@ static int cocoa_shortcut(xxwidgets_app *app, NSEvent *event)
         (key == 'a' || key == 'A' || key == 'c' || key == 'C' || key == 'x' || key == 'X' ||
          key == 'v' || key == 'V' || key == 'z' || key == 'Z' || key == 'y' || key == 'Y')) {
         for (xxwidgets_widget *edit = app->widgets; edit; edit = edit->next)
-            if (edit->parent == window && edit->kind == XXWIDGETS_DIE_SIGNATURE_EDIT &&
+            if (edit->parent == window && xxwidgets_codeview_kind(edit) &&
                 xxwidgets_widget_has_focus(edit) == 1 && xxwidgets_focusable(edit)) {
                 [(XXWidgetsDieSignatureView *)edit->native editKey:(int)key modifiers:modifiers];
                 return 1;
@@ -3043,10 +3066,10 @@ static void cocoa_enable_control(xxwidgets_widget *widget)
     if (widget->kind == XXWIDGETS_CHECKCOMBOBOX && !enabled) [state->combo_popover close];
     if (widget->kind == XXWIDGETS_ARCHIVEBROWSER)
         [state->browser_up setEnabled:enabled && xxwidgets_archivebrowser_directory(widget)[0] != '\0'];
-    if (xxwidgets_list_kind(widget) || widget->kind == XXWIDGETS_DIE_SIGNATURE_EDIT ||
+    if (xxwidgets_list_kind(widget) || xxwidgets_codeview_kind(widget) ||
         widget->kind == XXWIDGETS_PROGRESS)
         [state->root setAlphaValue:enabled ? 1.0 : 0.5];
-    if (widget->kind == XXWIDGETS_DIE_SIGNATURE_EDIT) [(XXWidgetsDieSignatureView *)native refresh];
+    if (xxwidgets_codeview_kind(widget)) [(XXWidgetsDieSignatureView *)native refresh];
 }
 
 static void cocoa_size_table(xxwidgets_widget *widget)
@@ -3218,6 +3241,15 @@ static xxwidgets_status cocoa_create_backend(xxwidgets_widget *widget)
                 view->signature_widget = widget;
                 [view setAccessibilityLabel:menu_title(widget->app, XXW_N_("DIE signature source editor"))];
                 [view setAccessibilityHelp:menu_title(widget->app, XXW_N_("JavaScript signature editor. Tab indents; Control-Tab moves focus."))];
+            }
+            native = view;
+            break;
+        }
+        case XXWIDGETS_CODEVIEW: {
+            XXWidgetsDieSignatureView *view = [[XXWidgetsDieSignatureView alloc] initWithFrame:NSZeroRect];
+            if (view) {
+                view->signature_widget = widget;
+                [view setAccessibilityLabel:menu_title(widget->app, XXW_N_("Source code"))];
             }
             native = view;
             break;
@@ -3554,7 +3586,7 @@ static void cocoa_destroy_backend(xxwidgets_widget *widget)
             [(NSWindow *)native close];
         } else {
             if (widget->kind == XXWIDGETS_EDIT) [(NSTextField *)native setDelegate:nil];
-            if (widget->kind == XXWIDGETS_DIE_SIGNATURE_EDIT && native) {
+            if (xxwidgets_codeview_kind(widget) && native) {
                 [(XXWidgetsDieSignatureView *)native unmarkText];
                 ((XXWidgetsDieSignatureView *)native)->signature_widget = NULL;
             }
@@ -3715,7 +3747,7 @@ static xxwidgets_status cocoa_sync_backend(xxwidgets_widget *widget)
         cocoa_app_state *app_state = widget->app->platform;
         cocoa_widget_state *state = widget->platform;
         id native = widget->native;
-        NSString *text = widget->kind == XXWIDGETS_DIE_SIGNATURE_EDIT ? @"" : [NSString stringWithUTF8String:widget->text];
+        NSString *text = xxwidgets_codeview_kind(widget) ? @"" : [NSString stringWithUTF8String:widget->text];
         if (!text) return XXWIDGETS_INVALID_ARGUMENT;
         NSRect frame = NSMakeRect(widget->rect.x * app_state->cell_width,
             widget->rect.y * app_state->cell_height, widget->rect.width * app_state->cell_width,
@@ -3846,6 +3878,7 @@ static xxwidgets_status cocoa_sync_backend(xxwidgets_widget *widget)
             break;
         }
         case XXWIDGETS_DIE_SIGNATURE_EDIT:
+        case XXWIDGETS_CODEVIEW:
             [(XXWidgetsDieSignatureView *)native refresh];
             break;
         case XXWIDGETS_BUTTON:
@@ -4040,7 +4073,8 @@ static xxwidgets_status cocoa_read_text_backend(xxwidgets_widget *widget)
         case XXWIDGETS_WINDOW: text = [(NSWindow *)native title]; break;
         case XXWIDGETS_LABEL: text = [(NSTextField *)native stringValue]; break;
         case XXWIDGETS_EDIT: text = edit_text(native); break;
-        case XXWIDGETS_DIE_SIGNATURE_EDIT: return XXWIDGETS_OK; /* The C model already owns source text. */
+        case XXWIDGETS_DIE_SIGNATURE_EDIT:
+        case XXWIDGETS_CODEVIEW: return XXWIDGETS_OK; /* The C model already owns source text. */
         case XXWIDGETS_BUTTON:
         case XXWIDGETS_CHECKBOX: text = [(NSButton *)native title]; break;
         default: return XXWIDGETS_OK;
@@ -4556,7 +4590,7 @@ static xxwidgets_status cocoa_minimum_frame(xxwidgets_widget *window)
 
 static int cocoa_supports_kind(xxwidgets_kind kind)
 {
-    return kind == XXWIDGETS_VALUE || kind == XXWIDGETS_GROUP;
+    return kind == XXWIDGETS_VALUE || kind == XXWIDGETS_GROUP || kind == XXWIDGETS_CODEVIEW;
 }
 
 /* B2: the stored RGBA icon as a small_icon-point image (16 px fill 16 pt; a

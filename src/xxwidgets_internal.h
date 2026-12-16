@@ -258,7 +258,7 @@ struct xxwidgets_widget {
     xxwidgets_process_info *processes; /* Names/paths borrow scan_results strings. */
     struct xxwidgets_binaryviewer_state *binaryviewer;
     uint64_t binary_revision;
-    struct xxwidgets_die_signature_edit_state *die_signature_edit;
+    struct xxwidgets_codeview_state *codeview; /* XXWIDGETS_CODEVIEW and XXWIDGETS_DIE_SIGNATURE_EDIT */
     struct xxwidgets_debugger_table_state *debugger_table;
     int disasm_arm;
     int memory_map_compact;                        /* Four-column Memory Map presentation; raw cells retain six columns. */

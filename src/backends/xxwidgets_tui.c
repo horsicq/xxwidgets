@@ -631,30 +631,39 @@ static unsigned int tui_hexview_key(uint32_t key)
     }
 }
 
-static unsigned char tui_die_style(xxwidgets_die_signature_style style)
+/* Code styles on the terminal palette (themes give RGB colors the terminal
+ * does not use; only their bold flag applies here). */
+static unsigned char tui_die_style(uint32_t style)
 {
     switch (style) {
-        case XXWIDGETS_DIE_STYLE_KEYWORD: return TUI_BLUE;
-        case XXWIDGETS_DIE_STYLE_BUILTIN: return TUI_TEAL;
-        case XXWIDGETS_DIE_STYLE_STRING: return TUI_GREEN;
-        case XXWIDGETS_DIE_STYLE_COMMENT: return TUI_GRAY;
-        case XXWIDGETS_DIE_STYLE_NUMBER: return TUI_OLIVE;
-        case XXWIDGETS_DIE_STYLE_FUNCTION: return TUI_BLUE;
-        case XXWIDGETS_DIE_STYLE_REGEX: return TUI_RED;
+        case XXWIDGETS_CODE_STYLE_KEYWORD: return TUI_BLUE;
+        case XXWIDGETS_CODE_STYLE_BUILTIN: return TUI_TEAL;
+        case XXWIDGETS_CODE_STYLE_TYPE: return TUI_TEAL;
+        case XXWIDGETS_CODE_STYLE_CLASS: return TUI_TEAL;
+        case XXWIDGETS_CODE_STYLE_STRING: return TUI_GREEN;
+        case XXWIDGETS_CODE_STYLE_STRING_ESCAPE: return TUI_OLIVE;
+        case XXWIDGETS_CODE_STYLE_COMMENT: return TUI_GRAY;
+        case XXWIDGETS_CODE_STYLE_NUMBER: return TUI_OLIVE;
+        case XXWIDGETS_CODE_STYLE_FUNCTION: return TUI_BLUE;
+        case XXWIDGETS_CODE_STYLE_DECORATOR: return TUI_PURPLE;
+        case XXWIDGETS_CODE_STYLE_CONSTANT: return TUI_PURPLE;
+        case XXWIDGETS_CODE_STYLE_PREPROCESSOR: return TUI_PURPLE;
+        case XXWIDGETS_CODE_STYLE_ERROR: return TUI_RED;
+        case XXWIDGETS_CODE_STYLE_REGEX: return TUI_RED;
         default: return TUI_NORMAL;
     }
 }
 
 static void tui_die_control(tui_state *state, xxwidgets_widget *widget, tui_clip clip, long long x, long long y)
 {
-    xxwidgets_die_edit_view view;
+    xxwidgets_codeview_view view;
     size_t width = widget->rect.width > 0 ? (size_t)widget->rect.width : 0;
     size_t height = widget->rect.height > 0 ? (size_t)widget->rect.height : 0;
-    size_t gutter, columns, current = xxwidgets_die_edit_caret_line(widget);
+    size_t gutter, columns, current = xxwidgets_codeview_caret_line(widget);
     int enabled = widget->enabled && widget->parent->enabled;
-    xxwidgets_die_edit_cell *cells;
-    xxwidgets_die_edit_view_get(widget, &view);
-    gutter = view.gutter_columns + 1;
+    xxwidgets_codeview_cell *cells;
+    xxwidgets_codeview_view_get(widget, &view);
+    gutter = view.gutter_columns ? view.gutter_columns + 1 : 0;
     if (gutter >= width) gutter = width ? width - 1 : 0;
     columns = width - gutter;
     /* A terminal may be smaller than the application's cell layout. Keep
@@ -663,8 +672,8 @@ static void tui_die_control(tui_state *state, xxwidgets_widget *widget, tui_clip
     if (height > (size_t)state->rows) height = (size_t)state->rows;
     if (clip.right - x - (long long)gutter < (long long)columns) columns = clip.right > x + (long long)gutter ? (size_t)(clip.right - x - (long long)gutter) : 0;
     if (columns > (size_t)state->columns) columns = (size_t)state->columns;
-    xxwidgets_die_edit_page(widget, height ? height : 1, columns ? columns : 1);
-    xxwidgets_die_edit_view_get(widget, &view);
+    xxwidgets_codeview_page(widget, height ? height : 1, columns ? columns : 1);
+    xxwidgets_codeview_view_get(widget, &view);
     cells = calloc(columns ? columns : 1, sizeof(*cells));
     if (!cells) return;
     for (size_t row = 0; row < height; ++row) {
@@ -672,8 +681,9 @@ static void tui_die_control(tui_state *state, xxwidgets_widget *widget, tui_clip
         char number[32];
         size_t digits;
         int breakpoint, execution;
+        uint32_t marker;
         if (line >= view.line_count) break;
-        xxwidgets_die_edit_line_marker(widget, line, &breakpoint, &execution);
+        xxwidgets_codeview_line_marker(widget, line, 1, &breakpoint, &execution, &marker);
         snprintf(number, sizeof(number), "%zu", line + 1);
         digits = strlen(number);
         for (size_t column = 0; column < gutter; ++column) {
@@ -690,7 +700,7 @@ static void tui_die_control(tui_state *state, xxwidgets_widget *widget, tui_clip
             }
             tui_put(state, clip, x + (long long)column, y + (long long)row, cp, marker_style);
         }
-        xxwidgets_die_edit_render_line(widget, line, view.first_column, cells, columns);
+        xxwidgets_codeview_render_line(widget, line, view.first_column, cells, columns);
         for (size_t column = 0; column < columns; ++column) {
             long long sx = x + (long long)(gutter + column), sy = y + (long long)row;
             uint32_t cp = cells[column].scalar;
@@ -704,11 +714,14 @@ static void tui_die_control(tui_state *state, xxwidgets_widget *widget, tui_clip
             tui_put(state, clip, sx, sy, cp ? cp : ' ', style);
             if (sx >= clip.left && sx < clip.right && sy >= clip.top && sy < clip.bottom) {
                 tui_cell *cell = state->cells + (size_t)sy * (size_t)state->columns + (size_t)sx;
+                int bold = 0;
                 if (enabled && !cells[column].selected) {
                     if (execution) cell->background = 0x4a3e17;
+                    else if (marker != XXWIDGETS_CODE_COLOR_DEFAULT) cell->background = marker;
                     else if (!view.read_only && line == current) cell->background = 0x29323c;
                 }
-                if (cells[column].style == XXWIDGETS_DIE_STYLE_KEYWORD || cells[column].style == XXWIDGETS_DIE_STYLE_BUILTIN) cell->bold = enabled;
+                xxwidgets_codeview_style_colors(widget, cells[column].style, 1, NULL, NULL, &bold, NULL);
+                if (cells[column].style == XXWIDGETS_CODE_STYLE_KEYWORD || cells[column].style == XXWIDGETS_CODE_STYLE_BUILTIN || bold) cell->bold = (unsigned char)(enabled != 0);
                 if (cells[column].caret && state->focus == widget && enabled) {
                     state->cursor_x = (int)sx;
                     state->cursor_y = (int)sy;
@@ -735,7 +748,7 @@ static int tui_die_key(xxwidgets_widget *widget, uint32_t key, unsigned int modi
             case TUI_KEY_INSERT: mapped = XXWIDGETS_KEY_INSERT; break;
             default: break;
         }
-    return xxwidgets_die_edit_key(widget, mapped, modifiers);
+    return xxwidgets_codeview_key(widget, mapped, modifiers);
 }
 
 typedef struct tui_plot_context {
@@ -802,10 +815,11 @@ static void tui_control(tui_state *state, xxwidgets_widget *widget, tui_clip cli
          widget->kind == XXWIDGETS_VALUE) &&
         clip.bottom > y + 1)
         clip.bottom = y + 1;
-    if ((widget->kind == XXWIDGETS_HEXVIEW || widget->kind == XXWIDGETS_DIE_SIGNATURE_EDIT) && style == TUI_FOCUS) style = TUI_NORMAL;
+    if ((widget->kind == XXWIDGETS_HEXVIEW || xxwidgets_codeview_kind(widget)) && style == TUI_FOCUS) style = TUI_NORMAL;
     tui_fill(state, clip, style);
     switch (widget->kind) {
-        case XXWIDGETS_DIE_SIGNATURE_EDIT: tui_die_control(state, widget, clip, x, y); break;
+        case XXWIDGETS_DIE_SIGNATURE_EDIT:
+        case XXWIDGETS_CODEVIEW: tui_die_control(state, widget, clip, x, y); break;
         case XXWIDGETS_SPLITTER:
             for (row = 0; row < widget->rect.height; ++row)
                 for (col = 0; col < widget->rect.width; ++col) tui_put(state, clip, x + col, y + row, widget->rect.height > widget->rect.width ? '|' : '=', style);
@@ -1406,7 +1420,7 @@ static xxwidgets_status tui_present(tui_state *state)
     uint32_t previous_background = UINT32_MAX;
     if (!output) return XXWIDGETS_OUT_OF_MEMORY;
     {
-        int enabled = state->focus && state->focus->kind == XXWIDGETS_DIE_SIGNATURE_EDIT && tui_eligible(state->focus);
+        int enabled = state->focus && xxwidgets_codeview_kind(state->focus) && tui_eligible(state->focus);
         if (enabled != state->die_paste_enabled) {
             length += (size_t)snprintf(output + length, capacity - length, enabled ? "\033[?2004h" : "\033[?2004l");
             state->die_paste_enabled = enabled;
@@ -1623,7 +1637,7 @@ static xxwidgets_status tui_key(xxwidgets_app *app, uint32_t key, unsigned int m
 {
     tui_state *state = (tui_state *)app->platform;
     xxwidgets_widget *widget = state->focus;
-    if (widget && widget->kind == XXWIDGETS_DIE_SIGNATURE_EDIT && tui_eligible(widget)) {
+    if (widget && xxwidgets_codeview_kind(widget) && tui_eligible(widget)) {
         if (key == TUI_KEY_F1 + 5 || ((key == TUI_KEY_TAB || key == TUI_KEY_BACKTAB) && (modifiers & (XXWIDGETS_MOD_CTRL | XXWIDGETS_MOD_META)))) {
             /* F6 also works in terminals that cannot encode Ctrl+Tab. */
             tui_focus_next(app, key == TUI_KEY_BACKTAB || (modifiers & XXWIDGETS_MOD_SHIFT));
@@ -2132,7 +2146,7 @@ static int tui_die_paste_consume(xxwidgets_app *app)
             state->die_paste_active = 0;
             state->die_paste_target = NULL;
             if (!state->die_paste_discard && state->die_paste_length && target == state->focus && target && tui_eligible(target))
-                (void)xxwidgets_die_edit_input(target, state->die_paste);
+                (void)xxwidgets_codeview_input(target, state->die_paste);
             state->die_paste_length = 0;
             state->dirty = 1;
             return 1;
@@ -2222,7 +2236,7 @@ static xxwidgets_status tui_parse(xxwidgets_app *app)
                                 state->die_paste_active = 1;
                                 state->die_paste_discard = 0;
                                 state->die_paste_length = 0;
-                                state->die_paste_target = state->focus && state->focus->kind == XXWIDGETS_DIE_SIGNATURE_EDIT ? state->focus : NULL;
+                                state->die_paste_target = state->focus && xxwidgets_codeview_kind(state->focus) ? state->focus : NULL;
                                 key = 0;
                             } else if (parameters[0] == 201) key = 0;
                             else if (parameters[0] == 2) key = TUI_KEY_INSERT;
@@ -2790,10 +2804,11 @@ static size_t tui_hexview_page_rows(const xxwidgets_widget *widget)
     return clip.left < clip.right && clip.bottom > top ? (size_t)(clip.bottom - top) : 1;
 }
 
-/* VALUE is drawn "[ text ]", GROUP as a border below its siblings. */
+/* VALUE is drawn "[ text ]", GROUP as a border below its siblings, CODEVIEW
+ * like the DIE signature editor. */
 static int tui_supports_kind(xxwidgets_kind kind)
 {
-    return kind == XXWIDGETS_VALUE || kind == XXWIDGETS_GROUP;
+    return kind == XXWIDGETS_VALUE || kind == XXWIDGETS_GROUP || kind == XXWIDGETS_CODEVIEW;
 }
 
 const xxwidgets_backend_ops xxwidgets_tui_ops = {

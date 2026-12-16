@@ -21,6 +21,7 @@
 
 #include "xxwidgets_internal.h"
 #include "../die_engine/xxwidgets_die_signature_edit_internal.h"
+#include "../codeview/xxwidgets_codeview_internal.h"
 
 #include <gtk/gtk.h>
 #include <math.h>
@@ -355,7 +356,7 @@ static xxwidgets_status gtk_apply_fonts(xxwidgets_app *app, const xxwidgets_font
     for (xxwidgets_widget *widget = app->widgets; widget; widget = widget->next)
         if (widget->platform && widget->native) {
             rows_font_attributes(widget);
-            if (widget->kind == XXWIDGETS_DIE_SIGNATURE_EDIT) gtk_widget_queue_resize(GTK_WIDGET(widget->native));
+            if (xxwidgets_codeview_kind(widget)) gtk_widget_queue_resize(GTK_WIDGET(widget->native));
         }
     /* The frame metrics are measured again in the new font (gtk_metrics). */
     state->control_height = state->label_height = 0;
@@ -379,7 +380,7 @@ static xxwidgets_status gtk_preview_font(xxwidgets_widget *widget, xxwidgets_fon
     }
     if (state->preview_css) font_css_load(state->preview_css, description);
     rows_font_attributes(widget);
-    if (widget->kind == XXWIDGETS_DIE_SIGNATURE_EDIT) gtk_widget_queue_resize(GTK_WIDGET(widget->native));
+    if (xxwidgets_codeview_kind(widget)) gtk_widget_queue_resize(GTK_WIDGET(widget->native));
     return XXWIDGETS_OK;
 }
 
@@ -2244,7 +2245,7 @@ static gboolean window_shortcut(GtkWidget *native, GdkEventKey *event, gpointer 
     unsigned int key, modifiers;
     for (xxwidgets_widget *candidate = window->app->widgets; candidate; candidate = candidate->next) {
         if (candidate->native != focused) continue;
-        if (candidate->kind == XXWIDGETS_DIE_SIGNATURE_EDIT && gtk_die_key(focused, event, candidate)) return TRUE;
+        if (xxwidgets_codeview_kind(candidate) && gtk_die_key(focused, event, candidate)) return TRUE;
         if (gtk_canvas_display_key(focused, event, candidate)) return TRUE;
     }
     if (!gtk_key_input(event, &key, &modifiers)) return FALSE;
@@ -2939,14 +2940,14 @@ static PangoLayout *gtk_die_layout(xxwidgets_widget *widget)
 static void gtk_die_sync(xxwidgets_widget *widget)
 {
     gtk_widget_state *state = widget->platform;
-    xxwidgets_die_edit_view view;
+    xxwidgets_codeview_view view;
     int width = gtk_widget_get_allocated_width(GTK_WIDGET(widget->native));
     int height = gtk_widget_get_allocated_height(GTK_WIDGET(widget->native));
     PangoLayout *layout = gtk_die_layout(widget);
     size_t rows, columns;
     g_object_unref(layout);
-    xxwidgets_die_edit_view_get(widget, &view);
-    state->die_gutter = (int)(view.gutter_columns + 2) * state->die_cell_width;
+    xxwidgets_codeview_view_get(widget, &view);
+    state->die_gutter = view.gutter_columns ? (int)(view.gutter_columns + 2) * state->die_cell_width : state->die_cell_width / 2;
     rows = height > 0 ? (size_t)(height / state->die_cell_height) : 1;
     columns = width > state->die_gutter ? (size_t)((width - state->die_gutter) / state->die_cell_width) : 1;
     if (!rows) rows = 1;
@@ -2954,8 +2955,8 @@ static void gtk_die_sync(xxwidgets_widget *widget)
     if (rows != state->die_rows || columns != state->die_columns) {
         state->die_rows = rows;
         state->die_columns = columns;
-        xxwidgets_die_edit_page(widget, rows, columns);
-        xxwidgets_die_edit_view_get(widget, &view);
+        xxwidgets_codeview_page(widget, rows, columns);
+        xxwidgets_codeview_view_get(widget, &view);
     }
     state->die_adjusting = 1;
     gtk_adjustment_configure(state->die_vertical, (double)view.first_line, 0, (double)(view.line_count > rows ? view.line_count : rows), 1, (double)rows, (double)rows);
@@ -2969,12 +2970,12 @@ static void gtk_die_adjusted(GtkAdjustment *adjustment, gpointer data)
 {
     xxwidgets_widget *widget = data;
     gtk_widget_state *state = widget->platform;
-    xxwidgets_die_edit_view view;
+    xxwidgets_codeview_view view;
     int delta;
     if (state->die_adjusting || widget->app->syncing) return;
-    xxwidgets_die_edit_view_get(widget, &view);
+    xxwidgets_codeview_view_get(widget, &view);
     delta = (int)gtk_adjustment_get_value(adjustment) - (int)(adjustment == state->die_vertical ? view.first_line : view.first_column);
-    xxwidgets_die_edit_scroll(widget, adjustment == state->die_vertical ? delta : 0, adjustment == state->die_horizontal ? delta : 0);
+    xxwidgets_codeview_scroll(widget, adjustment == state->die_vertical ? delta : 0, adjustment == state->die_horizontal ? delta : 0);
     gtk_die_sync(widget);
 }
 
@@ -2988,23 +2989,29 @@ static gboolean gtk_die_draw(GtkWidget *native, cairo_t *cr, gpointer data)
     xxwidgets_widget *widget = data;
     gtk_widget_state *state = widget->platform;
     GtkStyleContext *context = gtk_widget_get_style_context(native);
-    xxwidgets_die_edit_view view;
+    xxwidgets_codeview_view view;
     PangoLayout *layout = gtk_die_layout(widget);
     GdkRGBA text, selection, selected_text;
     int width = gtk_widget_get_allocated_width(native), height = gtk_widget_get_allocated_height(native);
-    size_t current = xxwidgets_die_edit_caret_line(widget), count;
-    xxwidgets_die_edit_cell *cells;
-    text = (GdkRGBA){0, 0, 0, 1}; /* The source palette has a light background. */
+    size_t current = xxwidgets_codeview_caret_line(widget), count;
+    xxwidgets_codeview_cell *cells;
+    int dark = gtk_dark_theme(native);
+    /* A copy: the layout frees its own description when a styled one is set. */
+    PangoFontDescription *base = pango_layout_get_font_description(layout) ? pango_font_description_copy(pango_layout_get_font_description(layout)) : NULL;
+    /* The view paints its own white (or, in a dark theme, near-black) page. */
+    text = dark ? (GdkRGBA){0.86, 0.86, 0.86, 1} : (GdkRGBA){0, 0, 0, 1};
     gtk_style_context_get_background_color(context, GTK_STATE_FLAG_SELECTED, &selection);
     gtk_style_context_get_color(context, GTK_STATE_FLAG_SELECTED, &selected_text);
     if (selection.alpha < 0.1) selection = (GdkRGBA){0.20, 0.40, 0.70, 1};
     if (selected_text.alpha < 0.1) selected_text = (GdkRGBA){1, 1, 1, 1};
-    cairo_set_source_rgb(cr, 1, 1, 1);
+    if (dark) cairo_set_source_rgb(cr, 0.12, 0.12, 0.12);
+    else cairo_set_source_rgb(cr, 1, 1, 1);
     cairo_paint(cr);
-    xxwidgets_die_edit_view_get(widget, &view);
+    xxwidgets_codeview_view_get(widget, &view);
     count = width > state->die_gutter ? (size_t)((width - state->die_gutter) / state->die_cell_width + 1) : 1;
     cells = calloc(count, sizeof(*cells));
     if (!cells) {
+        if (base) pango_font_description_free(base);
         g_object_unref(layout);
         return TRUE;
     }
@@ -3013,67 +3020,87 @@ static gboolean gtk_die_draw(GtkWidget *native, cairo_t *cr, gpointer data)
         int y = (int)row * state->die_cell_height;
         char number[32];
         int breakpoint, execution;
+        uint32_t marker;
         if (line >= view.line_count) break;
-        xxwidgets_die_edit_line_marker(widget, line, &breakpoint, &execution);
-        if (execution || (!view.read_only && line == current)) {
-            if (execution) cairo_set_source_rgb(cr, 1, 0.91, 0.64);
+        xxwidgets_codeview_line_marker(widget, line, dark, &breakpoint, &execution, &marker);
+        if (execution || marker != XXWIDGETS_CODE_COLOR_DEFAULT || (!view.read_only && line == current)) {
+            if (execution) {
+                if (dark) gtk_die_rgb(cr, 0x4a3e17);
+                else cairo_set_source_rgb(cr, 1, 0.91, 0.64);
+            } else if (marker != XXWIDGETS_CODE_COLOR_DEFAULT) gtk_die_rgb(cr, marker);
+            else if (dark) gtk_die_rgb(cr, 0x29323c);
             else cairo_set_source_rgb(cr, 1, 1, 0.88);
             cairo_rectangle(cr, state->die_gutter, y, width - state->die_gutter, state->die_cell_height);
             cairo_fill(cr);
         }
-        cairo_set_source_rgb(cr, 0.93, 0.93, 0.93);
-        cairo_rectangle(cr, 0, y, state->die_gutter - state->die_cell_width / 2, state->die_cell_height);
-        cairo_fill(cr);
-        if (breakpoint) {
-            double radius = MIN(state->die_cell_width, state->die_cell_height) * 0.325;
-            cairo_set_source_rgb(cr, 0.82, 0.12, 0.12);
-            cairo_arc(cr, state->die_cell_width * 0.5, y + state->die_cell_height * 0.5, radius, 0, 6.283185307179586);
+        if (view.gutter_columns) {
+            if (dark) cairo_set_source_rgb(cr, 0.18, 0.18, 0.18);
+            else cairo_set_source_rgb(cr, 0.93, 0.93, 0.93);
+            cairo_rectangle(cr, 0, y, state->die_gutter - state->die_cell_width / 2, state->die_cell_height);
             cairo_fill(cr);
+            if (breakpoint) {
+                double radius = MIN(state->die_cell_width, state->die_cell_height) * 0.325;
+                cairo_set_source_rgb(cr, 0.82, 0.12, 0.12);
+                cairo_arc(cr, state->die_cell_width * 0.5, y + state->die_cell_height * 0.5, radius, 0, 6.283185307179586);
+                cairo_fill(cr);
+            }
+            if (execution) {
+                double left = state->die_cell_width + 1, right = state->die_cell_width * 2 - 1;
+                double middle = y + state->die_cell_height * 0.5, head = right - state->die_cell_width * 0.35;
+                cairo_set_source_rgb(cr, 0.82, 0.43, 0.02);
+                cairo_move_to(cr, left, middle - state->die_cell_height * 0.2);
+                cairo_line_to(cr, head, middle - state->die_cell_height * 0.2);
+                cairo_line_to(cr, head, middle - state->die_cell_height * 0.36);
+                cairo_line_to(cr, right, middle);
+                cairo_line_to(cr, head, middle + state->die_cell_height * 0.36);
+                cairo_line_to(cr, head, middle + state->die_cell_height * 0.2);
+                cairo_line_to(cr, left, middle + state->die_cell_height * 0.2);
+                cairo_close_path(cr);
+                cairo_fill(cr);
+            }
+            g_snprintf(number, sizeof(number), "%zu", line + 1);
+            pango_layout_set_text(layout, number, -1);
+            {
+                int nwidth;
+                pango_layout_get_pixel_size(layout, &nwidth, NULL);
+                if (dark) cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+                else cairo_set_source_rgb(cr, 0.4, 0.4, 0.4);
+                cairo_move_to(cr, state->die_gutter - state->die_cell_width - nwidth, y);
+                pango_cairo_show_layout(cr, layout);
+            }
         }
-        if (execution) {
-            double left = state->die_cell_width + 1, right = state->die_cell_width * 2 - 1;
-            double middle = y + state->die_cell_height * 0.5, head = right - state->die_cell_width * 0.35;
-            cairo_set_source_rgb(cr, 0.82, 0.43, 0.02);
-            cairo_move_to(cr, left, middle - state->die_cell_height * 0.2);
-            cairo_line_to(cr, head, middle - state->die_cell_height * 0.2);
-            cairo_line_to(cr, head, middle - state->die_cell_height * 0.36);
-            cairo_line_to(cr, right, middle);
-            cairo_line_to(cr, head, middle + state->die_cell_height * 0.36);
-            cairo_line_to(cr, head, middle + state->die_cell_height * 0.2);
-            cairo_line_to(cr, left, middle + state->die_cell_height * 0.2);
-            cairo_close_path(cr);
-            cairo_fill(cr);
-        }
-        g_snprintf(number, sizeof(number), "%zu", line + 1);
-        pango_layout_set_text(layout, number, -1);
-        {
-            int nwidth;
-            pango_layout_get_pixel_size(layout, &nwidth, NULL);
-            cairo_set_source_rgb(cr, 0.4, 0.4, 0.4);
-            cairo_move_to(cr, state->die_gutter - state->die_cell_width - nwidth, y);
-            pango_cairo_show_layout(cr, layout);
-        }
-        xxwidgets_die_edit_render_line(widget, line, view.first_column, cells, count);
+        xxwidgets_codeview_render_line(widget, line, view.first_column, cells, count);
         for (size_t column = 0; column < count; ++column) {
-            int x = state->die_gutter + (int)column * state->die_cell_width;
+            int x = state->die_gutter + (int)column * state->die_cell_width, bold, italic;
             char utf8[5];
-            if (cells[column].selected) {
-                gdk_cairo_set_source_rgba(cr, &selection);
+            uint32_t foreground, background;
+            xxwidgets_codeview_style_colors(widget, cells[column].style, dark, &foreground, &background, &bold, &italic);
+            if (cells[column].selected || background != XXWIDGETS_CODE_COLOR_DEFAULT) {
+                if (cells[column].selected) gdk_cairo_set_source_rgba(cr, &selection);
+                else gtk_die_rgb(cr, background);
                 cairo_rectangle(cr, x, y, state->die_cell_width, state->die_cell_height);
                 cairo_fill(cr);
             }
             if (cells[column].scalar >= 32) {
-                xxwidgets_die_edit_encode(cells[column].scalar, utf8);
+                xxwidgets_codeview_encode(cells[column].scalar, utf8);
                 pango_layout_set_text(layout, utf8, -1);
                 if (cells[column].selected) gdk_cairo_set_source_rgba(cr, &selected_text);
-                else if (cells[column].style == XXWIDGETS_DIE_STYLE_TEXT) gdk_cairo_set_source_rgba(cr, &text);
-                else gtk_die_rgb(cr, xxwidgets_die_edit_color(cells[column].style));
+                else if (foreground == XXWIDGETS_CODE_COLOR_DEFAULT) gdk_cairo_set_source_rgba(cr, &text);
+                else gtk_die_rgb(cr, foreground);
+                if ((bold || italic) && base) {
+                    PangoFontDescription *styled = pango_font_description_copy(base);
+                    if (bold) pango_font_description_set_weight(styled, PANGO_WEIGHT_BOLD);
+                    if (italic) pango_font_description_set_style(styled, PANGO_STYLE_ITALIC);
+                    pango_layout_set_font_description(layout, styled);
+                    pango_font_description_free(styled);
+                }
                 cairo_save(cr);
                 cairo_rectangle(cr, x, y, state->die_cell_width, state->die_cell_height);
                 cairo_clip(cr);
                 cairo_move_to(cr, x, y);
                 pango_cairo_show_layout(cr, layout);
                 cairo_restore(cr);
+                if ((bold || italic) && base) pango_layout_set_font_description(layout, base);
             }
             if (cells[column].caret && gtk_widget_has_focus(native)) {
                 gdk_cairo_set_source_rgba(cr, &text);
@@ -3083,6 +3110,7 @@ static gboolean gtk_die_draw(GtkWidget *native, cairo_t *cr, gpointer data)
         }
     }
     free(cells);
+    if (base) pango_font_description_free(base);
     g_object_unref(layout);
     return TRUE;
 }
@@ -3091,7 +3119,7 @@ static void gtk_die_commit(GtkIMContext *context, const gchar *text, gpointer da
 {
     xxwidgets_widget *widget = data;
     (void)context;
-    if (xxwidgets_focusable(widget) && !widget->app->syncing) (void)xxwidgets_die_edit_input(widget, text);
+    if (xxwidgets_focusable(widget) && !widget->app->syncing) (void)xxwidgets_codeview_input(widget, text);
 }
 
 static gboolean gtk_die_key(GtkWidget *native, GdkEventKey *event, gpointer data)
@@ -3110,7 +3138,7 @@ static gboolean gtk_die_key(GtkWidget *native, GdkEventKey *event, gpointer data
         /* Let the input method translate printable keys, including dead-key
          * composition and AltGr. Only commands/navigation bypass the IM. */
         if ((key >= 0x110000 || ((modifiers & (XXWIDGETS_MOD_CTRL | XXWIDGETS_MOD_META)) && !(modifiers & XXWIDGETS_MOD_ALT))) &&
-            xxwidgets_die_edit_key(widget, (int)key, modifiers)) {
+            xxwidgets_codeview_key(widget, (int)key, modifiers)) {
             gtk_im_context_reset(state->die_im);
             return TRUE;
         }
@@ -3122,28 +3150,28 @@ static gboolean gtk_die_key(GtkWidget *native, GdkEventKey *event, gpointer data
 static void gtk_die_hit(xxwidgets_widget *widget, double x, double y, int extend)
 {
     gtk_widget_state *state = widget->platform;
-    xxwidgets_die_edit_view view;
+    xxwidgets_codeview_view view;
     int row = (int)floor(y / state->die_cell_height);
     int column = (int)floor((x - state->die_gutter + state->die_cell_width / 2) / state->die_cell_width);
-    xxwidgets_die_edit_view_get(widget, &view);
+    xxwidgets_codeview_view_get(widget, &view);
     if (row < 0) {
-        xxwidgets_die_edit_scroll(widget, -1, 0);
+        xxwidgets_codeview_scroll(widget, -1, 0);
         row = 0;
-        xxwidgets_die_edit_view_get(widget, &view);
+        xxwidgets_codeview_view_get(widget, &view);
     } else if ((size_t)row >= state->die_rows) {
-        xxwidgets_die_edit_scroll(widget, 1, 0);
+        xxwidgets_codeview_scroll(widget, 1, 0);
         row = (int)state->die_rows - 1;
-        xxwidgets_die_edit_view_get(widget, &view);
+        xxwidgets_codeview_view_get(widget, &view);
     }
     if (column < 0) column = 0;
-    xxwidgets_die_edit_point(widget, view.first_line + (size_t)row, view.first_column + (size_t)column, extend);
+    xxwidgets_codeview_point(widget, view.first_line + (size_t)row, view.first_column + (size_t)column, extend);
 }
 
 static void gtk_die_menu_activate(GtkMenuItem *item, gpointer data)
 {
     xxwidgets_widget *widget = data;
     int key = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(item), "xxwidgets-die-key"));
-    if (key && xxwidgets_focusable(widget) && !widget->app->syncing) (void)xxwidgets_die_edit_key(widget, key, XXWIDGETS_MOD_CTRL);
+    if (key && xxwidgets_focusable(widget) && !widget->app->syncing) (void)xxwidgets_codeview_key(widget, key, XXWIDGETS_MOD_CTRL);
 }
 
 /* The macOS editor's right-click menu (Undo, Redo, Cut, Copy, Paste and
@@ -3157,7 +3185,7 @@ static gboolean gtk_die_menu(xxwidgets_widget *widget, GtkWidget *native, GdkEve
     gtk_widget_state *state = widget->platform;
     GList *items, *item;
     size_t index = 0, offset = 0, length = 0;
-    int read_only = xxwidgets_die_signature_edit_read_only(widget);
+    int read_only = !xxwidgets_codeview_editable(widget);
     if (!state->die_menu) {
         state->die_menu = gtk_menu_new();
         g_object_ref_sink(state->die_menu);
@@ -3172,7 +3200,7 @@ static gboolean gtk_die_menu(xxwidgets_widget *widget, GtkWidget *native, GdkEve
         gtk_widget_show_all(state->die_menu);
         gtk_menu_attach_to_widget(GTK_MENU(state->die_menu), native, NULL);
     }
-    (void)xxwidgets_die_signature_edit_get_selection(widget, &offset, &length);
+    (void)xxwidgets_codeview_get_selection(widget, &offset, &length);
     items = gtk_container_get_children(GTK_CONTAINER(state->die_menu));
     for (item = items, index = 0; item && index < sizeof(keys); item = item->next, ++index) {
         int enabled;
@@ -3248,7 +3276,7 @@ static gboolean gtk_die_scroll(GtkWidget *native, GdkEventScroll *event, gpointe
         dx += dy;
         dy = 0;
     }
-    xxwidgets_die_edit_scroll(widget, (int)(dy < 0 ? floor(dy * 3) : ceil(dy * 3)), (int)(dx < 0 ? floor(dx * 3) : ceil(dx * 3)));
+    xxwidgets_codeview_scroll(widget, (int)(dy < 0 ? floor(dy * 3) : ceil(dy * 3)), (int)(dx < 0 ? floor(dx * 3) : ceil(dx * 3)));
     gtk_die_sync(widget);
     return TRUE;
 }
@@ -3341,7 +3369,8 @@ static xxwidgets_status gtk_create_backend(xxwidgets_widget *widget)
             native = gtk_frame_new(NULL);
             gtk_widget_set_can_focus(native, FALSE);
             break;
-        case XXWIDGETS_DIE_SIGNATURE_EDIT: {
+        case XXWIDGETS_DIE_SIGNATURE_EDIT:
+        case XXWIDGETS_CODEVIEW: {
             GtkWidget *vertical, *horizontal;
             native = gtk_drawing_area_new();
             state->root = gtk_grid_new();
@@ -3878,7 +3907,8 @@ static xxwidgets_status gtk_sync_backend(xxwidgets_widget *widget)
         if (!g_utf8_validate(widget->items[i], -1, NULL)) return XXWIDGETS_INVALID_ARGUMENT;
     if (!framed && (!state->has_rect || !rect_equal(state->applied_rect, widget->rect))) apply_geometry(widget, x, y, width, height);
     switch (widget->kind) {
-        case XXWIDGETS_DIE_SIGNATURE_EDIT: gtk_die_sync(widget); break;
+        case XXWIDGETS_DIE_SIGNATURE_EDIT:
+        case XXWIDGETS_CODEVIEW: gtk_die_sync(widget); break;
         case XXWIDGETS_WINDOW:
             if (g_strcmp0(gtk_window_get_title(GTK_WINDOW(native)), widget->text)) gtk_window_set_title(GTK_WINDOW(native), widget->text);
             window_update_minimum(widget);
@@ -4144,7 +4174,8 @@ static xxwidgets_status gtk_read_text_backend(xxwidgets_widget *widget)
             if (icon_only(widget)) return XXWIDGETS_OK; /* The label is hidden; the text stays the name. */
             /* fall through */
         case XXWIDGETS_CHECKBOX: text = gtk_button_get_label(GTK_BUTTON(native)); break;
-        case XXWIDGETS_DIE_SIGNATURE_EDIT: return XXWIDGETS_OK; /* Shared source is authoritative. */
+        case XXWIDGETS_DIE_SIGNATURE_EDIT:
+        case XXWIDGETS_CODEVIEW: return XXWIDGETS_OK; /* Shared source is authoritative. */
         case XXWIDGETS_EDIT: text = gtk_entry_get_text(GTK_ENTRY(native)); break;
         case XXWIDGETS_PROGRESS: text = gtk_progress_bar_get_text(GTK_PROGRESS_BAR(native)); break;
         default: return XXWIDGETS_OK;
@@ -4767,7 +4798,7 @@ static xxwidgets_status gtk_minimum_frame(xxwidgets_widget *window)
 
 static int gtk_supports_kind(xxwidgets_kind kind)
 {
-    return kind == XXWIDGETS_VALUE || kind == XXWIDGETS_GROUP;
+    return kind == XXWIDGETS_VALUE || kind == XXWIDGETS_GROUP || kind == XXWIDGETS_CODEVIEW;
 }
 
 /* B2: the icon left of the text, always shown (GNOME hides button images by

@@ -41,6 +41,7 @@
 
 #include "../xxwidgets_internal.h"
 #include "../die_engine/xxwidgets_die_signature_edit_internal.h"
+#include "../codeview/xxwidgets_codeview_internal.h"
 
 typedef struct xxwidgets_win32_app {
     HINSTANCE instance;
@@ -3160,7 +3161,8 @@ static xxwidgets_status win32_hexview_create_overview(xxwidgets_widget *widget, 
     return XXWIDGETS_OK;
 }
 
-/* A fixed-cell native editor backed entirely by the portable DiE model. */
+/* A fixed-cell native code view (and DiE signature editor) backed entirely by
+ * the portable code view model. */
 static HFONT win32_die_font(xxwidgets_widget *widget)
 {
     xxwidgets_win32_widget *native = widget->platform;
@@ -3204,7 +3206,7 @@ static void win32_die_sync(xxwidgets_widget *widget)
 {
     xxwidgets_win32_widget *native = widget->platform;
     HWND handle = widget->native;
-    xxwidgets_die_edit_view view;
+    xxwidgets_codeview_view view;
     RECT rect;
     SCROLLINFO info = {sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS};
     HDC dc;
@@ -3218,8 +3220,8 @@ static void win32_die_sync(xxwidgets_widget *widget)
     }
     if (native->die_cell_width < 1) native->die_cell_width = 8;
     if (native->die_cell_height < 1) native->die_cell_height = 16;
-    xxwidgets_die_edit_view_get(widget, &view);
-    native->die_gutter = (int)(view.gutter_columns + 2) * native->die_cell_width;
+    xxwidgets_codeview_view_get(widget, &view);
+    native->die_gutter = view.gutter_columns ? (int)(view.gutter_columns + 2) * native->die_cell_width : native->die_cell_width / 2;
     rows = rect.bottom > 0 ? (size_t)(rect.bottom / native->die_cell_height) : 1;
     columns = rect.right > native->die_gutter ? (size_t)((rect.right - native->die_gutter) / native->die_cell_width) : 1;
     if (!rows) rows = 1;
@@ -3227,8 +3229,8 @@ static void win32_die_sync(xxwidgets_widget *widget)
     if (rows != native->die_rows || columns != native->die_columns) {
         native->die_rows = rows;
         native->die_columns = columns;
-        xxwidgets_die_edit_page(widget, rows, columns);
-        xxwidgets_die_edit_view_get(widget, &view);
+        xxwidgets_codeview_page(widget, rows, columns);
+        xxwidgets_codeview_view_get(widget, &view);
     }
     info.nMin = 0;
     info.nMax = view.line_count ? (int)view.line_count - 1 : 0;
@@ -3285,25 +3287,51 @@ static void win32_die_markers(HDC dc, const xxwidgets_win32_widget *native, int 
     if (old_pen) SelectObject(dc, old_pen);
 }
 
+/* System palette is dark when its window text is lighter than the window. */
+static int win32_die_dark(void)
+{
+    COLORREF window = GetSysColor(COLOR_WINDOW), text = GetSysColor(COLOR_WINDOWTEXT);
+    return GetRValue(window) + GetGValue(window) + GetBValue(window) < GetRValue(text) + GetGValue(text) + GetBValue(text);
+}
+
+/* Bold/italic variants of the view font for theme styles, made per paint. */
+static HFONT win32_die_style_font(HFONT base, HFONT variants[4], int bold, int italic)
+{
+    int index = (bold ? 1 : 0) | (italic ? 2 : 0);
+    LOGFONTW description;
+    if (!index) return base;
+    if (!variants[index] && GetObjectW(base, sizeof(description), &description)) {
+        if (bold) description.lfWeight = FW_BOLD;
+        if (italic) description.lfItalic = TRUE;
+        variants[index] = CreateFontIndirectW(&description);
+    }
+    return variants[index] ? variants[index] : base;
+}
+
+/* Paints XXWIDGETS_CODEVIEW and XXWIDGETS_DIE_SIGNATURE_EDIT. */
 static void win32_die_paint(xxwidgets_widget *widget)
 {
     HWND handle = widget->native;
     xxwidgets_win32_widget *native = widget->platform;
-    xxwidgets_die_edit_view view;
+    xxwidgets_codeview_view view;
     PAINTSTRUCT paint;
     HDC dc = BeginPaint(handle, &paint);
     RECT rect;
     HGDIOBJ previous;
-    xxwidgets_die_edit_cell *cells;
+    HFONT font, variants[4] = {NULL, NULL, NULL, NULL};
+    xxwidgets_codeview_cell *cells;
     size_t count, current;
+    int dark = win32_die_dark();
+    COLORREF text_color = GetSysColor(COLOR_WINDOWTEXT);
     if (!dc) return;
     GetClientRect(handle, &rect);
     win32_die_metrics(widget, dc);
-    previous = SelectObject(dc, win32_die_font(widget));
+    font = win32_die_font(widget);
+    previous = SelectObject(dc, font);
     SetBkMode(dc, TRANSPARENT);
-    win32_die_fill(dc, &rect, RGB(255, 255, 255));
-    xxwidgets_die_edit_view_get(widget, &view);
-    current = xxwidgets_die_edit_caret_line(widget);
+    win32_die_fill(dc, &rect, GetSysColor(COLOR_WINDOW));
+    xxwidgets_codeview_view_get(widget, &view);
+    current = xxwidgets_codeview_caret_line(widget);
     count = rect.right > native->die_gutter ? (size_t)((rect.right - native->die_gutter) / native->die_cell_width + 1) : 1;
     cells = calloc(count, sizeof(*cells));
     if (cells)
@@ -3312,49 +3340,60 @@ static void win32_die_paint(xxwidgets_widget *widget)
             int y = (int)row * native->die_cell_height;
             wchar_t number[32];
             int breakpoint, execution;
+            uint32_t marker;
             RECT box = {native->die_gutter, y, rect.right, y + native->die_cell_height};
             if (line >= view.line_count) break;
-            xxwidgets_die_edit_line_marker(widget, line, &breakpoint, &execution);
-            if (execution) win32_die_fill(dc, &box, RGB(255, 232, 163));
-            else if (!view.read_only && line == current) win32_die_fill(dc, &box, RGB(255, 255, 224));
-            box.left = 0;
-            box.right = native->die_gutter - native->die_cell_width / 2;
-            win32_die_fill(dc, &box, RGB(238, 238, 238));
-            win32_die_markers(dc, native, y, breakpoint, execution);
-            _snwprintf(number, sizeof(number) / sizeof(*number), L"%llu", (unsigned long long)line + 1);
-            box.right = native->die_gutter - native->die_cell_width;
-            SetTextColor(dc, RGB(102, 102, 102));
-            DrawTextW(dc, number, -1, &box, DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
-            xxwidgets_die_edit_render_line(widget, line, view.first_column, cells, count);
+            xxwidgets_codeview_line_marker(widget, line, dark, &breakpoint, &execution, &marker);
+            if (execution) win32_die_fill(dc, &box, dark ? RGB(0x4a, 0x3e, 0x17) : RGB(255, 232, 163));
+            else if (marker != XXWIDGETS_CODE_COLOR_DEFAULT) win32_die_fill(dc, &box, win32_die_rgb(marker));
+            else if (!view.read_only && line == current) win32_die_fill(dc, &box, dark ? RGB(0x29, 0x32, 0x3c) : RGB(255, 255, 224));
+            if (view.gutter_columns) {
+                box.left = 0;
+                box.right = native->die_gutter - native->die_cell_width / 2;
+                win32_die_fill(dc, &box, dark ? RGB(0x2d, 0x2d, 0x2d) : RGB(238, 238, 238));
+                win32_die_markers(dc, native, y, breakpoint, execution);
+                _snwprintf(number, sizeof(number) / sizeof(*number), L"%llu", (unsigned long long)line + 1);
+                box.right = native->die_gutter - native->die_cell_width;
+                SetTextColor(dc, dark ? RGB(0x99, 0x99, 0x99) : RGB(102, 102, 102));
+                DrawTextW(dc, number, -1, &box, DT_RIGHT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+            }
+            xxwidgets_codeview_render_line(widget, line, view.first_column, cells, count);
             for (size_t column = 0; column < count; ++column) {
                 int x = native->die_gutter + (int)column * native->die_cell_width;
                 wchar_t scalar[2];
-                int units = 1;
+                int units = 1, bold, italic;
+                uint32_t foreground, background;
+                xxwidgets_codeview_style_colors(widget, cells[column].style, dark, &foreground, &background, &bold, &italic);
                 box.left = x;
                 box.right = x + native->die_cell_width;
                 if (cells[column].selected) win32_die_fill(dc, &box, GetSysColor(COLOR_HIGHLIGHT));
+                else if (background != XXWIDGETS_CODE_COLOR_DEFAULT) win32_die_fill(dc, &box, win32_die_rgb(background));
                 if (cells[column].scalar >= 32) {
                     uint32_t cp = cells[column].scalar;
+                    HGDIOBJ chosen = SelectObject(dc, win32_die_style_font(font, variants, bold, italic));
                     if (cp > 0xffff) {
                         cp -= 0x10000;
                         scalar[0] = (wchar_t)(0xd800 + (cp >> 10));
                         scalar[1] = (wchar_t)(0xdc00 + (cp & 1023));
                         units = 2;
                     } else scalar[0] = (wchar_t)cp;
-                    SetTextColor(dc, cells[column].selected                            ? GetSysColor(COLOR_HIGHLIGHTTEXT)
-                                     : cells[column].style == XXWIDGETS_DIE_STYLE_TEXT ? RGB(0, 0, 0)
-                                                                                       : win32_die_rgb(xxwidgets_die_edit_color(cells[column].style)));
+                    SetTextColor(dc, cells[column].selected                           ? GetSysColor(COLOR_HIGHLIGHTTEXT)
+                                     : foreground == XXWIDGETS_CODE_COLOR_DEFAULT ? text_color
+                                                                                   : win32_die_rgb(foreground));
                     ExtTextOutW(dc, x, y, ETO_CLIPPED, &box, scalar, units, NULL);
+                    if (chosen) SelectObject(dc, chosen);
                 }
                 if (cells[column].caret && GetFocus() == handle) {
                     RECT caret = {x, y, x + 1, y + native->die_cell_height};
-                    win32_die_fill(dc, &caret, RGB(0, 0, 0));
+                    win32_die_fill(dc, &caret, text_color);
                     SetCaretPos(x, y);
                 }
             }
         }
     free(cells);
     if (previous) SelectObject(dc, previous);
+    for (size_t i = 1; i < 4; ++i)
+        if (variants[i]) DeleteObject(variants[i]);
     EndPaint(handle, &paint);
 }
 
@@ -3402,29 +3441,29 @@ static int win32_die_key(xxwidgets_widget *widget, WPARAM vk)
             key = (int)vk;
             break;
     }
-    return xxwidgets_die_edit_key(widget, key, modifiers);
+    return xxwidgets_codeview_key(widget, key, modifiers);
 }
 
 static void win32_die_hit(xxwidgets_widget *widget, int x, int y, int extend)
 {
     xxwidgets_win32_widget *native = widget->platform;
-    xxwidgets_die_edit_view view;
+    xxwidgets_codeview_view view;
     int row, column;
     if (native->die_cell_width < 1 || native->die_cell_height < 1) return;
-    xxwidgets_die_edit_view_get(widget, &view);
+    xxwidgets_codeview_view_get(widget, &view);
     row = y < 0 ? -1 : y / native->die_cell_height;
     column = (x - native->die_gutter + native->die_cell_width / 2) / native->die_cell_width;
     if (row < 0) {
-        xxwidgets_die_edit_scroll(widget, -1, 0);
+        xxwidgets_codeview_scroll(widget, -1, 0);
         row = 0;
-        xxwidgets_die_edit_view_get(widget, &view);
+        xxwidgets_codeview_view_get(widget, &view);
     } else if ((size_t)row >= native->die_rows) {
-        xxwidgets_die_edit_scroll(widget, 1, 0);
+        xxwidgets_codeview_scroll(widget, 1, 0);
         row = (int)native->die_rows - 1;
-        xxwidgets_die_edit_view_get(widget, &view);
+        xxwidgets_codeview_view_get(widget, &view);
     }
     if (column < 0) column = 0;
-    xxwidgets_die_edit_point(widget, view.first_line + (size_t)row, view.first_column + (size_t)column, extend);
+    xxwidgets_codeview_point(widget, view.first_line + (size_t)row, view.first_column + (size_t)column, extend);
 }
 
 /* Right click (or Shift+F10, the menu key): the editing commands the Cocoa
@@ -3437,10 +3476,10 @@ static void win32_die_context_menu(xxwidgets_widget *widget, HWND handle, LPARAM
     HMENU menu = CreatePopupMenu();
     POINT point;
     size_t offset = 0, length = 0, i;
-    int read_only = xxwidgets_die_signature_edit_read_only(widget), command;
+    int read_only = !xxwidgets_codeview_editable(widget), command;
     if (!menu) return;
     SetFocus(handle);
-    (void)xxwidgets_die_signature_edit_get_selection(widget, &offset, &length);
+    (void)xxwidgets_codeview_get_selection(widget, &offset, &length);
     for (i = 0; i < sizeof(titles) / sizeof(titles[0]); ++i) {
         wchar_t *title = NULL;
         int disabled = i == 3 ? !length : i == 2 ? (read_only || !length) : i == 5 ? 0 : read_only;
@@ -3460,7 +3499,7 @@ static void win32_die_context_menu(xxwidgets_widget *widget, HWND handle, LPARAM
     command = (int)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, point.x, point.y, 0, handle, NULL);
     DestroyMenu(menu);
     if (command >= 1 && (size_t)command <= sizeof(keys) / sizeof(keys[0]) && xxwidgets_focusable(widget) && !widget->app->syncing)
-        (void)xxwidgets_die_edit_key(widget, keys[command - 1], XXWIDGETS_MOD_CTRL);
+        (void)xxwidgets_codeview_key(widget, keys[command - 1], XXWIDGETS_MOD_CTRL);
 }
 
 static LRESULT CALLBACK win32_die_proc(HWND handle, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data)
@@ -3515,8 +3554,8 @@ static LRESULT CALLBACK win32_die_proc(HWND handle, UINT message, WPARAM wp, LPA
         }
         native->die_surrogate = 0;
         if (cp >= 32 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)) {
-            xxwidgets_die_edit_encode(cp, utf8);
-            (void)xxwidgets_die_edit_input(widget, utf8);
+            xxwidgets_codeview_encode(cp, utf8);
+            (void)xxwidgets_codeview_input(widget, utf8);
         }
         return 0;
     }
@@ -3545,10 +3584,10 @@ static LRESULT CALLBACK win32_die_proc(HWND handle, UINT message, WPARAM wp, LPA
         return 0;
     }
     if ((message == WM_VSCROLL || message == WM_HSCROLL) && !widget->app->syncing) {
-        xxwidgets_die_edit_view view;
+        xxwidgets_codeview_view view;
         SCROLLINFO info = {sizeof(info), SIF_TRACKPOS};
         int vertical = message == WM_VSCROLL, delta = 0;
-        xxwidgets_die_edit_view_get(widget, &view);
+        xxwidgets_codeview_view_get(widget, &view);
         switch (LOWORD(wp)) {
             case SB_LINEUP: delta = -1; break;
             case SB_LINEDOWN: delta = 1; break;
@@ -3563,7 +3602,7 @@ static LRESULT CALLBACK win32_die_proc(HWND handle, UINT message, WPARAM wp, LPA
                 break;
             default: break;
         }
-        xxwidgets_die_edit_scroll(widget, vertical ? delta : 0, vertical ? 0 : delta);
+        xxwidgets_codeview_scroll(widget, vertical ? delta : 0, vertical ? 0 : delta);
         win32_die_sync(widget);
         return 0;
     }
@@ -3573,7 +3612,7 @@ static LRESULT CALLBACK win32_die_proc(HWND handle, UINT message, WPARAM wp, LPA
         delta = native->die_wheel_delta / WHEEL_DELTA;
         native->die_wheel_delta %= WHEEL_DELTA;
         if (message == WM_MOUSEWHEEL) delta = -delta;
-        xxwidgets_die_edit_scroll(widget, horizontal ? 0 : delta * 3, horizontal ? delta * 3 : 0);
+        xxwidgets_codeview_scroll(widget, horizontal ? 0 : delta * 3, horizontal ? delta * 3 : 0);
         win32_die_sync(widget);
         return 0;
     }
@@ -3672,6 +3711,7 @@ static xxwidgets_status win32_create(xxwidgets_widget *widget)
             style |= WS_TABSTOP | BS_PUSHBUTTON;
             break;
         case XXWIDGETS_DIE_SIGNATURE_EDIT:
+        case XXWIDGETS_CODEVIEW:
             class_name = L"STATIC";
             style |= SS_NOTIFY | WS_TABSTOP | WS_VSCROLL | WS_HSCROLL;
             extended = WS_EX_CLIENTEDGE;
@@ -3813,7 +3853,7 @@ static xxwidgets_status win32_create(xxwidgets_widget *widget)
         status = XXWIDGETS_PLATFORM_ERROR;
     if (status == XXWIDGETS_OK && widget->kind == XXWIDGETS_CHECKCOMBOBOX && !SetWindowSubclass(handle, win32_checkcombo_control_proc, 1, (DWORD_PTR)widget))
         status = XXWIDGETS_PLATFORM_ERROR;
-    if (status == XXWIDGETS_OK && widget->kind == XXWIDGETS_DIE_SIGNATURE_EDIT && !SetWindowSubclass(handle, win32_die_proc, 1, (DWORD_PTR)widget))
+    if (status == XXWIDGETS_OK && xxwidgets_codeview_kind(widget) && !SetWindowSubclass(handle, win32_die_proc, 1, (DWORD_PTR)widget))
         status = XXWIDGETS_PLATFORM_ERROR;
     if (status == XXWIDGETS_OK && widget->kind == XXWIDGETS_EDIT && !SetWindowSubclass(handle, win32_edit_proc, 1, (DWORD_PTR)widget)) status = XXWIDGETS_PLATFORM_ERROR;
     if (status == XXWIDGETS_OK && widget->kind == XXWIDGETS_GROUP && !SetWindowSubclass(handle, win32_group_proc, 1, (DWORD_PTR)widget))
@@ -5221,7 +5261,7 @@ static xxwidgets_status win32_sync(xxwidgets_widget *widget)
             return XXWIDGETS_PLATFORM_ERROR;
         native->applied_rect = widget->rect;
     }
-    if (widget->kind == XXWIDGETS_DIE_SIGNATURE_EDIT) {
+    if (xxwidgets_codeview_kind(widget)) {
         win32_die_sync(widget);
     } else if (xxwidgets_combo_kind(widget)) {
         status = win32_sync_combo(widget);
@@ -5340,7 +5380,7 @@ static xxwidgets_status win32_read_text(xxwidgets_widget *widget)
     int length;
     xxwidgets_status status;
     /* List items and progress captions are maintained by the portable model. */
-    if (widget->kind == XXWIDGETS_DIE_SIGNATURE_EDIT || xxwidgets_list_kind(widget) || xxwidgets_combo_kind(widget) || widget->kind == XXWIDGETS_ARCHIVEBROWSER ||
+    if (xxwidgets_codeview_kind(widget) || xxwidgets_list_kind(widget) || xxwidgets_combo_kind(widget) || widget->kind == XXWIDGETS_ARCHIVEBROWSER ||
         widget->kind == XXWIDGETS_PROGRESS)
         return XXWIDGETS_OK;
     if (!widget->native) return XXWIDGETS_PLATFORM_ERROR;
@@ -5519,7 +5559,7 @@ static xxwidgets_status win32_poll(xxwidgets_app *app, int timeout_ms)
              * application accelerators. Unhandled keys remain application keys. */
             if ((message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN) && message.hwnd == GetFocus()) {
                 xxwidgets_widget *focused = win32_find_widget(app, message.hwnd);
-                if (focused && focused->kind == XXWIDGETS_DIE_SIGNATURE_EDIT && win32_die_key(focused, message.wParam)) {
+                if (focused && xxwidgets_codeview_kind(focused) && win32_die_key(focused, message.wParam)) {
                     ++processed;
                     if (app->quit || processed >= 256 || (timeout_ms > 0 && GetTickCount() - started >= (DWORD)timeout_ms)) return XXWIDGETS_OK;
                     continue;
@@ -6642,7 +6682,7 @@ static xxwidgets_status win32_set_minimum_frame(xxwidgets_widget *window)
 
 static int win32_supports_kind(xxwidgets_kind kind)
 {
-    return kind == XXWIDGETS_VALUE || kind == XXWIDGETS_GROUP;
+    return kind == XXWIDGETS_VALUE || kind == XXWIDGETS_GROUP || kind == XXWIDGETS_CODEVIEW;
 }
 
 /* The button's icon as a comctl32 6 image list: 32-bit premultiplied, one

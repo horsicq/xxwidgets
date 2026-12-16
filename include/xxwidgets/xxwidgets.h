@@ -111,7 +111,11 @@ typedef enum xxwidgets_kind {
     /* A frame drawn around other controls. It takes no input or focus and
      * stays below its siblings; its text is an optional title (usually "").
      * See xxwidgets_app_supports_kind. */
-    XXWIDGETS_GROUP
+    XXWIDGETS_GROUP,
+    /* Read-only (optionally editable) source code view with line numbers,
+     * markers and pluggable syntax highlighting: see xxwidgets_codeview.h
+     * and xxwidgets_app_supports_kind. */
+    XXWIDGETS_CODEVIEW
 } xxwidgets_kind;
 
 typedef enum xxwidgets_event_type {

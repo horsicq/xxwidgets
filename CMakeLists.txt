@@ -182,6 +182,14 @@ set(_xxwidgets_widget_sources
     include/xxwidgets/die_engine/xxwidgets_die_signature_debug_session.h
     include/xxwidgets/die_engine/xxwidgets_die_signature_debugger.h
     include/xxwidgets/die_engine/xxwidgets_die_signature_debug_die_engine.h
+    include/xxwidgets/xxwidgets_code_highlighter.h
+    include/xxwidgets/xxwidgets_codeview.h
+    include/xxwidgets/codeview/xxwidgets_code_python.h
+    include/xxwidgets/codeview/xxwidgets_code_javascript.h
+    src/codeview/xxwidgets_codeview_internal.h
+    src/codeview/xxwidgets_codeview.c
+    src/codeview/python/xxwidgets_code_python.c
+    src/codeview/javascript/xxwidgets_code_javascript.c
     src/die_engine/xxwidgets_die_signature_edit_internal.h
     src/die_engine/xxwidgets_die_signature_edit.c
     src/die_engine/xxwidgets_die_signature_editor.c
@@ -709,6 +717,7 @@ if(XXWIDGETS_BUILD_EXAMPLES)
         target_compile_definitions(xxwidgets_disk_write_demo_gui PRIVATE _CRT_SECURE_NO_WARNINGS)
     endif()
     xxwidgets_add_demo(xxwidgets_translation_demo examples/translation_demo.c)
+    xxwidgets_add_demo(xxwidgets_codeview_demo examples/codeview_demo.c)
     xxwidgets_add_demo(xxwidgets_die_signature_editor_demo examples/die_engine/signature_editor_demo.c)
     list(REMOVE_ITEM _xxwidgets_demo_targets xxwidgets_die_signature_editor_demo)
     if(XXWIDGETS_BUILD_SIGNATURE_DEBUGGER)
@@ -962,6 +971,30 @@ if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
         xxwidgets_add_mock_test(xxwidgets_options_nested_tests tests/test_options_nested.c)
         add_test(NAME xxwidgets_options_nested COMMAND xxwidgets_options_nested_tests)
         set_tests_properties(xxwidgets_options_nested PROPERTIES TIMEOUT 15 LABELS "smoke;options;modality")
+        # Code view: highlighters alone, the model on a mock backend, and the
+        # DIE signature editor (a code view) against the trace of the editor
+        # it replaced, for real DIE signature scripts.
+        add_executable(xxwidgets_code_highlighter_tests tests/test_code_highlighter.c
+            src/codeview/python/xxwidgets_code_python.c src/codeview/javascript/xxwidgets_code_javascript.c)
+        target_include_directories(xxwidgets_code_highlighter_tests PRIVATE include)
+        target_compile_features(xxwidgets_code_highlighter_tests PRIVATE c_std_11)
+        target_compile_definitions(xxwidgets_code_highlighter_tests PRIVATE XXWIDGETS_STATIC)
+        add_test(NAME xxwidgets_code_highlighter COMMAND xxwidgets_code_highlighter_tests)
+        set_tests_properties(xxwidgets_code_highlighter PROPERTIES TIMEOUT 60 LABELS "codeview")
+        xxwidgets_add_mock_test(xxwidgets_codeview_model_tests tests/test_codeview_model.c)
+        add_test(NAME xxwidgets_codeview_model COMMAND xxwidgets_codeview_model_tests)
+        set_tests_properties(xxwidgets_codeview_model PROPERTIES TIMEOUT 60 LABELS "codeview")
+        xxwidgets_add_mock_test(xxwidgets_die_style_dump tests/test_die_style_dump.c)
+        target_compile_definitions(xxwidgets_die_style_dump PRIVATE XXWIDGETS_DIE_DUMP_CODEVIEW)
+        file(GLOB _xxwidgets_die_scripts LIST_DIRECTORIES false "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/die_sg/*.sg")
+        list(SORT _xxwidgets_die_scripts)
+        add_test(NAME xxwidgets_die_edit_trace
+            COMMAND xxwidgets_die_style_dump "${CMAKE_CURRENT_BINARY_DIR}/die_edit_trace.txt" ${_xxwidgets_die_scripts})
+        add_test(NAME xxwidgets_die_edit_equivalence
+            COMMAND "${CMAKE_COMMAND}" -E compare_files "${CMAKE_CURRENT_BINARY_DIR}/die_edit_trace.txt"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/die_sg/expected.txt")
+        set_tests_properties(xxwidgets_die_edit_trace PROPERTIES TIMEOUT 60 FIXTURES_SETUP xxwidgets_die_edit_trace LABELS "codeview;die")
+        set_tests_properties(xxwidgets_die_edit_equivalence PROPERTIES FIXTURES_REQUIRED xxwidgets_die_edit_trace LABELS "codeview;die")
         xxwidgets_add_mock_test(xxwidgets_memory_map_exports_tests tests/test_memory_map_exports.c)
         add_test(NAME xxwidgets_memory_map_exports COMMAND xxwidgets_memory_map_exports_tests "${CMAKE_CURRENT_BINARY_DIR}")
         set_tests_properties(xxwidgets_memory_map_exports PROPERTIES TIMEOUT 15 LABELS "memory-map;io")
@@ -1023,6 +1056,11 @@ if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
             add_test(NAME xxwidgets_win32_die_main_panel COMMAND xxwidgets_win32_tests --die-main-panel)
             set_tests_properties(xxwidgets_win32_die_main_panel PROPERTIES TIMEOUT 20 LABELS "layout;frames;icons")
             add_test(NAME xxwidgets_memory_map_controls COMMAND xxwidgets_win32_tests --memory-map-controls)
+            add_executable(xxwidgets_codeview_win32_tests tests/test_codeview_win32.c)
+            target_compile_definitions(xxwidgets_codeview_win32_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+            target_link_libraries(xxwidgets_codeview_win32_tests PRIVATE xxwidgets::xxwidgets user32 gdi32)
+            add_test(NAME xxwidgets_codeview_win32 COMMAND xxwidgets_codeview_win32_tests)
+            set_tests_properties(xxwidgets_codeview_win32 PROPERTIES TIMEOUT 30 LABELS "codeview")
             add_executable(xxwidgets_memory_map_browser_tests tests/test_memory_map_browser.c)
             target_include_directories(xxwidgets_memory_map_browser_tests PRIVATE "${XXWIDGETS_XXFCLIB_DIR}/include")
             target_link_libraries(xxwidgets_memory_map_browser_tests PRIVATE xxwidgets::xxwidgets)
@@ -1045,7 +1083,7 @@ if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
             set_tests_properties(xxwidgets_optimization_options PROPERTIES TIMEOUT 30 RESOURCE_LOCK xxwidgets_macos_display)
         endif()
         if(WIN32)
-            add_executable(xxwidgets_tui_tests tests/test_tui_win32.c tests/test_die_main_panel_tui.c)
+            add_executable(xxwidgets_tui_tests tests/test_tui_win32.c tests/test_die_main_panel_tui.c tests/test_codeview_tui.c)
             target_include_directories(xxwidgets_tui_tests PRIVATE
                 "${XXWIDGETS_XXFCLIB_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src")
             target_compile_definitions(xxwidgets_tui_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -1057,6 +1095,8 @@ if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
             set_tests_properties(xxwidgets_tui_data_struct PROPERTIES TIMEOUT 15)
             add_test(NAME xxwidgets_tui_die_main_panel COMMAND xxwidgets_tui_tests --die-main-panel)
             set_tests_properties(xxwidgets_tui_die_main_panel PROPERTIES TIMEOUT 15 LABELS "layout;components;tui")
+            add_test(NAME xxwidgets_tui_codeview COMMAND xxwidgets_tui_tests --codeview)
+            set_tests_properties(xxwidgets_tui_codeview PROPERTIES TIMEOUT 15 LABELS "codeview;tui")
             # Lazy tree paging (300000 children under one node) and the tree-diff
             # viewer on the real console backend and, with WinAPI, on hidden windows.
             add_executable(xxwidgets_treediffviewer_tests tests/test_treediffviewer.c)

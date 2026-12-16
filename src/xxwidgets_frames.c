@@ -82,7 +82,7 @@ int xxwidgets_frames_native(const xxwidgets_app *app)
 
 int xxwidgets_app_supports_kind(const xxwidgets_app *app, xxwidgets_kind kind)
 {
-    if (!app || kind < XXWIDGETS_WINDOW || kind > XXWIDGETS_GROUP) return 0;
+    if (!app || kind < XXWIDGETS_WINDOW || kind > XXWIDGETS_CODEVIEW) return 0;
     if (kind <= XXWIDGETS_TABLE) return 1;
     return app->ops->supports_kind && app->ops->supports_kind(kind) ? 1 : 0;
 }
