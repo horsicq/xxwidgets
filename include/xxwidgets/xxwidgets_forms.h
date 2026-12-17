@@ -39,6 +39,14 @@ XXWIDGETS_API xxwidgets_status xxwidgets_form_dialog(xxwidgets_widget *owner, co
 XXWIDGETS_API xxwidgets_status xxwidgets_choice_dialog(xxwidgets_widget *owner, const char *title, const char *const *items, size_t count, size_t *selection,
                                                        int *accepted);
 
+/* A popup menu at x, y relative to widget (container pixels on native
+ * backends, as CONTEXT_MENU events report them; cells in the terminal).
+ * An item "-" is a separator; an item starting with '~' is shown disabled
+ * (without the '~'). *selected receives the chosen index, or -1 when the
+ * menu was dismissed. Backends without native popup menus show a choice
+ * dialog of the enabled items instead. Modal: returns after the choice. */
+XXWIDGETS_API xxwidgets_status xxwidgets_popup_menu(xxwidgets_widget *widget, int x, int y, const char *const *items, size_t count, int *selected);
+
 /* Reusable searchable action chooser. Labels, details and shortcuts are
  * borrowed UTF-8 strings. Filtering matches whitespace-separated terms against
  * label/detail/shortcut, without case sensitivity for ASCII. The selected

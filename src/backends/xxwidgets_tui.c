@@ -716,7 +716,8 @@ static void tui_die_control(tui_state *state, xxwidgets_widget *widget, tui_clip
                 tui_cell *cell = state->cells + (size_t)sy * (size_t)state->columns + (size_t)sx;
                 int bold = 0;
                 if (enabled && !cells[column].selected) {
-                    if (execution) cell->background = 0x4a3e17;
+                    if (cells[column].highlight) cell->background = xxwidgets_codeview_highlight_color(cells[column].highlight, 1);
+                    else if (execution) cell->background = 0x4a3e17;
                     else if (marker != XXWIDGETS_CODE_COLOR_DEFAULT) cell->background = marker;
                     else if (!view.read_only && line == current) cell->background = 0x29323c;
                 }
@@ -746,6 +747,7 @@ static int tui_die_key(xxwidgets_widget *widget, uint32_t key, unsigned int modi
             case TUI_KEY_BACKTAB: modifiers |= XXWIDGETS_MOD_SHIFT; /* fall through */
             case TUI_KEY_TAB: mapped = XXWIDGETS_KEY_TAB; break;
             case TUI_KEY_INSERT: mapped = XXWIDGETS_KEY_INSERT; break;
+            case TUI_KEY_CONTEXT: mapped = XXWIDGETS_KEY_CONTEXT; break;
             default: break;
         }
     return xxwidgets_codeview_key(widget, mapped, modifiers);
@@ -2817,4 +2819,4 @@ const xxwidgets_backend_ops xxwidgets_tui_ops = {
     /* Cells: the core lays frames out as rects (no metrics, measure,
      * place, native_frame or minimum_frame). */
     NULL, NULL, NULL, NULL, NULL, tui_supports_kind, NULL /* set_icon: text only */, NULL /* begin_update */, NULL /* end_update */,
-    NULL /* display_capture */, 0 /* display_relative */};
+    NULL /* display_capture */, 0 /* display_relative */, NULL /* popup_menu: the core shows a choice dialog */};

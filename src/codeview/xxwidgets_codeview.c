@@ -14,6 +14,7 @@
 #define CODE_HISTORY_BYTES (16u * 1024u * 1024u)
 #define CODE_SPAN_LIMIT 262144u
 #define CODE_MARKER_LIMIT 65536u
+#define CODE_TOKEN_LIMIT 4194304u
 #define CODE_BREAKPOINT_LIMIT 4096u
 #define CODE_EXECUTION_LIGHT 0xffe8a3u
 #define CODE_EXECUTION_DARK 0x4a3e17u
@@ -26,6 +27,12 @@ struct xxwidgets_codeview_state {
     size_t *breakpoint_lines, breakpoint_count, execution_line;
     xxwidgets_code_marker *markers, current;
     size_t marker_count;
+    /* Tokens (application-defined ranges with ids, e.g. the names of a
+     * source) and the id whose tokens are drawn highlighted. */
+    xxwidgets_code_token *tokens;
+    size_t token_count;
+    uint64_t highlight_id;
+    int context_events;
     int has_current;
     /* Styles per byte (line terminators included), valid for lines below
      * highlighted; line_states[i] is the highlighter state after line i. */
@@ -53,6 +60,7 @@ int xxwidgets_codeview_kind(const xxwidgets_widget *w)
 {
     return w && (w->kind == XXWIDGETS_CODEVIEW || w->kind == XXWIDGETS_DIE_SIGNATURE_EDIT);
 }
+static size_t token_index_from(const code_state *s, size_t p);
 static code_state *state(const xxwidgets_widget *w)
 {
     return xxwidgets_codeview_kind(w) ? w->codeview : NULL;
@@ -425,6 +433,8 @@ static xxwidgets_status install(xxwidgets_widget *w, const char *text, size_t ca
     next->breakpoint_count = next->execution_line = 0;
     next->markers = NULL;
     next->marker_count = 0;
+    next->tokens = NULL;
+    next->token_count = 0;
     next->has_current = 0;
     next->length = n;
     next->lines = lines;
@@ -476,6 +486,7 @@ static xxwidgets_status install(xxwidgets_widget *w, const char *text, size_t ca
     }
     free(old->breakpoint_lines);
     free(old->markers);
+    free(old->tokens);
     free(old->styles);
     free(old->line_states);
     free(old->lines);
@@ -556,6 +567,7 @@ void xxwidgets_codeview_dispose(xxwidgets_widget *w)
     free(s->lines);
     free(s->breakpoint_lines);
     free(s->markers);
+    free(s->tokens);
     free(s->theme);
     free(s);
     w->codeview = NULL;
@@ -1053,6 +1065,112 @@ xxwidgets_status xxwidgets_codeview_set_current_marker(xxwidgets_widget *w, cons
     }
     return result;
 }
+/* ---- Tokens ---------------------------------------------------------------- */
+
+/* index of the first token ending after byte p */
+static size_t token_index_from(const code_state *s, size_t p)
+{
+    size_t lo = 0, hi = s->token_count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (s->tokens[mid].offset + s->tokens[mid].length <= p) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+xxwidgets_status xxwidgets_codeview_set_tokens(xxwidgets_widget *w, const xxwidgets_code_token *tokens, size_t count)
+{
+    code_state *s = state(w);
+    xxwidgets_code_token *copy = NULL, *previous;
+    size_t previous_count;
+    xxwidgets_status result;
+    if (!s || count > CODE_TOKEN_LIMIT || (count && !tokens)) return XXWIDGETS_INVALID_ARGUMENT;
+    for (size_t i = 0; i < count; ++i) {
+        const xxwidgets_code_token *t = tokens + i;
+        if (!t->length || !t->id || t->offset > s->length || t->length > s->length - t->offset || !boundary(w->text, t->offset) ||
+            !boundary(w->text, t->offset + t->length) || (i && t->offset < tokens[i - 1].offset + tokens[i - 1].length))
+            return XXWIDGETS_INVALID_ARGUMENT;
+    }
+    if (count) {
+        copy = malloc(count * sizeof(*copy));
+        if (!copy) return XXWIDGETS_OUT_OF_MEMORY;
+        memcpy(copy, tokens, count * sizeof(*copy));
+    }
+    previous = s->tokens;
+    previous_count = s->token_count;
+    s->tokens = copy;
+    s->token_count = count;
+    result = sync_view(w);
+    if (result != XXWIDGETS_OK) {
+        s->tokens = previous;
+        s->token_count = previous_count;
+        (void)sync_view(w);
+        free(copy);
+    } else free(previous);
+    return result;
+}
+size_t xxwidgets_codeview_token_count(const xxwidgets_widget *w)
+{
+    code_state *s = state(w);
+    return s ? s->token_count : 0;
+}
+xxwidgets_status xxwidgets_codeview_token_at(const xxwidgets_widget *w, size_t byte_offset, xxwidgets_code_token *token)
+{
+    code_state *s = state(w);
+    size_t i;
+    if (!s || !token) return XXWIDGETS_INVALID_ARGUMENT;
+    i = token_index_from(s, byte_offset);
+    if (i < s->token_count && s->tokens[i].offset <= byte_offset) {
+        *token = s->tokens[i];
+        return XXWIDGETS_OK;
+    }
+    /* just after a token (a caret at the end of a name) */
+    if (i && s->tokens[i - 1].offset + s->tokens[i - 1].length == byte_offset) {
+        *token = s->tokens[i - 1];
+        return XXWIDGETS_OK;
+    }
+    return XXWIDGETS_UNAVAILABLE;
+}
+xxwidgets_status xxwidgets_codeview_set_highlight(xxwidgets_widget *w, uint64_t id)
+{
+    code_state *s = state(w);
+    if (!s) return XXWIDGETS_INVALID_ARGUMENT;
+    if (s->highlight_id == id) return XXWIDGETS_OK;
+    s->highlight_id = id;
+    return sync_view(w);
+}
+uint64_t xxwidgets_codeview_highlight(const xxwidgets_widget *w)
+{
+    code_state *s = state(w);
+    return s ? s->highlight_id : 0;
+}
+size_t xxwidgets_codeview_highlight_count(const xxwidgets_widget *w)
+{
+    code_state *s = state(w);
+    size_t i, n = 0;
+    if (!s || !s->highlight_id) return 0;
+    for (i = 0; i < s->token_count; ++i)
+        if (s->tokens[i].id == s->highlight_id) ++n;
+    return n;
+}
+xxwidgets_status xxwidgets_codeview_set_context_events(xxwidgets_widget *w, int enabled)
+{
+    code_state *s = state(w);
+    if (!s) return XXWIDGETS_INVALID_ARGUMENT;
+    s->context_events = enabled != 0;
+    return XXWIDGETS_OK;
+}
+int xxwidgets_codeview_context_events(const xxwidgets_widget *w)
+{
+    code_state *s = state(w);
+    return s ? s->context_events : 0;
+}
+uint32_t xxwidgets_codeview_highlight_color(int kind, int dark)
+{
+    if (kind == 2) return dark ? 0x22507Au : 0xC9E2FFu; /* definition */
+    return dark ? 0x5A4A18u : 0xFFE79Au;                /* reference */
+}
+
 static uint32_t marker_color(const xxwidgets_code_marker *m, int dark)
 {
     if (!dark) return m->background;
@@ -1183,15 +1301,23 @@ void xxwidgets_codeview_render_line(const xxwidgets_widget *w, size_t line, size
     end = line_end(s, line);
     lo = s->caret < s->anchor ? s->caret : s->anchor;
     hi = s->caret > s->anchor ? s->caret : s->anchor;
-    while (p < end && col < first + count) {
-        size_t next = next_byte(w->text, p), width = w->text[p] == '\t' ? tab_stop(s, col) : 1;
-        uint32_t cp = decode(w->text, p, next);
-        if (cp < 32 || cp == 127) cp = ' ';
-        for (size_t j = 0; j < width; ++j)
-            if (col + j >= first && col + j - first < count)
-                cells[col + j - first] = (xxwidgets_codeview_cell){cp, s->styles[p], p >= lo && p < hi, s->caret == p && j == 0};
-        col += width;
-        p = next;
+    {
+        /* first token that may touch the line */
+        size_t t = s->highlight_id ? token_index_from(s, p) : s->token_count;
+        while (p < end && col < first + count) {
+            size_t next = next_byte(w->text, p), width = w->text[p] == '\t' ? tab_stop(s, col) : 1;
+            uint32_t cp = decode(w->text, p, next);
+            int mark = 0;
+            if (cp < 32 || cp == 127) cp = ' ';
+            while (t < s->token_count && s->tokens[t].offset + s->tokens[t].length <= p) ++t;
+            if (t < s->token_count && s->tokens[t].offset <= p && s->tokens[t].id == s->highlight_id)
+                mark = (s->tokens[t].flags & XXWIDGETS_CODE_TOKEN_DEFINITION) ? 2 : 1;
+            for (size_t j = 0; j < width; ++j)
+                if (col + j >= first && col + j - first < count)
+                    cells[col + j - first] = (xxwidgets_codeview_cell){cp, s->styles[p], p >= lo && p < hi, s->caret == p && j == 0, mark};
+            col += width;
+            p = next;
+        }
     }
     if (p == end && col >= first && col - first < count) {
         cells[col - first].selected = end >= lo && end < hi;
@@ -1268,6 +1394,18 @@ int xxwidgets_codeview_key(xxwidgets_widget *w, int key, unsigned mods)
     xxwidgets_status result;
     if (!s || !xxwidgets_focusable(w)) return 0;
     if (key == XXWIDGETS_KEY_ESCAPE || key == 27) return 0;
+    if (key == XXWIDGETS_KEY_CONTEXT || (key == XXWIDGETS_KEY_F1 + 9 && shift)) {
+        /* the menu key or Shift+F10: a context menu at the caret, anchored at
+         * its cell (column past the gutter, row in the view) */
+        size_t line = line_of(s, s->caret), column = column_at(w, s->caret);
+        xxwidgets_codeview_view view;
+        int x, y;
+        xxwidgets_codeview_view_get(w, &view);
+        x = (int)(column >= s->first_column ? column - s->first_column : 0) + (int)view.gutter_columns;
+        y = (int)(line >= s->first_line ? line - s->first_line : 0);
+        xxwidgets_emit_context(w, (int)(s->caret > 0x7fffffff ? 0x7fffffff : s->caret), x, y);
+        return 1;
+    }
     if (key == XXWIDGETS_KEY_TAB || key == 9) {
         if (ctrl) return 0;
         if (!s->read_only) {

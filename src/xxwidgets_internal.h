@@ -116,6 +116,9 @@ typedef struct xxwidgets_backend_ops {
     xxwidgets_status (*end_update)(xxwidgets_widget *window);
     xxwidgets_status (*display_capture)(xxwidgets_widget *widget, int captured);
     int display_relative;
+    /* Optional native popup menu (see xxwidgets_popup_menu); NULL: the core
+     * shows a choice dialog. */
+    xxwidgets_status (*popup_menu)(xxwidgets_widget *widget, int x, int y, const char *const *items, size_t count, int *selected);
 } xxwidgets_backend_ops;
 
 #define XXWIDGETS_ABOUT_ITEMS_MAX 64
@@ -407,7 +410,8 @@ enum {
     XXWIDGETS_KEY_UP,
     XXWIDGETS_KEY_DOWN,
     XXWIDGETS_KEY_LEFT,
-    XXWIDGETS_KEY_RIGHT
+    XXWIDGETS_KEY_RIGHT,
+    XXWIDGETS_KEY_CONTEXT /* the menu key; Shift+F10 is F1 + 9 with SHIFT */
 };
 /* Return 1 when consumed. No references into the list survive the callback. */
 int xxwidgets_shortcut_dispatch(xxwidgets_widget *window, unsigned int key, unsigned int modifiers);

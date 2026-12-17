@@ -4874,4 +4874,5 @@ const xxwidgets_backend_ops xxwidgets_native_ops = {"GTK3",
                                                     NULL /* begin_update: nothing to batch */,
                                                     NULL /* end_update */,
                                                     gtk_display_capture,
-                                                    0};
+                                                    0,
+                                                    NULL /* popup_menu: the core shows a choice dialog */};

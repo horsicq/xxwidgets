@@ -6836,4 +6836,5 @@ const xxwidgets_backend_ops xxwidgets_native_ops = {"WinAPI",
                                                     win32_begin_update,
                                                     win32_end_update,
                                                     win32_display_capture,
-                                                    1};
+                                                    1,
+                                                    NULL /* popup_menu: the core shows a choice dialog */};

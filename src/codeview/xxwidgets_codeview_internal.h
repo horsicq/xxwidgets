@@ -15,6 +15,7 @@ typedef struct xxwidgets_codeview_cell {
     uint32_t scalar;
     uint32_t style; /* xxwidgets_code_style */
     int selected, caret;
+    int highlight; /* 0, 1 a token of the highlighted id, 2 its definition (see xxwidgets_codeview_highlight_color) */
 } xxwidgets_codeview_cell;
 /* Nonzero for XXWIDGETS_CODEVIEW and XXWIDGETS_DIE_SIGNATURE_EDIT. */
 int xxwidgets_codeview_kind(const xxwidgets_widget *);

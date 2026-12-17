@@ -1273,6 +1273,7 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
             int bold, italic;
             xxwidgets_codeview_style_colors(signature_widget, cell->style, dark, &foreground, &background, &bold, &italic);
             if (cell->selected) { [selection setFill]; NSRectFill(rect); }
+            else if (cell->highlight) { [cocoa_signature_rgb(xxwidgets_codeview_highlight_color(cell->highlight, dark)) setFill]; NSRectFill(rect); }
             else if (background != XXWIDGETS_CODE_COLOR_DEFAULT) { [cocoa_signature_rgb(background) setFill]; NSRectFill(rect); }
             if (cell->scalar && cell->scalar != ' ') {
                 char utf8[5]; xxwidgets_codeview_encode(cell->scalar, utf8);
@@ -1397,7 +1398,22 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
 - (void)redo:(id)sender { (void)sender; [self editKey:'y' modifiers:XXWIDGETS_MOD_META]; }
 - (NSMenu *)menuForEvent:(NSEvent *)event
 {
-    (void)event;
+    if (signature_widget && signature_widget->kind == XXWIDGETS_CODEVIEW && xxwidgets_codeview_context_events(signature_widget) &&
+        xxwidgets_focusable(signature_widget)) {
+        /* The application's menu: the caret goes to the clicked place first
+         * (a SELECT event), then CONTEXT_MENU with the container point. */
+        [self retain];
+        [self mousePoint:event extend:NO];
+        if (signature_widget) {
+            cocoa_widget_state *state = signature_widget->platform;
+            NSPoint local = [self convertPoint:[event locationInWindow] fromView:nil];
+            if (state && state->root) local = [self convertPoint:local toView:state->root];
+            xxwidgets_emit_context(signature_widget, (int)MIN(xxwidgets_codeview_cursor(signature_widget), (size_t)INT_MAX),
+                (int)floor(local.x), (int)floor(local.y));
+        }
+        [self release];
+        return nil;
+    }
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"Signature"] autorelease];
     /* The Edit menu's titles, from the application's catalog. */
     const char *titles[] = {XXW_N_("Undo"), XXW_N_("Redo"), XXW_N_("Cut"), XXW_N_("Copy"), XXW_N_("Paste"), XXW_N_("Select All")};
@@ -4635,6 +4651,44 @@ static xxwidgets_status cocoa_set_icon(xxwidgets_widget *widget)
     }
 }
 
+@interface XXWidgetsPopupTarget : NSObject {
+@public
+    NSInteger chosen;
+}
+- (void)choose:(id)sender;
+@end
+@implementation XXWidgetsPopupTarget
+- (void)choose:(id)sender { chosen = [sender tag]; }
+@end
+
+static xxwidgets_status cocoa_popup_menu(xxwidgets_widget *widget, int x, int y, const char *const *items, size_t count, int *selected)
+{
+    @autoreleasepool {
+        cocoa_widget_state *state = widget->platform;
+        NSView *view = state && state->root ? state->root : widget->native;
+        XXWidgetsPopupTarget *target = [[[XXWidgetsPopupTarget alloc] init] autorelease];
+        NSMenu *menu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
+        if (!view) return XXWIDGETS_PLATFORM_ERROR;
+        [menu setAutoenablesItems:NO];
+        target->chosen = -1;
+        for (size_t i = 0; i < count; ++i) {
+            if (!strcmp(items[i], "-")) {
+                [menu addItem:[NSMenuItem separatorItem]];
+                continue;
+            }
+            int disabled = items[i][0] == '~';
+            NSString *title = [NSString stringWithUTF8String:items[i] + (disabled ? 1 : 0)];
+            NSMenuItem *item = [menu addItemWithTitle:title ? title : @"" action:@selector(choose:) keyEquivalent:@""];
+            [item setTarget:target];
+            [item setTag:(NSInteger)i];
+            [item setEnabled:!disabled];
+        }
+        [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(x, y) inView:view];
+        *selected = (int)target->chosen;
+        return XXWIDGETS_OK;
+    }
+}
+
 const xxwidgets_backend_ops xxwidgets_native_ops = {
     "AppKit", cocoa_init_backend, cocoa_shutdown_backend, cocoa_poll_backend,
     cocoa_create_backend, cocoa_destroy_backend, cocoa_sync_backend,
@@ -4644,5 +4698,6 @@ const xxwidgets_backend_ops xxwidgets_native_ops = {
     cocoa_metrics, cocoa_measure, cocoa_place, cocoa_native_frame, cocoa_minimum_frame,
     cocoa_supports_kind, cocoa_set_icon,
     NULL /* begin_update: AppKit coalesces redraws until the next display pass */, NULL /* end_update */,
-    cocoa_display_capture, 0 /* display_relative */
+    cocoa_display_capture, 0 /* display_relative */,
+    cocoa_popup_menu
 };

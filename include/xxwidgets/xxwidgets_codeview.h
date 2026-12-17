@@ -86,6 +86,38 @@ XXWIDGETS_API xxwidgets_status xxwidgets_codeview_set_debug_markers(xxwidgets_wi
  * XXWIDGETS_CODE_COLOR_DEFAULT when the line has none. */
 XXWIDGETS_API uint32_t xxwidgets_codeview_line_background(const xxwidgets_widget *, size_t line, int dark);
 
+/* Tokens: application-defined byte ranges with ids (for example every
+ * name of a source and the element it refers to). Copied; sorted by offset,
+ * non-overlapping, on scalar boundaries, nonzero id and length; up to 4M.
+ * Every text change clears them. The tokens whose id is the highlight id
+ * are drawn with a background (references and, with the DEFINITION flag,
+ * the definition); 0 highlights nothing and is kept over text changes.
+ * The menu key or Shift+F10 emits XXWIDGETS_EVENT_CONTEXT_MENU with the
+ * caret byte offset as value and the caret cell (column after the gutter,
+ * row in the view) as x, y; native backends also emit it for a right click
+ * after moving the caret to the clicked place, with x, y in pixels. */
+enum { XXWIDGETS_CODE_TOKEN_DEFINITION = 1 };
+typedef struct xxwidgets_code_token {
+    size_t offset, length;
+    uint64_t id;
+    uint32_t flags;
+} xxwidgets_code_token;
+XXWIDGETS_API xxwidgets_status xxwidgets_codeview_set_tokens(xxwidgets_widget *, const xxwidgets_code_token *tokens, size_t count);
+XXWIDGETS_API size_t xxwidgets_codeview_token_count(const xxwidgets_widget *);
+/* The token covering a byte, or the one ending exactly there; UNAVAILABLE none. */
+XXWIDGETS_API xxwidgets_status xxwidgets_codeview_token_at(const xxwidgets_widget *, size_t byte_offset, xxwidgets_code_token *token);
+XXWIDGETS_API xxwidgets_status xxwidgets_codeview_set_highlight(xxwidgets_widget *, uint64_t id);
+XXWIDGETS_API uint64_t xxwidgets_codeview_highlight(const xxwidgets_widget *);
+/* Number of tokens with the highlight id. */
+XXWIDGETS_API size_t xxwidgets_codeview_highlight_count(const xxwidgets_widget *);
+/* Off by default: a right click shows the backend's own edit menu. On: a
+ * right click moves the caret to the clicked place and emits CONTEXT_MENU
+ * (the application shows its menu, see xxwidgets_popup_menu). */
+XXWIDGETS_API xxwidgets_status xxwidgets_codeview_set_context_events(xxwidgets_widget *, int enabled);
+XXWIDGETS_API int xxwidgets_codeview_context_events(const xxwidgets_widget *);
+/* Background of a highlighted token: kind 1 reference, 2 definition. */
+XXWIDGETS_API uint32_t xxwidgets_codeview_highlight_color(int kind, int dark);
+
 /* Editing (off by default): typing inserts, Tab inserts spaces to the next
  * tab stop, Enter keeps the line's indentation, Backspace/Delete, Ctrl+X/V
  * and a bounded undo/redo history. Setting text resets the history and the

@@ -679,3 +679,42 @@ finish:
     }
     return status;
 }
+
+xxwidgets_status xxwidgets_popup_menu(xxwidgets_widget *widget, int x, int y, const char *const *items, size_t count, int *selected)
+{
+    const char **shown;
+    int *index;
+    size_t i, n = 0, choice = SIZE_MAX;
+    int accepted = 0;
+    xxwidgets_widget *owner;
+    xxwidgets_status status;
+    if (selected) *selected = -1;
+    if (!widget || !selected || (!items && count) || count > INT_MAX) return XXWIDGETS_INVALID_ARGUMENT;
+    for (i = 0; i < count; ++i)
+        if (!items[i] || !xxwidgets_valid_utf8(items[i])) return XXWIDGETS_INVALID_ARGUMENT;
+    if (!count) return XXWIDGETS_OK;
+    if (widget->app->ops->popup_menu) return widget->app->ops->popup_menu(widget, x, y, items, count, selected);
+    for (owner = widget; owner && owner->kind != XXWIDGETS_WINDOW; owner = owner->parent) {
+    }
+    if (!owner) return XXWIDGETS_INVALID_ARGUMENT;
+    shown = (const char **)calloc(count, sizeof(*shown));
+    index = (int *)calloc(count, sizeof(*index));
+    if (!shown || !index) {
+        free(shown);
+        free(index);
+        return XXWIDGETS_OUT_OF_MEMORY;
+    }
+    for (i = 0; i < count; ++i)
+        if (strcmp(items[i], "-") && items[i][0] != '~') {
+            shown[n] = items[i];
+            index[n++] = (int)i;
+        }
+    if (n) choice = 0;
+    status = n ? xxwidgets_choice_dialog(owner, XXW_TR(widget->app, "Actions"), shown, n, &choice, &accepted) : XXWIDGETS_OK;
+    if (status == XXWIDGETS_OK && accepted && choice < n) *selected = index[choice];
+    free(shown);
+    free(index);
+    (void)x;
+    (void)y;
+    return status;
+}
