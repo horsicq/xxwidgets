@@ -72,6 +72,13 @@ XXWIDGETS_API xxwidgets_status xxwidget_systemprocessesviewer_dump_process_ex(co
  * requests the same menu.
  * The caller defers the request until after app_poll, as other modal APIs do. */
 XXWIDGETS_API xxwidgets_status xxwidget_systemprocessesviewer_show_actions(xxwidgets_widget *);
+/* show_actions plus one application action listed after Hex view (for
+ * example "Disassemble..."), enabled under the same conditions as Hex view.
+ * extra_action is a printable UTF-8 label of at most 56 bytes, or NULL for
+ * the plain menu. Choosing it only sets *extra_chosen to 1 (it is always
+ * reset to 0 first) and returns OK: the caller runs its action after return,
+ * outside the menu's modal loop. */
+XXWIDGETS_API xxwidgets_status xxwidget_systemprocessesviewer_show_actions_ex(xxwidgets_widget *, const char *extra_action, int *extra_chosen);
 
 /* Modal read-only process HexView, called outside an input callback. Opens an
  * identity-checked memory device, starts at a readable region, and supports

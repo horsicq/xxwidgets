@@ -940,6 +940,8 @@ if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
         add_test(NAME xxwidgets_die_main_panel COMMAND xxwidgets_core_tests --die-main-panel-only)
         set_tests_properties(xxwidgets_die_main_panel PROPERTIES TIMEOUT 15 LABELS "layout;components")
         add_test(NAME xxwidgets_lazy_tree COMMAND xxwidgets_core_tests --lazy-tree-only)
+        add_test(NAME xxwidgets_systemprocessesviewer COMMAND xxwidgets_core_tests --systemprocessesviewer-only)
+        set_tests_properties(xxwidgets_systemprocessesviewer PROPERTIES TIMEOUT 15 LABELS "process")
         set_tests_properties(xxwidgets_lazy_tree PROPERTIES TIMEOUT 30 LABELS "tree;lazy")
         add_test(NAME xxwidgets_core COMMAND xxwidgets_core_tests)
         set_tests_properties(xxwidgets_core xxwidgets_scan_directory PROPERTIES

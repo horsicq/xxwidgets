@@ -109,7 +109,7 @@ xxwidgets_status xxwidget_systemprocessesviewer_refresh(xxwidgets_widget *widget
 }
 
 typedef struct process_actions {
-    xxwidgets_widget *window, *buttons[8];
+    xxwidgets_widget *window, *buttons[9];
     size_t count;
     int done, choice;
 } process_actions;
@@ -318,28 +318,44 @@ static xxwidgets_status dump_action(xxwidgets_widget *widget, const xxwidgets_pr
 
 xxwidgets_status xxwidget_systemprocessesviewer_show_actions(xxwidgets_widget *widget)
 {
-    static const char *const actions[] = {"Open executable location", "Copy PID",    "Refresh", "Kill process...", "Dump process memory...",
-                                          "Dump executable image...", "Hex view...", "Cancel"};
+    return xxwidget_systemprocessesviewer_show_actions_ex(widget, NULL, NULL);
+}
+
+xxwidgets_status xxwidget_systemprocessesviewer_show_actions_ex(xxwidgets_widget *widget, const char *extra_action, int *extra_chosen)
+{
+    const char *actions[] = {"Open executable location", "Copy PID",    "Refresh", "Kill process...", "Dump process memory...",
+                             "Dump executable image...", "Hex view...", "Cancel",  NULL};
     static const char *const confirm[] = {"Terminate process", "Cancel"};
     xxwidgets_process_info process;
-    size_t index;
+    size_t index, count = 8;
     int choice = -1;
     unsigned disabled = 0;
     xxwidgets_status status;
     char title[96], pid[32];
-    if (!process_widget(widget)) return XXWIDGETS_INVALID_ARGUMENT;
+    if (extra_chosen) *extra_chosen = 0;
+    if (!process_widget(widget) || (extra_action && (!extra_chosen || !*extra_action || !xxwidgets_valid_utf8(extra_action) || strlen(extra_action) > 56)))
+        return XXWIDGETS_INVALID_ARGUMENT;
+    if (extra_action) {
+        /* The caller's action follows Hex view; Cancel stays last. */
+        actions[7] = extra_action;
+        actions[8] = "Cancel";
+        count = 9;
+    }
     status = xxwidget_systemprocessesviewer_get_selection(widget, &index, &process);
     if (status != XXWIDGETS_OK) return status;
-    if (index == SIZE_MAX) disabled = (1u << 0) | (1u << 1) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6);
+    if (index == SIZE_MAX) disabled = (1u << 0) | (1u << 1) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) | (extra_action ? 1u << 7 : 0u);
     else {
         if (!process.path || !*process.path) disabled |= 1u << 0;
-        if (!process.start_time || process.pid <= 1) disabled |= (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6);
+        if (!process.start_time || process.pid <= 1) disabled |= (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) | (extra_action ? 1u << 7 : 0u);
     }
     if (!widget->app->ops->copy_text || widget->app->backend == XXWIDGETS_BACKEND_TUI) disabled |= 1u << 1;
     snprintf(title, sizeof(title), "Process actions - PID %" PRIu64, process.pid);
-    status = action_dialog(widget, title, index != SIZE_MAX ? widget->scan_cells[index * 4] : "No process selected", actions, sizeof(actions) / sizeof(actions[0]),
-                           disabled, &choice);
+    status = action_dialog(widget, title, index != SIZE_MAX ? widget->scan_cells[index * 4] : "No process selected", actions, count, disabled, &choice);
     if (status != XXWIDGETS_OK || choice < 0 || (disabled & (1u << choice))) return status;
+    if (extra_action && choice == 7) {
+        *extra_chosen = 1;
+        return XXWIDGETS_OK;
+    }
     if (choice == 0) return xxwidget_systemprocessesviewer_open_process_path(&process);
     if (choice == 1) {
         snprintf(pid, sizeof(pid), "%" PRIu64, process.pid);
