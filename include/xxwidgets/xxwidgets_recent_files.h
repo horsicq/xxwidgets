@@ -67,11 +67,42 @@ typedef enum xxwidgets_recent_files_outcome {
 } xxwidgets_recent_files_outcome;
 
 /* The modal "Recent files" list (xxwidgets_choice_dialog): every path, most
- * recent first, then "Clear recent files". Choosing a path copies it to
+ * recent first (numbered and shortened as in the menu), then "Clear recent
+ * files". Choosing a path copies it to
  * `path` (BUFFER_TOO_SMALL if it does not fit, list unchanged). An empty list
  * shows Close only. Same UI-thread rules as the other modal dialogs. */
 XXWIDGETS_API xxwidgets_status xxwidgets_recent_files_dialog(xxwidgets_widget *owner, xxwidgets_recent_files *recent, char *path, size_t capacity,
                                                              xxwidgets_recent_files_outcome *outcome);
+
+/* Storage: a UTF-8 text file, one path per line, most recent first.
+ * load replaces the list with the file's paths (a missing file is an empty
+ * list; a file it cannot read is PLATFORM_ERROR and leaves the list unchanged).
+ * save writes a temporary file beside it and renames it over the old one,
+ * creating the folder (one level) when needed. */
+XXWIDGETS_API xxwidgets_status xxwidgets_recent_files_load(xxwidgets_recent_files *recent, const char *utf8_path);
+XXWIDGETS_API xxwidgets_status xxwidgets_recent_files_save(const xxwidgets_recent_files *recent, const char *utf8_path);
+/* The per-user file for `application` (letters, digits, '.', '-', '_' and
+ * spaces): %APPDATA%\application\recent_files.txt on Windows,
+ * ~/Library/Application Support/application/recent_files.txt on macOS,
+ * $XDG_CONFIG_HOME (or ~/.config)/application/recent_files.txt elsewhere.
+ * BUFFER_TOO_SMALL when it does not fit, UNAVAILABLE without a home folder. */
+XXWIDGETS_API xxwidgets_status xxwidgets_recent_files_default_path(const char *application, char *path, size_t capacity);
+
+/* Menu entries for a window menu (xxwidgets_window_set_menu), as Detect It
+ * Easy's File > Recent files: "1 /path/file", "2 ..." (the path shortened in
+ * the middle past 60 characters, the file name kept) with actions first_action, first_action+1,
+ * ..., then a separator and "Clear recent files" (clear_action). An empty
+ * list gives one disabled "No recent files" entry (clear_action). Labels are
+ * written to `labels` (labels_size bytes: XXWIDGETS_RECENT_FILES_LABELS_SIZE
+ * is always enough); the entries point into it and into `menu`, so keep both
+ * until the menu is set (it copies them). Returns the number of entries:
+ * count + 2, or 1 when empty; 0 when items or labels are too small. */
+#define XXWIDGETS_RECENT_FILES_LABELS_SIZE (XXWIDGETS_RECENT_FILES_MAX_LIMIT * 96u + 64u)
+XXWIDGETS_API size_t xxwidgets_recent_files_menu_items(const xxwidgets_recent_files *recent, const char *menu, int first_action, int clear_action,
+                                                       xxwidgets_menu_item *items, size_t capacity, char *labels, size_t labels_size);
+/* The index of a menu action from xxwidgets_recent_files_menu_items, or
+ * SIZE_MAX when the action is not a path entry. */
+XXWIDGETS_API size_t xxwidgets_recent_files_menu_index(const xxwidgets_recent_files *recent, int first_action, int action);
 
 #ifdef __cplusplus
 }
