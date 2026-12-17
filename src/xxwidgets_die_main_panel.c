@@ -31,12 +31,12 @@
 
 #define DIE_MAIN_PANEL_FLAGS (XXWIDGETS_DIE_MAIN_PANEL_SHOW_UPDATE | XXWIDGETS_DIE_MAIN_PANEL_SHOW_DEMANGLE | XXWIDGETS_DIE_MAIN_PANEL_TAG_FILTERS)
 
-/* The right column: Advanced and Demangle at the top; Update database (Q2:
- * above Shortcuts), Shortcuts, Options, About and Exit at the bottom. */
+/* The right column, as guimainwindow.ui stacks it: Advanced, Demangle and
+ * Update database at the top; Shortcuts, Options, About and Exit at the bottom. */
 static const xxwidgets_side_panel_item side_items[XXWIDGETS_DIE_SIDE_COUNT] = {
     {XXWIDGETS_DIE_SIDE_ADVANCED, XXWIDGETS_CHECKBOX, XXW_N_("Advanced"), XXWIDGETS_ICON_NONE, 0},
     {XXWIDGETS_DIE_SIDE_DEMANGLE, XXWIDGETS_BUTTON, XXW_N_("Demangle"), XXWIDGETS_ICON_DEMANGLE, 0},
-    {XXWIDGETS_DIE_SIDE_UPDATE, XXWIDGETS_BUTTON, XXW_N_("Update database"), XXWIDGETS_ICON_DOWNLOAD, 1},
+    {XXWIDGETS_DIE_SIDE_UPDATE, XXWIDGETS_BUTTON, XXW_N_("Update database"), XXWIDGETS_ICON_DOWNLOAD, 0},
     {XXWIDGETS_DIE_SIDE_SHORTCUTS, XXWIDGETS_BUTTON, XXW_N_("Shortcuts"), XXWIDGETS_ICON_SHORTCUT, 1},
     {XXWIDGETS_DIE_SIDE_OPTIONS, XXWIDGETS_BUTTON, XXW_N_("Options"), XXWIDGETS_ICON_OPTION, 1},
     {XXWIDGETS_DIE_SIDE_ABOUT, XXWIDGETS_BUTTON, XXW_N_("About"), XXWIDGETS_ICON_INFO, 1},

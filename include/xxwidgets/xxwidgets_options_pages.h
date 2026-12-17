@@ -150,7 +150,7 @@ typedef enum xxwidgets_form_field_kind {
     XXWIDGETS_FORM_COMBOBOX
 } xxwidgets_form_field_kind;
 
-typedef struct xxwidgets_form_field {
+typedef struct xxwidgets_options_form_field {
     xxwidgets_form_field_kind kind;
     const char *label;
     int value, default_value;     /* CHECKBOX */
@@ -159,10 +159,10 @@ typedef struct xxwidgets_form_field {
     const char *default_text;     /* EDIT */
     const char *const *items;     /* COMBOBOX: the choices, borrowed */
     size_t item_count;            /* COMBOBOX: 1.. items; value indexes them */
-} xxwidgets_form_field;
+} xxwidgets_options_form_field;
 #define XXWIDGETS_FORM_FIELDS_MAX 32
 typedef struct xxwidgets_form_page_values {
-    xxwidgets_form_field *fields;
+    xxwidgets_options_form_field *fields;
     size_t count;
 } xxwidgets_form_page_values;
 XXWIDGETS_API xxwidgets_status xxwidgets_options_page_form(xxwidgets_options_page *page, const char *title, xxwidgets_form_page_values *values);
