@@ -288,20 +288,20 @@ set(_xxwidgets_widget_sources
     src/xxwidgets_exports_dialog.c
     src/xxwidgets_imports.c
     src/xxwidgets_imports_dialog.c
-    src/xxwidgets_memory_map.c
-    src/xxwidgets_memory_map_dialog.c
-    src/xxwidgets_memory_map_export.c
-    src/xxwidgets_disasm.c
-    src/xxwidgets_disasm_options.c
-    src/xxwidgets_disasm_dialog.c
-    src/xxwidgets_hexview_browser.c
-    src/xxwidgets_hexview_dialog.c
-    src/xxwidgets_hex_options.c
-    src/xxwidgets_hexview.c
-    src/xxwidgets_hex_edit.c
-    src/xxwidgets_hex_paste.c
-    src/xxwidgets_hex_cut.c
-    src/xxwidgets_hex_columns.c
+    src/memorymap/xxwidgets_memory_map.c
+    src/memorymap/xxwidgets_memory_map_dialog.c
+    src/memorymap/xxwidgets_memory_map_export.c
+    src/disasm/xxwidgets_disasm.c
+    src/disasm/xxwidgets_disasm_options.c
+    src/disasm/xxwidgets_disasm_dialog.c
+    src/hex/xxwidgets_hexview_browser.c
+    src/hex/xxwidgets_hexview_dialog.c
+    src/hex/xxwidgets_hex_options.c
+    src/hex/xxwidgets_hexview.c
+    src/hex/xxwidgets_hex_edit.c
+    src/hex/xxwidgets_hex_paste.c
+    src/hex/xxwidgets_hex_cut.c
+    src/hex/xxwidgets_hex_columns.c
     src/xxwidgets_shortcuts.c
     src/xxwidgets_archivebrowser.c
     src/xxwidgets_dialog.c
@@ -344,8 +344,8 @@ set(_xxwidgets_widget_sources
     src/xxwidgets_imageview.c
     src/xxwidgets_hash.c
     src/xxwidgets_hash_dialog.c
-    src/xxwidgets_entropy_dialog.c
-    src/xxwidgets_entropy.c
+    src/entropy/xxwidgets_entropy_dialog.c
+    src/entropy/xxwidgets_entropy.c
     src/scan/xxwidgets_scanresults.c
     src/xxwidgets_treeview.c
     src/scan/xxwidgets_scan_panel.c
