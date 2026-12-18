@@ -43,7 +43,7 @@ xxwidgets_status xxwidgets_hash_dialog(xxwidgets_widget *owner, const char *titl
     void *previous_user;
     xxwidgets_widget *focus = NULL, *widget;
     xxwidgets_status status, cleanup;
-    int enabled, disabled = 0, attached = 0;
+    int enabled, hidden, disabled = 0, attached = 0;
     const xxwidgets_shortcut shortcuts[] = {{"Esc", 1}};
     if (!owner || owner->kind != XXWIDGETS_WINDOW || !title || !xxwidgets_valid_utf8(title) || owner->rect.x > INT_MAX - 2 || owner->rect.y > INT_MAX - 2)
         return XXWIDGETS_INVALID_ARGUMENT;
@@ -63,7 +63,12 @@ xxwidgets_status xxwidgets_hash_dialog(xxwidgets_widget *owner, const char *titl
         }
     app->on_event = hash_event;
     app->user_data = &modal;
+    /* Built hidden and shown once complete; an app that creates its windows
+     * hidden (smoke tests, headless hosts) keeps the dialog hidden. */
+    hidden = app->create_hidden;
+    app->create_hidden = 1;
     status = xxwidgets_widget_create(app, NULL, XXWIDGETS_WINDOW, title, (xxwidgets_rect){owner->rect.x + 2, owner->rect.y + 2, 100, 24}, &modal.window);
+    app->create_hidden = hidden;
     if (status != XXWIDGETS_OK) goto finish;
     app->modal_window = modal.window;
     status = xxwidgets_window_set_minimum_size(modal.window, 74, 18);
@@ -79,10 +84,18 @@ xxwidgets_status xxwidgets_hash_dialog(xxwidgets_widget *owner, const char *titl
     status = xxwidgets_window_set_modality(modal.window, owner, XXWIDGETS_WINDOW_MODAL);
     if (status != XXWIDGETS_OK) goto finish;
     attached = 1;
-    status = xxwidgets_widget_focus(xxwidgets_hash_control(modal.view, XXWIDGETS_HASH_LIST));
+    /* A hidden window's controls cannot take focus. */
+    if (!hidden) {
+        status = xxwidgets_widget_set_visible(modal.window, 1);
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_focus(xxwidgets_hash_control(modal.view, XXWIDGETS_HASH_LIST));
+    }
     while (status == XXWIDGETS_OK && !modal.done && !app->quit) status = xxwidgets_app_poll(app, 30);
     if (status == XXWIDGETS_OK) status = modal.failure;
 finish:
+    if (modal.window) {
+        cleanup = xxwidgets_widget_set_visible(modal.window, 0);
+        if (status == XXWIDGETS_OK) status = cleanup;
+    }
     if (attached) {
         cleanup = xxwidgets_window_set_modality(modal.window, NULL, XXWIDGETS_MODELESS);
         if (status == XXWIDGETS_OK) status = cleanup;
