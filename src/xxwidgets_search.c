@@ -347,7 +347,7 @@ xxwidgets_status xxwidgets_search_dialog(xxwidgets_widget *owner, const char *ti
     xxwidgets_search_action accepted = XXWIDGETS_SEARCH_CANCEL;
     search_state state = {0};
     xxwidgets_status status, cleanup;
-    int enabled, disabled = 0, attached = 0;
+    int enabled, disabled = 0, attached = 0, hidden;
     if (action) *action = XXWIDGETS_SEARCH_CANCEL;
     if (!owner || owner->kind != XXWIDGETS_WINDOW || !title || !xxwidgets_valid_utf8(title) || !action || xxwidgets_search_options_validate(options) != XXWIDGETS_OK ||
         owner->rect.x > INT_MAX - 74 || owner->rect.y > INT_MAX - 22)
@@ -362,10 +362,15 @@ xxwidgets_status xxwidgets_search_dialog(xxwidgets_widget *owner, const char *ti
         if (control->parent == owner && xxwidgets_focusable(control) && (!focus || xxwidgets_widget_has_focus(control) == 1)) focus = control;
     app->on_event = search_event;
     app->user_data = &state;
+    /* Built hidden and shown once complete; an app that creates its windows
+     * hidden (smoke tests, headless hosts) keeps the dialog hidden. */
+    hidden = app->create_hidden;
+    app->create_hidden = 1;
     status = xxwidgets_widget_create(app, NULL, XXWIDGETS_WINDOW, title,
                                      (xxwidgets_rect){owner->rect.x + (owner->rect.width > 74 ? (owner->rect.width - 74) / 2 : 0),
                                                       owner->rect.y + (owner->rect.height > 22 ? (owner->rect.height - 22) / 2 : 0), 74, 22},
                                      &state.window);
+    app->create_hidden = hidden;
     if (status != XXWIDGETS_OK) goto finish;
     app->modal_window = state.window;
     status = xxwidgets_search_widget_create(state.window, (xxwidgets_rect){2, 1, 70, 15}, &form);
@@ -387,7 +392,10 @@ xxwidgets_status xxwidgets_search_dialog(xxwidgets_widget *owner, const char *ti
     status = xxwidgets_window_set_modality(state.window, owner, XXWIDGETS_WINDOW_MODAL);
     if (status != XXWIDGETS_OK) goto finish;
     attached = 1;
-    status = xxwidgets_widget_focus(form->controls[XXWIDGETS_SEARCH_PATTERN]);
+    if (!hidden) {
+        status = xxwidgets_widget_set_visible(state.window, 1);
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_focus(form->controls[XXWIDGETS_SEARCH_PATTERN]);
+    }
     while (status == XXWIDGETS_OK && !state.done && !app->quit) {
         const char *message = NULL;
         status = xxwidgets_app_poll(app, 30);
@@ -413,6 +421,10 @@ finish:
             owner->enabled = enabled;
             recover(owner);
         }
+        if (status == XXWIDGETS_OK) status = cleanup;
+    }
+    if (state.window) {
+        cleanup = xxwidgets_widget_set_visible(state.window, 0);
         if (status == XXWIDGETS_OK) status = cleanup;
     }
     if (attached) {

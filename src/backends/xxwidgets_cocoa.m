@@ -1605,6 +1605,10 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
 - (void)drawRect:(NSRect)dirty
 {
     NSRect bounds = [self bounds];
+    /* Views no longer clip to their bounds by default (macOS 14 SDK): the
+     * dirty rect can span the whole window, so fill only this strip. */
+    dirty = NSIntersectionRect(dirty, bounds);
+    if (NSIsEmptyRect(dirty)) return;
     [[NSColor controlBackgroundColor] setFill];
     NSRectFill(dirty);
     if (!hex_widget || !xxwidgets_hexview_overview_size(hex_widget) || bounds.size.height < 1) return;
@@ -1666,6 +1670,7 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
     self = [super initWithFrame:frame];
     if (self) {
         overview = [[XXWidgetsHexOverview alloc] initWithFrame:NSZeroRect];
+        if ([overview respondsToSelector:@selector(setClipsToBounds:)]) [overview setClipsToBounds:YES];
         [overview setAccessibilityElement:YES];
         [overview setAccessibilityRole:NSAccessibilitySliderRole];
         [overview setAccessibilityLabel:@"File overview"];

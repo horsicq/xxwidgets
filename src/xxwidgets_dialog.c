@@ -44,7 +44,7 @@ static void options_event(xxwidgets_app *app, const xxwidgets_event *event, void
 xxwidgets_status xxwidgets_options_dialog(xxwidgets_widget *owner, const char *title, xxwidgets_option *options, size_t count, int *accepted)
 {
     xxwidgets_widget *controls[16] = {0}, *previous_focus = NULL, *widget, *previous_modal, *previous_default;
-    int values[16], owner_enabled, owner_disabled = 0, modal_attached = 0;
+    int values[16], owner_enabled, owner_disabled = 0, modal_attached = 0, hidden;
     size_t i;
     xxwidgets_rect bounds;
     xxwidgets_app *app;
@@ -80,7 +80,12 @@ xxwidgets_status xxwidgets_options_dialog(xxwidgets_widget *owner, const char *t
     bounds.y = owner->rect.y + 2;
     bounds.width = 60;
     bounds.height = (int)count * 2 + 5;
+    /* Built hidden and shown once complete; an app that creates its windows
+     * hidden (smoke tests, headless hosts) keeps the dialog hidden. */
+    hidden = app->create_hidden;
+    app->create_hidden = 1;
     status = xxwidgets_widget_create(app, NULL, XXWIDGETS_WINDOW, title, bounds, &state.window);
+    app->create_hidden = hidden;
     if (status != XXWIDGETS_OK) goto finish;
     app->modal_window = state.window;
     for (i = 0; i < count; ++i) {
@@ -109,7 +114,10 @@ xxwidgets_status xxwidgets_options_dialog(xxwidgets_widget *owner, const char *t
     status = xxwidgets_window_set_modality(state.window, owner, XXWIDGETS_WINDOW_MODAL);
     if (status != XXWIDGETS_OK) goto finish;
     modal_attached = 1;
-    status = xxwidgets_widget_focus(count ? controls[0] : state.ok);
+    if (!hidden) {
+        status = xxwidgets_widget_set_visible(state.window, 1);
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_focus(count ? controls[0] : state.ok);
+    }
     while (status == XXWIDGETS_OK && !state.done && !app->quit) status = xxwidgets_app_poll(app, 30);
     if (status == XXWIDGETS_OK && state.accepted && !app->quit) {
         for (i = 0; i < count; ++i) {
@@ -120,6 +128,10 @@ xxwidgets_status xxwidgets_options_dialog(xxwidgets_widget *owner, const char *t
 finish:
     if (owner_disabled) {
         cleanup = xxwidgets_widget_set_enabled(owner, owner_enabled);
+        if (status == XXWIDGETS_OK) status = cleanup;
+    }
+    if (state.window) {
+        cleanup = xxwidgets_widget_set_visible(state.window, 0);
         if (status == XXWIDGETS_OK) status = cleanup;
     }
     if (modal_attached) {
@@ -147,7 +159,7 @@ finish:
 xxwidgets_status xxwidgets_question_dialog(xxwidgets_widget *owner, const char *title, const char *text, const char *yes_label, const char *no_label, int *accepted)
 {
     xxwidgets_widget *previous_focus = NULL, *widget, *previous_modal, *previous_default, *label;
-    int owner_enabled, owner_disabled = 0, modal_attached = 0;
+    int owner_enabled, owner_disabled = 0, modal_attached = 0, hidden;
     size_t lines = 0, i;
     const char *cursor, *start;
     char line[256];
@@ -184,7 +196,12 @@ xxwidgets_status xxwidgets_question_dialog(xxwidgets_widget *owner, const char *
     bounds.y = owner->rect.y + 2;
     bounds.width = 68;
     bounds.height = (int)lines + 5;
+    /* Built hidden and shown once complete; an app that creates its windows
+     * hidden (smoke tests, headless hosts) keeps the dialog hidden. */
+    hidden = app->create_hidden;
+    app->create_hidden = 1;
     status = xxwidgets_widget_create(app, NULL, XXWIDGETS_WINDOW, title, bounds, &state.window);
+    app->create_hidden = hidden;
     if (status != XXWIDGETS_OK) goto finish;
     app->modal_window = state.window;
     for (i = 0, start = text; i < lines; ++i) {
@@ -221,12 +238,19 @@ xxwidgets_status xxwidgets_question_dialog(xxwidgets_widget *owner, const char *
     status = xxwidgets_window_set_modality(state.window, owner, XXWIDGETS_WINDOW_MODAL);
     if (status != XXWIDGETS_OK) goto finish;
     modal_attached = 1;
-    status = xxwidgets_widget_focus(state.ok);
+    if (!hidden) {
+        status = xxwidgets_widget_set_visible(state.window, 1);
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_focus(state.ok);
+    }
     while (status == XXWIDGETS_OK && !state.done && !app->quit) status = xxwidgets_app_poll(app, 30);
     if (status != XXWIDGETS_OK || app->quit) state.accepted = 0;
 finish:
     if (owner_disabled) {
         cleanup = xxwidgets_widget_set_enabled(owner, owner_enabled);
+        if (status == XXWIDGETS_OK) status = cleanup;
+    }
+    if (state.window) {
+        cleanup = xxwidgets_widget_set_visible(state.window, 0);
         if (status == XXWIDGETS_OK) status = cleanup;
     }
     if (modal_attached) {
