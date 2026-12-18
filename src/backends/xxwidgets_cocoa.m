@@ -4113,8 +4113,12 @@ static xxwidgets_status cocoa_read_value_backend(xxwidgets_widget *widget)
             id item = row < 0 ? nil : [tree itemAtRow:row];
             widget->value = item ? (int)[item unsignedLongLongValue] : -1;
         }
-        else if (xxwidgets_list_kind(widget))
-            widget->value = (int)[(NSTableView *)widget->native selectedRow];
+        else if (xxwidgets_list_kind(widget)) {
+            /* selectedRow is a display row; a filtered table's value is the
+             * model row, as on the other backends. */
+            NSInteger row = [(NSTableView *)widget->native selectedRow];
+            widget->value = row < 0 ? -1 : xxwidgets_table_filterable(widget) ? xxwidgets_tabular_value(widget, (int)row) : (int)row;
+        }
         else if (widget->kind == XXWIDGETS_PROGRESS)
             widget->value = (int)([(NSProgressIndicator *)widget->native doubleValue] + 0.5);
         return XXWIDGETS_OK;
