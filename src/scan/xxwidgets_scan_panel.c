@@ -865,7 +865,7 @@ xxwidgets_status xxwidgets_scan_panel_set_elapsed(xxwidgets_scan_panel *panel, l
     char text[64];
     if (!panel) return XXWIDGETS_INVALID_ARGUMENT;
     if (msec < 0) text[0] = 0;
-    else snprintf(text, sizeof(text), "%lld %s", msec, XXW_TR(panel->owner->app, "msec"));
+    else snprintf(text, sizeof(text), "%lld %s", msec, XXW_TR(panel->owner->app, XXW_N_("ms"))); /* DIE_Widget: "%1 ms" */
     if (panel->elapsed_value) {
         xxwidgets_status status = xxwidgets_widget_set_text(panel->elapsed_value, text);
         if (status != XXWIDGETS_OK) return status;
@@ -933,6 +933,12 @@ static xxwidgets_status apply_look(xxwidgets_scan_panel *panel, unsigned int opt
     status = xxwidgets_checkcombobox_set_fixed_caption(panel->controls[XXWIDGETS_SCAN_PANEL_FLAGS], fixed ? XXW_TR(app, "Flags") : NULL);
     if (status == XXWIDGETS_OK)
         status = xxwidgets_checkcombobox_set_fixed_caption(panel->controls[XXWIDGETS_SCAN_PANEL_DATABASES], fixed ? XXW_TR(app, XXW_N_("Database")) : NULL);
+    /* DIE's tag filters keep their titles too, whatever is checked
+     * (XComboBoxEx custom flags: item 0 is the title). */
+    if (status == XXWIDGETS_OK)
+        status = xxwidgets_checkcombobox_set_fixed_caption(panel->controls[XXWIDGETS_SCAN_PANEL_INCLUDE_TAGS], fixed ? XXW_TR(app, "Include tags") : NULL);
+    if (status == XXWIDGETS_OK)
+        status = xxwidgets_checkcombobox_set_fixed_caption(panel->controls[XXWIDGETS_SCAN_PANEL_EXCLUDE_TAGS], fixed ? XXW_TR(app, "Exclude tags") : NULL);
     if (status != XXWIDGETS_OK) return status;
     /* Without VALUE the LABELs stand in, centred like the values they replace. */
     for (i = 0; i < 4; ++i) {
@@ -1101,7 +1107,7 @@ static xxwidgets_status scan_frame_layout(xxwidgets_scan_panel *panel, xxwidgets
     log = larger(preferred_width(c[XXWIDGETS_SCAN_PANEL_LOG], NULL), font_units(&m, 114));
     /* Report is square (H) in units; cells keep its "[>]". */
     report = m.unit_is_cell ? preferred_width(c[XXWIDGETS_SCAN_PANEL_REPORT], NULL) : m.control_height;
-    elapsed = larger(preferred_width(engine_row && panel->elapsed_value ? panel->elapsed_value : c[XXWIDGETS_SCAN_PANEL_ELAPSED], "00000 msec"), font_units(&m, 129));
+    elapsed = larger(preferred_width(engine_row && panel->elapsed_value ? panel->elapsed_value : c[XXWIDGETS_SCAN_PANEL_ELAPSED], "00000 ms"), font_units(&m, 129));
     /* Minimum size: the widest row, and the rows stacked with the tree at
      * three control heights. */
     top_minimum = xxwidgets_layout_line_minimum(boxes, FRAME_BOXES, m.spacing);

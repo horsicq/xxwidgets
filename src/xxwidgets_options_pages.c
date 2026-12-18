@@ -995,7 +995,7 @@ xxwidgets_status xxwidgets_options_page_scan_values(xxwidgets_options_page *page
 
 /* Form page: an application's own checkboxes and text fields. */
 typedef struct form_page {
-    xxwidgets_form_field *fields;
+    xxwidgets_options_form_field *fields;
     size_t count;
     xxwidgets_widget *controls[XXWIDGETS_FORM_FIELDS_MAX];
     xxwidgets_widget *labels[XXWIDGETS_FORM_FIELDS_MAX];
@@ -1021,7 +1021,7 @@ static xxwidgets_status form_page_fill(form_page *page, int defaults)
 {
     size_t i;
     for (i = 0; i < page->count; ++i) {
-        const xxwidgets_form_field *field = &page->fields[i];
+        const xxwidgets_options_form_field *field = &page->fields[i];
         xxwidgets_status status = XXWIDGETS_OK;
         if (field->kind == XXWIDGETS_FORM_CHECKBOX)
             status = xxwidgets_widget_set_value(page->controls[i], defaults ? field->default_value != 0 : field->value != 0);
@@ -1045,7 +1045,7 @@ static xxwidgets_status form_page_frames(form_page *page, xxwidgets_rect bounds)
     int x = bounds.x * m.cell_width, y = bounds.y * m.cell_height, width = bounds.width * m.cell_width;
     int H = m.control_height, L = m.label_height, S = m.spacing;
     for (i = 0; i < page->count && status == XXWIDGETS_OK; ++i) {
-        const xxwidgets_form_field *field = &page->fields[i];
+        const xxwidgets_options_form_field *field = &page->fields[i];
         if (field->kind == XXWIDGETS_FORM_CHECKBOX) {
             status = xxwidgets_widget_set_frame(page->controls[i], (xxwidgets_rect){x, y, width, H});
             y += H + S / 2;
@@ -1077,7 +1077,7 @@ static xxwidgets_status form_page_create(xxwidgets_widget *dialog, xxwidgets_rec
     page->count = values->count;
     page->app = dialog->app;
     for (i = 0; status == XXWIDGETS_OK && i < page->count; ++i) {
-        const xxwidgets_form_field *field = &page->fields[i];
+        const xxwidgets_options_form_field *field = &page->fields[i];
         xxwidgets_rect row = {bounds.x, y, bounds.width, 1};
         if (field->kind == XXWIDGETS_FORM_CHECKBOX) {
             status = xxwidgets_widget_create(dialog->app, dialog, XXWIDGETS_CHECKBOX, field->label, row, &page->controls[i]);
@@ -1119,7 +1119,7 @@ static int form_page_validate(void *state, char *error, size_t capacity)
     form_page *page = (form_page *)state;
     size_t i, size;
     for (i = 0; i < page->count; ++i) {
-        const xxwidgets_form_field *field = &page->fields[i];
+        const xxwidgets_options_form_field *field = &page->fields[i];
         if (field->kind != XXWIDGETS_FORM_EDIT) continue;
         if (xxwidgets_widget_get_text(page->controls[i], NULL, 0, &size) != XXWIDGETS_OK || size > field->capacity) {
             if (error && capacity) snprintf(error, capacity, XXW_TR(page->app, "%s: the text is too long."), field->label);
@@ -1135,7 +1135,7 @@ static int form_page_apply(void *state, char *error, size_t capacity)
     size_t i;
     if (!form_page_validate(state, error, capacity)) return 0;
     for (i = 0; i < page->count; ++i) {
-        xxwidgets_form_field *field = &page->fields[i];
+        xxwidgets_options_form_field *field = &page->fields[i];
         if (field->kind == XXWIDGETS_FORM_CHECKBOX) {
             int value = 0;
             if (xxwidgets_widget_get_value(page->controls[i], &value) != XXWIDGETS_OK) {
@@ -1166,7 +1166,7 @@ xxwidgets_status xxwidgets_options_page_form(xxwidgets_options_page *page, const
     size_t i;
     if (!page || !title || !values || !values->fields || !values->count || values->count > XXWIDGETS_FORM_FIELDS_MAX) return XXWIDGETS_INVALID_ARGUMENT;
     for (i = 0; i < values->count; ++i) {
-        const xxwidgets_form_field *field = &values->fields[i];
+        const xxwidgets_options_form_field *field = &values->fields[i];
         if (!field->label || !xxwidgets_valid_utf8(field->label) || field->kind > XXWIDGETS_FORM_COMBOBOX) return XXWIDGETS_INVALID_ARGUMENT;
         if (field->kind == XXWIDGETS_FORM_COMBOBOX) {
             size_t item;
