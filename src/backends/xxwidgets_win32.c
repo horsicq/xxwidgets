@@ -2788,6 +2788,23 @@ static LRESULT CALLBACK win32_canvas_proc(HWND handle, UINT message, WPARAM wp, 
         EndPaint(handle, &paint);
         return 0;
     }
+    if (message == WM_MOUSEMOVE && w->kind == XXWIDGETS_CANVAS && w->imageview) {
+        /* Hover: the pixel under the pointer; WM_MOUSELEAVE ends it. */
+        TRACKMOUSEEVENT track;
+        RECT r;
+        memset(&track, 0, sizeof(track));
+        track.cbSize = sizeof(track);
+        track.dwFlags = TME_LEAVE;
+        track.hwndTrack = handle;
+        TrackMouseEvent(&track);
+        GetClientRect(handle, &r);
+        xxwidgets_imageview_motion(w, (short)LOWORD(lp), (short)HIWORD(lp), r.right, r.bottom);
+        if (!(wp & MK_LBUTTON)) return 0;
+    }
+    if (message == WM_MOUSELEAVE && w->kind == XXWIDGETS_CANVAS && w->imageview) {
+        xxwidgets_imageview_leave(w);
+        return 0;
+    }
     if (message == WM_LBUTTONDOWN || ((message == WM_MOUSEMOVE) && (wp & MK_LBUTTON))) {
         RECT r;
         GetClientRect(handle, &r);

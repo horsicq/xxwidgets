@@ -84,6 +84,40 @@ xxwidgets_status xxwidgets_listbox_clear(xxwidgets_widget *widget)
     return status;
 }
 
+/* Internal: replaces every item at once (one sync), taking ownership of
+ * items and its strings, also on failure. The selection is cleared. */
+xxwidgets_status xxwidgets_listbox_replace(xxwidgets_widget *widget, char **items, size_t count)
+{
+    char **old_items;
+    size_t old_count, i;
+    int old_value;
+    xxwidgets_status status;
+    if (!widget || widget->kind != XXWIDGETS_LISTBOX || count >= INT_MAX || (count && !items)) {
+        for (i = 0; i < count && items; ++i) free(items[i]);
+        free(items);
+        return XXWIDGETS_INVALID_ARGUMENT;
+    }
+    old_items = widget->items;
+    old_count = widget->item_count;
+    old_value = widget->value;
+    widget->items = count ? items : NULL;
+    widget->item_count = count;
+    widget->value = -1;
+    status = sync_listbox(widget);
+    if (status != XXWIDGETS_OK) {
+        widget->items = old_items;
+        widget->item_count = old_count;
+        widget->value = old_value;
+        sync_listbox(widget);
+        old_items = items;
+        old_count = count;
+    }
+    for (i = 0; i < old_count; ++i) free(old_items[i]);
+    free(old_items);
+    if (!count && status == XXWIDGETS_OK) free(items);
+    return status;
+}
+
 size_t xxwidgets_listbox_count(const xxwidgets_widget *widget)
 {
     return widget && widget->kind == XXWIDGETS_LISTBOX ? widget->item_count : 0;

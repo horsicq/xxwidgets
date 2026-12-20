@@ -342,6 +342,7 @@ set(_xxwidgets_widget_sources
     src/xxwidgets_canvas.c
     src/xxwidgets_display.c
     src/xxwidgets_imageview.c
+    src/xxwidgets_file_chooser.c
     src/xxwidgets_hash.c
     src/xxwidgets_hash_dialog.c
     src/entropy/xxwidgets_entropy_dialog.c
@@ -893,6 +894,7 @@ if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
             tests/test_hex_columns.c
             tests/test_hex_resize.c
             tests/test_imageview.c
+            tests/test_file_chooser.c
             tests/test_lazy_tree.c
             tests/test_listing_options.c
             tests/test_main_components.c
@@ -918,7 +920,13 @@ if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
         foreach(_scan_index RANGE 0 127)
             file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/scan-directory-bulk/file${_scan_index}.bin" "bulk fixture\n")
         endforeach()
+        set(_xxwidgets_chooser_fixture "${CMAKE_CURRENT_BINARY_DIR}/file-chooser-fixture")
+        file(MAKE_DIRECTORY "${_xxwidgets_chooser_fixture}/sub")
+        foreach(_chooser_file a.png b.txt Upper.PNG sub/c.png)
+            file(WRITE "${_xxwidgets_chooser_fixture}/${_chooser_file}" "file chooser fixture\n")
+        endforeach()
         target_compile_definitions(xxwidgets_core_tests PRIVATE
+            XXWIDGETS_CHOOSER_FIXTURE="${_xxwidgets_chooser_fixture}"
             XXWIDGETS_TEST_DISK_CLOCK
             XXWIDGETS_LISTING_TEST_DIR="${_xxwidgets_listing_fixture}"
             XXWIDGETS_SCAN_FIXTURE="${_xxwidgets_scan_fixture}"
@@ -943,6 +951,10 @@ if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
         add_test(NAME xxwidgets_systemprocessesviewer COMMAND xxwidgets_core_tests --systemprocessesviewer-only)
         set_tests_properties(xxwidgets_systemprocessesviewer PROPERTIES TIMEOUT 15 LABELS "process")
         set_tests_properties(xxwidgets_lazy_tree PROPERTIES TIMEOUT 30 LABELS "tree;lazy")
+        add_test(NAME xxwidgets_imageview COMMAND xxwidgets_core_tests --imageview-only)
+        set_tests_properties(xxwidgets_imageview PROPERTIES TIMEOUT 15 LABELS "imageview")
+        add_test(NAME xxwidgets_file_chooser COMMAND xxwidgets_core_tests --file-chooser-only)
+        set_tests_properties(xxwidgets_file_chooser PROPERTIES TIMEOUT 15 LABELS "dialog;tui")
         add_test(NAME xxwidgets_core COMMAND xxwidgets_core_tests)
         set_tests_properties(xxwidgets_core xxwidgets_scan_directory PROPERTIES
             RESOURCE_LOCK xxwidgets_scan_directory_fixture)
@@ -1090,7 +1102,14 @@ if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
             add_executable(xxwidgets_tui_tests tests/test_tui_win32.c tests/test_die_main_panel_tui.c tests/test_codeview_tui.c)
             target_include_directories(xxwidgets_tui_tests PRIVATE
                 "${XXWIDGETS_XXFCLIB_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src")
-            target_compile_definitions(xxwidgets_tui_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+            # The same read-only fixture as the core suite's file chooser test.
+            set(_xxwidgets_tui_chooser_fixture "${CMAKE_CURRENT_BINARY_DIR}/file-chooser-fixture")
+            file(MAKE_DIRECTORY "${_xxwidgets_tui_chooser_fixture}/sub")
+            foreach(_chooser_file a.png b.txt Upper.PNG sub/c.png)
+                file(WRITE "${_xxwidgets_tui_chooser_fixture}/${_chooser_file}" "file chooser fixture\n")
+            endforeach()
+            target_compile_definitions(xxwidgets_tui_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
+                XXWIDGETS_CHOOSER_FIXTURE="${_xxwidgets_tui_chooser_fixture}")
             target_compile_features(xxwidgets_tui_tests PRIVATE c_std_99)
             target_link_libraries(xxwidgets_tui_tests PRIVATE xxwidgets::xxwidgets user32)
             add_test(NAME xxwidgets_tui COMMAND xxwidgets_tui_tests)
@@ -1101,6 +1120,8 @@ if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
             set_tests_properties(xxwidgets_tui_die_main_panel PROPERTIES TIMEOUT 15 LABELS "layout;components;tui")
             add_test(NAME xxwidgets_tui_codeview COMMAND xxwidgets_tui_tests --codeview)
             set_tests_properties(xxwidgets_tui_codeview PROPERTIES TIMEOUT 15 LABELS "codeview;tui")
+            add_test(NAME xxwidgets_tui_imageview_file_dialog COMMAND xxwidgets_tui_tests --imageview-file-dialog)
+            set_tests_properties(xxwidgets_tui_imageview_file_dialog PROPERTIES TIMEOUT 20 LABELS "imageview;dialog;tui")
             # Lazy tree paging (300000 children under one node) and the tree-diff
             # viewer on the real console backend and, with WinAPI, on hidden windows.
             add_executable(xxwidgets_treediffviewer_tests tests/test_treediffviewer.c)

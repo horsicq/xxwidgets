@@ -130,7 +130,11 @@ typedef enum xxwidgets_event_type {
     XXWIDGETS_EVENT_DROP_FILES,
     XXWIDGETS_EVENT_VIEW_CHANGE, /* Hex header menu applied; value is column 0..2. */
     XXWIDGETS_EVENT_DRAG,        /* Splitter: absolute parent text-cell coordinates. */
-    XXWIDGETS_EVENT_READ_ERROR   /* HexView device input read failed; value is xxwidgets_status. View is retained. */
+    XXWIDGETS_EVENT_READ_ERROR,  /* HexView device input read failed; value is xxwidgets_status. View is retained. */
+    /* Image view (xxwidgets_imageview.h): the pointer moved onto another
+     * image pixel; x / y are its image coordinates and value = y * width + x.
+     * When the pointer leaves the picture or the widget: value -1, x = y = -1. */
+    XXWIDGETS_EVENT_HOVER
 } xxwidgets_event_type;
 
 /* Logical text-cell units: native controls scale these to font-sized pixels.
@@ -180,6 +184,14 @@ XXWIDGETS_API const char *xxwidgets_app_backend_name(const xxwidgets_app *app);
  * to enable colors. Applies to all windows on the next redraw. Native backends
  * return UNAVAILABLE; values other than 0/1 return INVALID_ARGUMENT. */
 XXWIDGETS_API xxwidgets_status xxwidgets_app_set_tui_color(xxwidgets_app *app, int enabled);
+/* TUI pointer input, off by default so the terminal keeps its own text
+ * selection. 1 asks the terminal for mouse reports (Windows console mouse
+ * input; xterm SGR any-motion tracking elsewhere): over an image view a move
+ * emits XXWIDGETS_EVENT_HOVER, a left press focuses it and selects the pixel
+ * as a click does, the wheel zooms. Other controls ignore the mouse. 0 turns
+ * reports off again. Native backends return UNAVAILABLE (they always report
+ * the pointer); values other than 0/1 return INVALID_ARGUMENT. */
+XXWIDGETS_API xxwidgets_status xxwidgets_app_set_tui_mouse(xxwidgets_app *app, int enabled);
 /* timeout_ms >= 0; 0 processes currently available events without waiting. */
 XXWIDGETS_API xxwidgets_status xxwidgets_app_poll(xxwidgets_app *app, int timeout_ms);
 XXWIDGETS_API int xxwidgets_app_run(xxwidgets_app *app);
@@ -685,14 +697,24 @@ typedef enum xxwidgets_file_dialog_mode {
     XXWIDGETS_FILE_DIALOG_FOLDER    /* choose an existing folder; *path is that folder */
 } xxwidgets_file_dialog_mode;
 
-/* Native file chooser. Modal/reentrancy rules are the same as
+/* File chooser. Modal/reentrancy rules are the same as
  * about_dialog_show. title is UTF-8 and may be NULL. initial may be NULL or
  * empty; a file preselects it, a folder (or a missing file's folder) is where
  * the chooser starts (FOLDER: a folder to start in or preselect). On
  * acceptance *path receives a malloc'd file (FOLDER: folder) path the
  * caller frees and *accepted is 1. Cancellation is successful with
- * accepted == 0 and *path NULL. UNAVAILABLE when the backend has no native
- * chooser; xxwidgets_file_dialog_available reports that in advance. */
+ * accepted == 0 and *path NULL. UNAVAILABLE when the backend has no
+ * chooser; xxwidgets_file_dialog_available reports that in advance.
+ * The terminal backend shows its own chooser: the folder's entries (folders
+ * first, ".." goes up), a Name field and a Filter field. Enter or Open acts
+ * on the Name: a folder is entered, a name with * or ? becomes the filter
+ * (patterns separated by ';', case-insensitive), a file is chosen (OPEN: it
+ * must exist; SAVE: replacing it is confirmed); FOLDER chooses the shown
+ * folder when Name is empty. Typed names may be relative to the shown folder
+ * or absolute. Backspace in the list and Alt+Up go to the parent folder.
+ * A wildcard name in initial (such as "C:\\pics\\*.png") sets the starting
+ * filter. That chooser is an ordinary modal window, so
+ * xxwidgets_app_set_modal_poll can drive it. */
 XXWIDGETS_API xxwidgets_status xxwidgets_file_dialog(xxwidgets_widget *owner, xxwidgets_file_dialog_mode mode, const char *title, const char *initial, char **path,
                                                      int *accepted);
 XXWIDGETS_API int xxwidgets_file_dialog_available(const xxwidgets_app *app);
@@ -1200,7 +1222,8 @@ XXWIDGETS_API xxwidgets_status xxwidgets_widget_click(xxwidgets_widget *widget);
 XXWIDGETS_API xxwidgets_status xxwidgets_widget_select(xxwidgets_widget *widget, int index);
 
 /* Called after each xxwidgets_app_poll while a modal window (a dialog shown
- * by xxwidgets: options, text, about, result, file chooser excepted) is
+ * by xxwidgets: options, text, about, result, the terminal file chooser;
+ * native file choosers excepted) is
  * active, with that window. It may inspect the dialog and click its
  * controls; returning nonzero closes the dialog as its close box does
  * (Cancel). For smoke tests that drive dialogs. NULL removes it. */

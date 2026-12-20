@@ -375,6 +375,19 @@ void xxwidgets_imageview_set_cell_aspect(xxwidgets_widget *, double aspect);
 int xxwidgets_imageview_input(xxwidgets_widget *, double x, double y, double width, double height);
 int xxwidgets_imageview_wheel(xxwidgets_widget *, int steps, double x, double y, double width, double height);
 int xxwidgets_imageview_key(xxwidgets_widget *, int key);
+/* Pointer moved to (x, y) in a widget of width x height units: emits HOVER
+ * when the pixel under it changes, or the leave HOVER when it went off the
+ * picture. leave: the pointer left the widget. Both return 0 when the widget
+ * is not an image view. */
+int xxwidgets_imageview_motion(xxwidgets_widget *, double x, double y, double width, double height);
+int xxwidgets_imageview_leave(xxwidgets_widget *);
+/* The file chooser made of ordinary controls (xxwidgets_file_chooser.c),
+ * the choose_file op of backends without a native one. Arguments are
+ * already validated by xxwidgets_file_dialog. */
+/* Replaces a LISTBOX's items in one sync; takes ownership of items and its
+ * strings (xxwidgets_listbox.c). */
+xxwidgets_status xxwidgets_listbox_replace(xxwidgets_widget *widget, char **items, size_t count);
+xxwidgets_status xxwidgets_cell_file_dialog(xxwidgets_widget *owner, xxwidgets_file_dialog_mode mode, const char *title, const char *initial, char **path, int *accepted);
 void xxwidgets_splitter_input(xxwidgets_widget *, double, double, double, double);
 int xxwidgets_splitter_key(xxwidgets_widget *, int);
 void xxwidgets_emit_point(xxwidgets_widget *, xxwidgets_event_type, int, int, int);

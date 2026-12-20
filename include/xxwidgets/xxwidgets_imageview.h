@@ -18,6 +18,14 @@
  * the image are ignored.  CHANGE (value = zoom in percent) follows every zoom
  * or pan change made by input.
  *
+ * Hover: moving the pointer over the picture emits XXWIDGETS_EVENT_HOVER with
+ * the image x / y under it (value = y * width + x) each time that pixel
+ * changes, including when a wheel or key zoom / pan moves another pixel under
+ * a resting pointer.  Leaving the picture (onto the background or out of the
+ * widget) emits one HOVER with value -1 and x = y = -1.  Win32, GTK and Cocoa
+ * report the pointer always; the terminal backend only after
+ * xxwidgets_app_set_tui_mouse(app, 1), in text cells.
+ *
  * Create the widget as an ordinary XXWIDGETS_CANVAS and call
  * xxwidgets_imageview_attach once.  Canvas pixel / label setters must not be
  * used on an attached widget.
@@ -86,6 +94,10 @@ XXWIDGETS_API xxwidgets_status xxwidgets_imageview_set_smooth(xxwidgets_widget *
 XXWIDGETS_API xxwidgets_status xxwidgets_imageview_map_point(const xxwidgets_widget *view, double x, double y, unsigned int *image_x, unsigned int *image_y);
 /** The last pixel selected by click; UNAVAILABLE when none. */
 XXWIDGETS_API xxwidgets_status xxwidgets_imageview_get_selection(const xxwidgets_widget *view, unsigned int *x, unsigned int *y);
+/** The image pixel under the pointer as last reported by HOVER; UNAVAILABLE
+ *  when the pointer is not over the picture, or no pointer move was reported
+ *  since the last set_image (which emits no HOVER itself). */
+XXWIDGETS_API xxwidgets_status xxwidgets_imageview_get_hover(const xxwidgets_widget *view, unsigned int *x, unsigned int *y);
 
 #ifdef __cplusplus
 }

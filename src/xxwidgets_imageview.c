@@ -36,6 +36,11 @@ struct xxwidgets_imageview {
     int have_layout;
     int selected;
     unsigned sel_x, sel_y;
+    /* pointer: last position in widget units while it is over the widget */
+    int pointer_in;
+    double ptr_x, ptr_y;
+    int hovering; /* hov_x / hov_y were reported by the last HOVER */
+    unsigned hov_x, hov_y;
 };
 
 static xxwidgets_imageview *iv_get(const xxwidgets_widget *w)
@@ -108,6 +113,8 @@ xxwidgets_status xxwidgets_imageview_set_image(xxwidgets_widget *w, const xxwidg
     v->height = img ? img->height : 0;
     v->centered = 1;
     v->selected = 0;
+    /* a new picture: the next pointer move reports its pixel again */
+    v->hovering = 0;
     v->dirty = 1;
     iv_sync(w);
     return XXWIDGETS_OK;
@@ -406,6 +413,61 @@ xxwidgets_status xxwidgets_imageview_get_selection(const xxwidgets_widget *w, un
     return XXWIDGETS_OK;
 }
 
+xxwidgets_status xxwidgets_imageview_get_hover(const xxwidgets_widget *w, unsigned *x, unsigned *y)
+{
+    const xxwidgets_imageview *v = iv_get(w);
+    if (!v || !x || !y) return XXWIDGETS_INVALID_ARGUMENT;
+    if (!v->hovering || !v->rgba) return XXWIDGETS_UNAVAILABLE;
+    *x = v->hov_x;
+    *y = v->hov_y;
+    return XXWIDGETS_OK;
+}
+
+static int iv_index(const xxwidgets_imageview *v, unsigned ix, unsigned iy)
+{
+    size_t index = (size_t)iy * v->width + ix;
+    return index > 0x7FFFFFFF ? 0x7FFFFFFF : (int)index;
+}
+
+/* Reports the pixel under the pointer when it changed, or that the pointer
+ * left the picture. The layout must be current. */
+static void iv_hover_update(xxwidgets_widget *w, xxwidgets_imageview *v)
+{
+    unsigned ix, iy;
+    if (v->pointer_in && iv_map(v, v->ptr_x, v->ptr_y, &ix, &iy)) {
+        if (v->hovering && v->hov_x == ix && v->hov_y == iy) return;
+        v->hovering = 1;
+        v->hov_x = ix;
+        v->hov_y = iy;
+        xxwidgets_emit_point(w, XXWIDGETS_EVENT_HOVER, iv_index(v, ix, iy), (int)ix, (int)iy);
+    } else if (v->hovering) {
+        v->hovering = 0;
+        xxwidgets_emit_point(w, XXWIDGETS_EVENT_HOVER, -1, -1, -1);
+    }
+}
+
+int xxwidgets_imageview_motion(xxwidgets_widget *w, double x, double y, double width, double height)
+{
+    xxwidgets_imageview *v = iv_get(w);
+    if (!v) return 0;
+    if (!(x == x) || !(y == y)) return 1;
+    xxwidgets_imageview_prepare(w, width, height);
+    v->pointer_in = 1;
+    v->ptr_x = x;
+    v->ptr_y = y;
+    iv_hover_update(w, v);
+    return 1;
+}
+
+int xxwidgets_imageview_leave(xxwidgets_widget *w)
+{
+    xxwidgets_imageview *v = iv_get(w);
+    if (!v) return 0;
+    v->pointer_in = 0;
+    iv_hover_update(w, v);
+    return 1;
+}
+
 static int iv_percent(const xxwidgets_imageview *v)
 {
     double f = v->mode == XXWIDGETS_IMAGE_ZOOM ? v->factor : v->mode == XXWIDGETS_IMAGE_ACTUAL ? 1.0 : v->effective;
@@ -424,7 +486,7 @@ int xxwidgets_imageview_input(xxwidgets_widget *w, double x, double y, double wi
     v->selected = 1;
     v->sel_x = ix;
     v->sel_y = iy;
-    xxwidgets_emit_point(w, XXWIDGETS_EVENT_SELECT, (int)((size_t)iy * v->width + ix > 0x7FFFFFFF ? 0x7FFFFFFF : (size_t)iy * v->width + ix), (int)ix, (int)iy);
+    xxwidgets_emit_point(w, XXWIDGETS_EVENT_SELECT, iv_index(v, ix, iy), (int)ix, (int)iy);
     return 1;
 }
 
@@ -449,6 +511,14 @@ int xxwidgets_imageview_wheel(xxwidgets_widget *w, int steps, double x, double y
     v->dirty = 1;
     iv_sync(w);
     xxwidgets_emit(w, XXWIDGETS_EVENT_CHANGE, (int)(s * 100 + 0.5));
+    /* the wheel turns where the pointer is: report the pixel now under it */
+    if (iv_get(w) == v) {
+        v->pointer_in = 1;
+        v->ptr_x = x;
+        v->ptr_y = y;
+        xxwidgets_imageview_prepare(w, width, height);
+        iv_hover_update(w, v);
+    }
     return 1;
 }
 
@@ -491,5 +561,10 @@ int xxwidgets_imageview_key(xxwidgets_widget *w, int key)
     } else
         return 0;
     xxwidgets_emit(w, XXWIDGETS_EVENT_CHANGE, iv_percent(v));
+    /* a resting pointer now covers another pixel */
+    if (iv_get(w) == v && v->pointer_in && v->have_layout) {
+        xxwidgets_imageview_prepare(w, v->lw, v->lh);
+        iv_hover_update(w, v);
+    }
     return 1;
 }

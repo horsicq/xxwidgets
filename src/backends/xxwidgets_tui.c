@@ -103,7 +103,12 @@ typedef struct tui_state {
     int columns, rows, dirty;
     int color_enabled;
     int cursor_x, cursor_y, cursor_visible;
+    /* xxwidgets_app_set_tui_mouse: reports on; the image view under the
+     * pointer (its HOVER ends when the pointer leaves it). */
+    int mouse_enabled;
+    xxwidgets_widget *hover;
 #ifdef _WIN32
+    DWORD mouse_buttons; /* button state of the previous mouse record */
     HANDLE input, original_output, output;
     DWORD original_input_mode;
     WORD monochrome_attributes;
@@ -2091,6 +2096,7 @@ static void tui_shutdown(xxwidgets_app *app)
     SetConsoleActiveScreenBuffer(state->original_output);
     CloseHandle(state->output);
 #else
+    if (state->mouse_enabled) tui_write("\033[?1006l\033[?1003l", sizeof("\033[?1006l\033[?1003l") - 1);
     tui_write("\033[?2004l\033[0m\033[?25h\033[?1049l", sizeof("\033[?2004l\033[0m\033[?25h\033[?1049l") - 1);
     tcsetattr(STDIN_FILENO, TCSANOW, &state->original_termios);
 #endif
@@ -2101,6 +2107,91 @@ static void tui_shutdown(xxwidgets_app *app)
     free(state);
     app->platform = NULL;
     tui_active = 0;
+}
+
+xxwidgets_status xxwidgets_app_set_tui_mouse(xxwidgets_app *app, int enabled)
+{
+    tui_state *state;
+    if (!app || (enabled != 0 && enabled != 1)) return XXWIDGETS_INVALID_ARGUMENT;
+    if (app->backend != XXWIDGETS_BACKEND_TUI || !app->platform) return XXWIDGETS_UNAVAILABLE;
+    state = (tui_state *)app->platform;
+    if (state->mouse_enabled == enabled) return XXWIDGETS_OK;
+#ifdef _WIN32
+    /* Quick Edit stays off (ENABLE_EXTENDED_FLAGS without it), as at init. */
+    if (!SetConsoleMode(state->input, ENABLE_WINDOW_INPUT | ENABLE_EXTENDED_FLAGS | (enabled ? ENABLE_MOUSE_INPUT : 0))) return XXWIDGETS_PLATFORM_ERROR;
+    state->mouse_buttons = 0;
+#else
+    /* Any-motion tracking (1003) in SGR coordinates (1006). */
+    if (enabled ? !tui_write("\033[?1003h\033[?1006h", sizeof("\033[?1003h\033[?1006h") - 1)
+                : !tui_write("\033[?1006l\033[?1003l", sizeof("\033[?1006l\033[?1003l") - 1))
+        return XXWIDGETS_PLATFORM_ERROR;
+#endif
+    state->mouse_enabled = enabled;
+    if (!enabled && state->hover) {
+        xxwidgets_widget *hover = state->hover;
+        state->hover = NULL;
+        xxwidgets_imageview_leave(hover);
+    }
+    return XXWIDGETS_OK;
+}
+
+enum { TUI_MOUSE_MOVE, TUI_MOUSE_PRESS, TUI_MOUSE_DRAG, TUI_MOUSE_RELEASE, TUI_MOUSE_WHEEL_UP, TUI_MOUSE_WHEEL_DOWN };
+
+/* A mouse report at screen cell (column, row): only image views take it.
+ * The topmost window under the cell wins, as drawn by tui_render. */
+static void tui_mouse(xxwidgets_app *app, long long column, long long row, int action)
+{
+    tui_state *state = (tui_state *)app->platform;
+    xxwidgets_widget *widget, *window = NULL, *active = state->focus ? state->focus->parent : NULL, *hit = NULL;
+    long long left = 0, top = 0;
+    int pass;
+    if (!state->mouse_enabled) return;
+    /* Draw order: the other windows, then the active one on top. */
+    for (pass = 0; pass < 2; ++pass)
+        for (widget = app->widgets; widget; widget = widget->next) {
+            long long x, y;
+            if (widget->kind != XXWIDGETS_WINDOW || !widget->visible || (pass == 0) == (widget == active)) continue;
+            x = widget->rect.x;
+            y = tui_window_top(state, widget);
+            if (column >= x && row >= y && column < x + (long long)widget->rect.width + 2 && row < y + (long long)widget->rect.height + 2) window = widget;
+        }
+    if (window)
+        for (widget = app->widgets; widget; widget = widget->next) {
+            long long x = window->rect.x + 1 + widget->rect.x, y = tui_window_top(state, window) + 1 + widget->rect.y;
+            if (widget->parent != window || widget->kind != XXWIDGETS_CANVAS || !widget->imageview || !widget->visible) continue;
+            if (column >= x && row >= y && column < x + widget->rect.width && row < y + widget->rect.height &&
+                column < window->rect.x + 1 + (long long)window->rect.width && row < tui_window_top(state, window) + 1 + (long long)window->rect.height) {
+                hit = widget;
+                left = x;
+                top = y;
+            }
+        }
+    /* Disabled views and views behind a modal dialog take no input. */
+    if (hit && !tui_eligible(hit)) hit = NULL;
+    if (state->hover && state->hover != hit) {
+        xxwidgets_widget *previous = state->hover;
+        state->hover = NULL;
+        xxwidgets_imageview_leave(previous);
+    }
+    if (!hit) return;
+    state->hover = hit;
+    {
+        /* the centre of the cell, in the view's cell units */
+        double x = (double)(column - left) + 0.5, y = (double)(row - top) + 0.5;
+        double width = hit->rect.width, height = hit->rect.height;
+        if (action == TUI_MOUSE_PRESS) {
+            if (state->focus != hit) {
+                state->dropdown = NULL;
+                state->focus = hit;
+            }
+            xxwidgets_canvas_input(hit, x, y, width, height);
+        }
+        if (action == TUI_MOUSE_WHEEL_UP || action == TUI_MOUSE_WHEEL_DOWN)
+            xxwidgets_imageview_wheel(hit, action == TUI_MOUSE_WHEEL_UP ? 1 : -1, x, y, width, height);
+        else xxwidgets_imageview_motion(hit, x, y, width, height);
+        if (action == TUI_MOUSE_DRAG) xxwidgets_canvas_input(hit, x, y, width, height);
+    }
+    state->dirty = 1;
 }
 
 #ifndef _WIN32
@@ -2175,6 +2266,41 @@ static xxwidgets_status tui_parse(xxwidgets_app *app)
         uint32_t key = state->input[0];
         unsigned int modifiers = 0;
         xxwidgets_status status;
+        if (key == 27 && state->input_length >= 3 && state->input[1] == '[' && state->input[2] == '<') {
+            /* SGR mouse report: ESC [ < button ; column ; row (M press/move, m release). */
+            size_t end = 3;
+            unsigned long values[3] = {0, 0, 0};
+            size_t count = 0;
+            int valid = 1;
+            while (end < state->input_length && end < 32 && state->input[end] != 'M' && state->input[end] != 'm') {
+                unsigned char c = state->input[end];
+                if (c >= '0' && c <= '9') {
+                    if (count < 3 && values[count] < 100000) values[count] = values[count] * 10 + (unsigned long)(c - '0');
+                } else if (c == ';') ++count;
+                else valid = 0;
+                ++end;
+            }
+            if (end >= state->input_length) {
+                if (state->input_length < 32) break; /* the rest is still coming */
+                valid = 0;
+                end = state->input_length - 1;
+            } else if (end >= 32)
+                valid = 0;
+            if (valid && count == 2 && values[1] >= 1 && values[2] >= 1) {
+                unsigned long button = values[0];
+                int action;
+                if (button & 64) action = (button & 1) ? TUI_MOUSE_WHEEL_DOWN : TUI_MOUSE_WHEEL_UP;
+                else if (state->input[end] == 'm') action = (button & 3) == 0 ? TUI_MOUSE_RELEASE : TUI_MOUSE_MOVE;
+                else if (button & 32) action = (button & 3) == 0 ? TUI_MOUSE_DRAG : TUI_MOUSE_MOVE;
+                else action = (button & 3) == 0 ? TUI_MOUSE_PRESS : TUI_MOUSE_MOVE;
+                tui_mouse(app, (long long)values[1] - 1, (long long)values[2] - 1, action);
+            }
+            consumed = end + 1;
+            memmove(state->input, state->input + consumed, state->input_length - consumed);
+            state->input_length -= consumed;
+            state->escape_since = 0;
+            continue;
+        }
         if (key == 27) {
             if (!state->escape_since) state->escape_since = tui_now();
             if (state->input_length == 1 && tui_now() - state->escape_since < 30) break;
@@ -2335,6 +2461,21 @@ static xxwidgets_status tui_poll(xxwidgets_app *app, int timeout_ms)
             state->dirty = 1;
             continue;
         }
+        if (record->EventType == MOUSE_EVENT) {
+            const MOUSE_EVENT_RECORD *mouse = &record->Event.MouseEvent;
+            DWORD left = mouse->dwButtonState & FROM_LEFT_1ST_BUTTON_PRESSED, before = state->mouse_buttons & FROM_LEFT_1ST_BUTTON_PRESSED;
+            int action;
+            ++processed;
+            if (mouse->dwEventFlags & MOUSE_WHEELED) action = (short)HIWORD(mouse->dwButtonState) > 0 ? TUI_MOUSE_WHEEL_UP : TUI_MOUSE_WHEEL_DOWN;
+            else {
+                if (left && !before) action = TUI_MOUSE_PRESS;
+                else if (!left && before) action = TUI_MOUSE_RELEASE;
+                else action = left ? TUI_MOUSE_DRAG : TUI_MOUSE_MOVE;
+                state->mouse_buttons = mouse->dwButtonState;
+            }
+            tui_mouse(app, mouse->dwMousePosition.X, mouse->dwMousePosition.Y, action);
+            continue;
+        }
         if (record->EventType != KEY_EVENT || !record->Event.KeyEvent.bKeyDown) continue;
         event = &record->Event.KeyEvent;
         state->pending_modifiers = 0;
@@ -2444,6 +2585,7 @@ static void tui_destroy(xxwidgets_widget *widget)
 {
     tui_state *state = (tui_state *)widget->app->platform;
     if (state->focus == widget) state->focus = NULL;
+    if (state->hover == widget) state->hover = NULL;
 #ifndef _WIN32
     if (state->die_paste_target == widget) state->die_paste_target = NULL;
 #endif
@@ -2815,7 +2957,7 @@ static int tui_supports_kind(xxwidgets_kind kind)
 
 const xxwidgets_backend_ops xxwidgets_tui_ops = {
     "tui", tui_init, tui_shutdown, tui_poll, tui_create, tui_destroy, tui_sync, tui_read, tui_read, tui_focus, NULL, NULL, tui_copy_text, tui_apply_fonts, NULL, NULL,
-    NULL, NULL, NULL, tui_has_focus, NULL, tui_hexview_page_rows, tui_paste_text, NULL, NULL, NULL, NULL /* translation_changed */, NULL /* set_tooltip */,
+    NULL, NULL, xxwidgets_cell_file_dialog /* choose_file: the chooser made of controls */, tui_has_focus, NULL, tui_hexview_page_rows, tui_paste_text, NULL, NULL, NULL, NULL /* translation_changed */, NULL /* set_tooltip */,
     /* Cells: the core lays frames out as rects (no metrics, measure,
      * place, native_frame or minimum_frame). */
     NULL, NULL, NULL, NULL, NULL, tui_supports_kind, NULL /* set_icon: text only */, NULL /* begin_update */, NULL /* end_update */,

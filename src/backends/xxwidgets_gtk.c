@@ -2892,10 +2892,22 @@ static gboolean gtk_canvas_motion(GtkWidget *native, GdkEventMotion *event, gpoi
         if (gtk_canvas_display_position(native, w, event->x, event->y)) xxwidgets_display_motion(w, 0, 0, 0);
         return TRUE;
     }
-    if (!(event->state & GDK_BUTTON1_MASK)) return FALSE;
+    /* Hover (UNBUILT here: GTK is not built on Windows; mirrors the Win32
+     * WM_MOUSEMOVE / WM_MOUSELEAVE handling). */
+    if (w->kind == XXWIDGETS_CANVAS && w->imageview)
+        xxwidgets_imageview_motion(w, event->x, event->y, gtk_widget_get_allocated_width(native), gtk_widget_get_allocated_height(native));
+    if (!(event->state & GDK_BUTTON1_MASK)) return w->kind == XXWIDGETS_CANVAS && w->imageview;
     if (w->kind == XXWIDGETS_SPLITTER) xxwidgets_splitter_input(w, event->x, event->y, gtk_widget_get_allocated_width(native), gtk_widget_get_allocated_height(native));
     else xxwidgets_canvas_input(w, event->x, event->y, gtk_widget_get_allocated_width(native), gtk_widget_get_allocated_height(native));
     return TRUE;
+}
+static gboolean gtk_canvas_leave(GtkWidget *native, GdkEventCrossing *event, gpointer data)
+{
+    xxwidgets_widget *w = data;
+    (void)native;
+    /* A grab or ungrab crossing is not the pointer leaving the view. */
+    if (event->mode != GDK_CROSSING_NORMAL) return FALSE;
+    return xxwidgets_imageview_leave(w) ? TRUE : FALSE;
 }
 static gboolean gtk_canvas_key(GtkWidget *native, GdkEventKey *event, gpointer data)
 {
@@ -3464,8 +3476,9 @@ static xxwidgets_status gtk_create_backend(xxwidgets_widget *widget)
             gtk_widget_set_can_focus(native, TRUE);
             gtk_widget_add_events(native, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK |
                                           GDK_KEY_PRESS_MASK | GDK_KEY_RELEASE_MASK | GDK_FOCUS_CHANGE_MASK |
-                                          GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
+                                          GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK | GDK_LEAVE_NOTIFY_MASK);
             g_signal_connect(native, "draw", G_CALLBACK(gtk_canvas_paint), widget);
+            g_signal_connect(native, "leave-notify-event", G_CALLBACK(gtk_canvas_leave), widget);
             g_signal_connect(native, "button-press-event", G_CALLBACK(gtk_canvas_pointer), widget);
             g_signal_connect(native, "button-release-event", G_CALLBACK(gtk_canvas_pointer), widget);
             g_signal_connect(native, "motion-notify-event", G_CALLBACK(gtk_canvas_motion), widget);

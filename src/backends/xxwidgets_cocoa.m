@@ -709,7 +709,7 @@ static unsigned cocoa_display_usage(unsigned code)
     [super updateTrackingAreas];
     if (!displayTracking && widget && widget->kind == XXWIDGETS_CANVAS) {
         displayTracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
-            options:NSTrackingMouseMoved | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect owner:self userInfo:nil];
+            options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect owner:self userInfo:nil];
         [self addTrackingArea:displayTracking];
     }
 }
@@ -879,8 +879,23 @@ static unsigned cocoa_display_usage(unsigned code)
     else xxwidgets_canvas_input(widget, location.x, location.y, size.width, size.height);
 }
 - (void)mouseUp:(NSEvent *)event { if (![self displayPointer:event]) [super mouseUp:event]; }
-- (void)mouseMoved:(NSEvent *)event { if (![self displayPointer:event]) [super mouseMoved:event]; }
-- (void)mouseDragged:(NSEvent *)event { if (![self displayPointer:event]) [self mouseDown:event]; }
+/* Hover (UNBUILT here: Cocoa is not built on Windows; mirrors the Win32
+ * WM_MOUSEMOVE / WM_MOUSELEAVE handling). */
+- (BOOL)hoverPointer:(NSEvent *)event
+{
+    if (!widget || widget->kind != XXWIDGETS_CANVAS || !widget->imageview) return NO;
+    NSPoint location = [self convertPoint:[event locationInWindow] fromView:nil];
+    NSSize size = [self bounds].size;
+    xxwidgets_imageview_motion(widget, location.x, location.y, size.width, size.height);
+    return YES;
+}
+- (void)mouseMoved:(NSEvent *)event { if (![self displayPointer:event] && ![self hoverPointer:event]) [super mouseMoved:event]; }
+- (void)mouseDragged:(NSEvent *)event { if (![self displayPointer:event]) { [self hoverPointer:event]; [self mouseDown:event]; } }
+- (void)mouseExited:(NSEvent *)event
+{
+    if (xxwidgets_display_input_mode(widget) == XXWIDGETS_DISPLAY_DISABLED && xxwidgets_imageview_leave(widget)) return;
+    [super mouseExited:event];
+}
 - (void)rightMouseDown:(NSEvent *)event { if (![self displayPointer:event]) [super rightMouseDown:event]; }
 - (void)rightMouseUp:(NSEvent *)event { if (![self displayPointer:event]) [super rightMouseUp:event]; }
 - (void)rightMouseDragged:(NSEvent *)event { if (![self displayPointer:event]) [super rightMouseDragged:event]; }
