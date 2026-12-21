@@ -1650,10 +1650,36 @@ static void debug_table_copy(GtkWidget *item, gpointer text)
     if (text && *(const char *)text) gtk_clipboard_set_text(gtk_widget_get_clipboard(item, GDK_SELECTION_CLIPBOARD), text, -1);
 }
 
+static gboolean debug_row_tooltip(GtkWidget *native, gint x, gint y, gboolean keyboard, GtkTooltip *tip, gpointer data)
+{
+    xxwidgets_widget *widget = data;
+    GtkTreeView *tree = GTK_TREE_VIEW(native);
+    GtkTreeModel *model;
+    GtkTreeIter iter;
+    GtkTreePath *path;
+    if (!widget->debugger_navigation ||
+        !gtk_tree_view_get_tooltip_context(tree, &x, &y, keyboard, &model, &path, &iter)) return FALSE;
+    int column = widget->kind == XXWIDGETS_DEBUGGER_DISASM ? 4 : 3;
+    char *value = NULL, *comment = NULL;
+    gtk_tree_model_get(model, &iter, 2, &value, column, &comment, -1);
+    gboolean show = (comment && *comment) || (widget->kind == XXWIDGETS_DEBUGGER_REGISTERS && value && strlen(value) > 16);
+    if (show) {
+        char *text = widget->kind == XXWIDGETS_DEBUGGER_DISASM ? g_strdup(comment) :
+                     g_strjoin("  ", value, comment && *comment ? comment : NULL, NULL);
+        gtk_tooltip_set_text(tip, text);
+        gtk_tree_view_set_tooltip_row(tree, tip, path);
+        g_free(text);
+    }
+    gtk_tree_path_free(path);
+    g_free(comment);
+    g_free(value);
+    return show;
+}
+
 static gboolean debug_table_popup(GtkWidget *native, gpointer data)
 {
     static const char *const code[] = {XXW_N_("Copy line"), XXW_N_("Copy address"), XXW_N_("Copy bytes"), XXW_N_("Copy instruction"), XXW_N_("Copy comment")};
-    static const char *const regs[] = {XXW_N_("Copy line"), XXW_N_("Copy register"), XXW_N_("Copy value")};
+    static const char *const regs[] = {XXW_N_("Copy line"), XXW_N_("Copy register"), XXW_N_("Copy value"), XXW_N_("Copy string")};
     static const char *const stack[] = {XXW_N_("Copy line"), XXW_N_("Copy address"), XXW_N_("Copy value"), XXW_N_("Copy comment")};
     xxwidgets_widget *widget = data;
     const char *const *labels = widget->kind == XXWIDGETS_DEBUGGER_REGISTERS ? regs : widget->kind == XXWIDGETS_DEBUGGER_STACK ? stack : code;
@@ -1744,8 +1770,14 @@ static void debug_value_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, G
     (void)column;
     (void)data;
     gtk_tree_model_get(model, iter, 0, &marker, -1);
-    /* Renderers are shared across rows. Reset the weight on unchanged rows. */
-    g_object_set(cell, "weight", marker && strchr(marker, '*') ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL, NULL);
+    /* Keep the marker and weight for selected rows and monochrome themes. */
+    gboolean changed = marker && strchr(marker, '*');
+    GdkRGBA fg = {0};
+    GtkWidget *tree = gtk_tree_view_column_get_tree_view(column);
+    if (tree) gtk_style_context_get_color(gtk_widget_get_style_context(tree), GTK_STATE_FLAG_NORMAL, &fg);
+    const char *accent = fg.red + fg.green + fg.blue > 1.5 ? "#ff947d" : "#a32d19";
+    g_object_set(cell, "weight", changed ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL,
+                 "foreground", changed ? accent : NULL, NULL);
     g_free(marker);
 }
 
@@ -1924,6 +1956,10 @@ static void scanresults_sync(xxwidgets_widget *widget)
                 GList *cells = gtk_cell_layout_get_cells(GTK_CELL_LAYOUT(native_column));
                 PangoLayout *layout = gtk_hex_layout(GTK_WIDGET(tree), cells ? cells->data : NULL, "0");
                 int needed = (int)ceil(xxwidgets_tabular_column_width(widget, column) * gtk_hex_character_width(layout)) + 12;
+                /* Leave room for pointer strings beside scalar registers.
+                 * Wide vector values remain available by resizing or hovering. */
+                if (widget->debugger_navigation && widget->kind == XXWIDGETS_DEBUGGER_REGISTERS && column == 2)
+                    needed = (int)ceil(18 * gtk_hex_character_width(layout)) + 12;
                 int current = gtk_tree_view_column_get_width(native_column);
                 int fixed = gtk_tree_view_column_get_fixed_width(native_column);
                 if (fixed > current) current = fixed;
@@ -1933,10 +1969,15 @@ static void scanresults_sync(xxwidgets_widget *widget)
                 g_list_free(cells);
             }
         }
-        gtk_list_store_clear(store);
-        for (row = 0; row < xxwidgets_tabular_rows(widget); ++row) {
+        /* Clearing the model makes GTK align the new cursor with the top
+         * of the viewport, even when the next instruction was visible. */
+        size_t rows = xxwidgets_tabular_rows(widget);
+        int reuse = widget->debugger_navigation && rows == (size_t)gtk_tree_model_iter_n_children(GTK_TREE_MODEL(store), NULL);
+        if (!reuse) gtk_list_store_clear(store);
+        for (row = 0; row < rows; ++row) {
             GtkTreeIter iter;
-            gtk_list_store_append(store, &iter);
+            if (reuse) gtk_tree_model_iter_nth_child(GTK_TREE_MODEL(store), &iter, NULL, (gint)row);
+            else gtk_list_store_append(store, &iter);
             for (column = 0; column < columns; ++column) {
                 GValue value = G_VALUE_INIT;
                 g_value_init(&value, G_TYPE_STRING);
@@ -3843,6 +3884,8 @@ static xxwidgets_status gtk_create_backend(xxwidgets_widget *widget)
             }
             g_signal_connect(gtk_tree_view_get_selection(GTK_TREE_VIEW(native)), "changed", G_CALLBACK(scanresults_selected), widget);
             if (widget->kind == XXWIDGETS_DEBUGGER_DISASM || widget->kind == XXWIDGETS_DEBUGGER_REGISTERS || widget->kind == XXWIDGETS_DEBUGGER_STACK) {
+                gtk_widget_set_has_tooltip(native, TRUE);
+                g_signal_connect(native, "query-tooltip", G_CALLBACK(debug_row_tooltip), widget);
                 g_signal_connect(native, "button-press-event", G_CALLBACK(debug_table_button), widget);
                 g_signal_connect(native, "popup-menu", G_CALLBACK(debug_table_popup), widget);
                 g_signal_connect(native, "key-press-event", G_CALLBACK(debug_table_key), widget);
@@ -4747,19 +4790,30 @@ static xxwidgets_status gtk_window_menu(xxwidgets_widget *window)
     gtk_widget_state *state = window->platform;
     gtk_app_state *app = window->app->platform;
     GtkWidget *bar = NULL, *group = NULL;
-    const char *last = NULL;
+    GtkWidget *parent = NULL;
+    const char *last = NULL, *sub = NULL;
     int menu_height = 0;
     if (window->menu_count) {
         bar = gtk_menu_bar_new();
         for (size_t i = 0; i < window->menu_count; ++i) {
-            const xxwidgets_menu_item *entry = &window->menu_items[i];
+            const xxwidgets_menu_entry *entry = &window->menu_items[i];
             if (!last || strcmp(last, entry->menu)) {
                 GtkWidget *heading = gtk_menu_item_new_with_label(entry->menu);
                 group = gtk_menu_new();
                 gtk_menu_item_set_submenu(GTK_MENU_ITEM(heading), group);
                 gtk_menu_shell_append(GTK_MENU_SHELL(bar), heading);
                 last = entry->menu;
+                parent = group;
+                sub = NULL;
             }
+            if (!entry->submenu) group = parent;
+            else if (!sub || strcmp(sub, entry->submenu)) {
+                GtkWidget *heading = gtk_menu_item_new_with_label(entry->submenu);
+                group = gtk_menu_new();
+                gtk_menu_item_set_submenu(GTK_MENU_ITEM(heading), group);
+                gtk_menu_shell_append(GTK_MENU_SHELL(parent), heading);
+            }
+            sub = entry->submenu;
             GtkWidget *item = *entry->label ? gtk_menu_item_new_with_label(entry->label) : gtk_separator_menu_item_new();
             if (*entry->label) {
                 gtk_widget_set_sensitive(item, entry->enabled);

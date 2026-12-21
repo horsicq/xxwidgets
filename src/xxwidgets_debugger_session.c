@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>. SPDX-License-Identifier: MIT */
 #include "xxwidgets/xxwidgets_debugger_session.h"
 #include "xxwidgets/xxwidgets_disasm.h"
+#include "xxwidgets_debugger_columns.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -378,9 +379,10 @@ typedef struct debugger_snapshot {
     char instruction_text[XXWIDGETS_DEBUGGER_MAX_INSTRUCTIONS][DEBUGGER_INSTRUCTION_TEXT];
     size_t instruction_count;
     xxwidgets_debugger_register_rows registers;
+    const char *register_comments[XXWIDGETS_DEBUGGER_REGISTER_ROW_CAPACITY];
     xxwidgets_debugger_stack_entry stack[XXWIDGETS_DEBUGGER_MAX_STACK];
     char stack_values[XXWIDGETS_DEBUGGER_MAX_STACK][17];
-    char stack_comments[XXWIDGETS_DEBUGGER_MAX_STACK][48];
+    char stack_comments[XXWIDGETS_DEBUGGER_MAX_STACK][192];
     size_t stack_count;
     unsigned char memory[XXWIDGETS_DEBUGGER_MAX_MEMORY];
     size_t memory_size;
@@ -491,7 +493,7 @@ static void read_memory(debugger_snapshot *snapshot, const xxwidgets_debugger_se
         debugger_error(snapshot, XXWIDGETS_DEBUGGER_CONTROL_HEX, provider_failure ? session : NULL, status, snapshot->memory_size, size);
 }
 
-static void read_stack(debugger_snapshot *snapshot, const xxwidgets_debugger_session *session, uint64_t address, const xxwidgets_debugger_target *target, size_t count)
+static void read_stack(xxwidgets_widget *table, debugger_snapshot *snapshot, const xxwidgets_debugger_session *session, uint64_t address, const xxwidgets_debugger_target *target, size_t count)
 {
     size_t word_size = xxwidgets_debugger_arch_word_size(target->cpu.arch);
     size_t size = count * word_size, got = 0, i;
@@ -514,7 +516,19 @@ static void read_stack(debugger_snapshot *snapshot, const xxwidgets_debugger_ses
         if (available > word_size) available = word_size;
         (void)xxwidgets_debugger_format_stack_word(target->cpu.arch, target->big_endian, snapshot->stack_bytes + offset, available, snapshot->stack_values[i]);
         if (available < word_size) snprintf(snapshot->stack_comments[i], sizeof(snapshot->stack_comments[i]), "%s", got ? "partial read" : "unreadable");
-        else if (row->address == target->sp) snprintf(snapshot->stack_comments[i], sizeof(snapshot->stack_comments[i]), "SP");
+        else {
+            if (row->address == target->sp) snprintf(snapshot->stack_comments[i], sizeof(snapshot->stack_comments[i]), "SP");
+            else if (address == target->sp) snprintf(snapshot->stack_comments[i], sizeof(snapshot->stack_comments[i]), "SP+0x%zX", offset);
+            xxwidgets_debugger_stack_entry first, old;
+            if (xxwidgets_debugger_stack_count(table) &&
+                xxwidgets_debugger_stack_get_row(table, 0, &first) == XXWIDGETS_OK && row->address >= first.address) {
+                uint64_t index = (row->address - first.address) / word_size;
+                if (index < xxwidgets_debugger_stack_count(table) &&
+                    xxwidgets_debugger_stack_get_row(table, (size_t)index, &old) == XXWIDGETS_OK &&
+                    old.address == row->address && old.value && strcmp(old.value, row->value))
+                    row->flags |= XXWIDGETS_DEBUGGER_CHANGED;
+            }
+        }
     }
 }
 
@@ -529,7 +543,10 @@ static xxwidgets_status apply_snapshot(xxwidgets_debugger *view, const debugger_
                 status = xxwidgets_disasm_set_instructions(xxwidgets_debugger_control(view, XXWIDGETS_DEBUGGER_CONTROL_DISASM),
                     snapshot->instructions, snapshot->instruction_count, arch == XXWIDGETS_DEBUGGER_ARCH_ARM32 || arch == XXWIDGETS_DEBUGGER_ARCH_ARM64);
                 break;
-            case XXWIDGETS_DEBUGGER_CONTROL_REGISTERS: status = xxwidgets_debugger_set_registers(view, snapshot->registers.rows, snapshot->registers.count); break;
+            case XXWIDGETS_DEBUGGER_CONTROL_REGISTERS:
+                status = xxwidgets_registers_set_comments(xxwidgets_debugger_control(view, XXWIDGETS_DEBUGGER_CONTROL_REGISTERS),
+                                                          snapshot->registers.rows, snapshot->registers.count, snapshot->register_comments);
+                break;
             case XXWIDGETS_DEBUGGER_CONTROL_HEX: status = xxwidgets_debugger_set_memory(view, snapshot->memory_address, snapshot->memory, snapshot->memory_size); break;
             default: status = xxwidgets_debugger_set_stack(view, snapshot->stack, snapshot->stack_count); break;
         }
@@ -629,8 +646,25 @@ static xxwidgets_status refresh_panes(unsigned mask, xxwidgets_debugger *view, c
     if (enabled[XXWIDGETS_DEBUGGER_CONTROL_DISASM])
         read_instructions(snapshot, session, tid, disassembly_address, target.pc, instruction_count, breakpoints, breakpoint_count);
     if (enabled[XXWIDGETS_DEBUGGER_CONTROL_HEX]) read_memory(snapshot, session, memory_address, memory_size);
-    if (enabled[XXWIDGETS_DEBUGGER_CONTROL_STACK]) read_stack(snapshot, session, stack_address, &target, stack_count);
+    if (enabled[XXWIDGETS_DEBUGGER_CONTROL_STACK]) read_stack(xxwidgets_debugger_control(view, XXWIDGETS_DEBUGGER_CONTROL_STACK), snapshot, session, stack_address, &target, stack_count);
     free(breakpoints);
+    if (options->row_comment) {
+        for (size_t i = 0; i < snapshot->instruction_count; ++i) {
+            const char *text = options->row_comment(options->comment_context, XXWIDGETS_DEBUGGER_CONTROL_DISASM, i);
+            if (text && *text) snapshot->instructions[i].comment = text;
+        }
+        for (size_t i = 0; i < snapshot->registers.count; ++i)
+            snapshot->register_comments[i] = options->row_comment(options->comment_context, XXWIDGETS_DEBUGGER_CONTROL_REGISTERS, i);
+        for (size_t i = 0; i < snapshot->stack_count; ++i) {
+            const char *text = options->row_comment(options->comment_context, XXWIDGETS_DEBUGGER_CONTROL_STACK, i);
+            char *label = snapshot->stack_comments[i];
+            size_t used = strlen(label);
+            if (text && *text && used + strlen(text) + 3 <= sizeof(snapshot->stack_comments[i])) {
+                if (used) strcat(label, "  ");
+                strcat(label, text);
+            }
+        }
+    }
     if (error) *error = snapshot->first_error;
     display_status = apply_snapshot(view, snapshot, target.cpu.arch);
     if (display_status == XXWIDGETS_OK) display_status = snapshot->first_error.status;

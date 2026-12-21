@@ -243,6 +243,11 @@ typedef struct xxwidgets_menu_item {
  * outside the content-cell rectangle; child coordinates remain unchanged.
  * TUI returns UNAVAILABLE. Do not replace a menu from an input callback. */
 XXWIDGETS_API xxwidgets_status xxwidgets_window_set_menu(xxwidgets_widget *window, const xxwidgets_menu_item *items, size_t count);
+/* Optional parallel array of submenu titles, one per item. NULL entries
+ * belong directly to the top-level group. Adjacent equal titles within a
+ * group share a submenu. All titles are copied. */
+XXWIDGETS_API xxwidgets_status xxwidgets_window_set_menu_ex(xxwidgets_widget *window, const xxwidgets_menu_item *items, size_t count,
+                                                           const char *const *submenus);
 XXWIDGETS_API xxwidgets_status xxwidgets_window_set_menu_item_enabled(xxwidgets_widget *window, int action, int enabled);
 
 /* Opt in to file drops anywhere in the window, including over its controls.

@@ -9,6 +9,32 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
+#if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
+#include <intrin.h>
+#elif defined(__i386__) || defined(__x86_64__)
+#include <cpuid.h>
+#endif
+
+int xxwidgets_debugger_host_profile(void)
+{
+    unsigned vendor[3] = {0};
+#if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
+    int regs[4];
+    __cpuid(regs, 0);
+    vendor[0] = regs[1];
+    vendor[1] = regs[3];
+    vendor[2] = regs[2];
+#elif defined(__i386__) || defined(__x86_64__)
+    unsigned max_leaf;
+    if (!__get_cpuid(0, &max_leaf, &vendor[0], &vendor[2], &vendor[1])) return 3;
+#endif
+    if (!memcmp(vendor, "GenuineIntel", 12)) return 1;
+    if (!memcmp(vendor, "AuthenticAMD", 12)) return 2;
+    return 3;
+}
 
 typedef struct modal_context {
     xxwidgets_widget *owner, *window, *focus, *previous_default;
@@ -124,10 +150,14 @@ typedef struct project_state {
     xxwidgets_widget *program_label, *program, *browse, *arguments_label, *arguments;
     xxwidgets_widget *directory_label, *directory, *backend_label, *backend, *format_label, *format;
     xxwidgets_widget *breakpoint_label, *breakpoint, *hint, *error, *start, *cancel;
+    xxwidgets_widget *folder, *type_label, *type, *cpu_label, *cpu, *syntax_label, *syntax;
+#ifdef __linux__
+    xxwidgets_widget *exitkill, *capture;
+#endif
     xxwidgets_debugger_project_options options;
     xxwidgets_debugger_project_info info;
     char probed_program[4096];
-    int backend_values[2], backend_count, preferred_emulate;
+    int backend_values[2], backend_count, preferred_emulate, type_count;
     int done, pending, accepted, program_dirty, backend_dirty, probed;
     xxwidgets_status layout_status;
 } project_state;
@@ -135,6 +165,7 @@ typedef struct project_state {
 enum {
     PROJECT_ACCEPT = 1,
     PROJECT_BROWSE,
+    PROJECT_FOLDER,
     PROJECT_BACKEND,
     DIALOG_CANCEL
 };
@@ -154,16 +185,28 @@ static xxwidgets_status project_layout(project_state *state)
     PLACE(program_label, 2, 0, w - 4, 1);
     PLACE(program, 2, 1, w - 18, 1);
     PLACE(browse, w - 14, 1, 12, 1);
-    PLACE(arguments_label, 2, 3, w - 4, 1);
-    PLACE(arguments, 2, 4, w - 4, 1);
-    PLACE(directory_label, 2, 6, w - 4, 1);
-    PLACE(directory, 2, 7, w - 4, 1);
-    PLACE(backend_label, 2, 9, (w - 6) / 2, 1);
-    PLACE(backend, 2, 10, (w - 6) / 2, 1);
-    PLACE(format_label, w / 2 + 1, 9, w / 2 - 3, 1);
-    PLACE(format, w / 2 + 1, 10, w / 2 - 3, 1);
-    PLACE(breakpoint_label, 2, 12, w - 4, 1);
-    PLACE(breakpoint, 2, 13, w - 4, 1);
+    PLACE(arguments_label, 2, 2, w - 4, 1);
+    PLACE(arguments, 2, 3, w - 4, 1);
+    PLACE(directory_label, 2, 4, w - 4, 1);
+    PLACE(directory, 2, 5, w - 18, 1);
+    PLACE(folder, w - 14, 5, 12, 1);
+    int half = w / 2 - 3;
+    PLACE(backend_label, 2, 6, half, 1);
+    PLACE(backend, 2, 7, half, 1);
+    PLACE(format_label, w / 2 + 1, 6, half, 1);
+    PLACE(format, w / 2 + 1, 7, half, 1);
+    PLACE(breakpoint_label, 2, 8, half, 1);
+    PLACE(breakpoint, 2, 9, half, 1);
+    PLACE(type_label, w / 2 + 1, 8, half, 1);
+    PLACE(type, w / 2 + 1, 9, half, 1);
+    PLACE(cpu_label, 2, 10, half, 1);
+    PLACE(cpu, 2, 11, half, 1);
+    PLACE(syntax_label, w / 2 + 1, 10, half, 1);
+    PLACE(syntax, w / 2 + 1, 11, half, 1);
+#ifdef __linux__
+    PLACE(capture, 2, 12, w - 4, 1);
+    PLACE(exitkill, 2, 13, w - 4, 1);
+#endif
     PLACE(hint, 2, 15, w - 4, 2);
     PLACE(error, 2, bottom - 2, w - 4, 1);
     PLACE(start, w - 36, bottom, 20, 1);
@@ -185,6 +228,7 @@ static void project_event(xxwidgets_app *app, const xxwidgets_event *event, void
         if (event->widget == state->cancel) state->done = 1;
         else if (event->widget == state->start) state->pending = PROJECT_ACCEPT;
         else if (event->widget == state->browse) state->pending = PROJECT_BROWSE;
+        else if (event->widget == state->folder) state->pending = PROJECT_FOLDER;
     } else if (event->type == XXWIDGETS_EVENT_SELECT && event->widget == state->backend) state->backend_dirty = 1;
     else if (event->type == XXWIDGETS_EVENT_CHANGE && event->widget == state->program) state->program_dirty = 1;
 }
@@ -201,7 +245,22 @@ static xxwidgets_status project_apply_mode(project_state *state)
     int emulate = project_mode(state);
     int detected = state->options.probe && state->info.format != XXWIDGETS_DEBUGGER_FORMAT_AUTO;
     xxwidgets_status status = XXWIDGETS_OK;
+    static const wchar_t *const types[] = {L"Software", L"Hardware", L"Hidden"};
+    int count = emulate ? 3 : 2;
+    if (state->type_count != count) {
+        int type = 0;
+        if (state->type_count) status = xxwidgets_widget_get_value(state->type, &type);
+        if (status == XXWIDGETS_OK) status = choices(state->type, types, count);
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state->type, type >= 0 && type < count ? type : 0);
+        if (status != XXWIDGETS_OK) return status;
+        state->type_count = count;
+    }
     state->preferred_emulate = emulate;
+#ifdef __linux__
+    status = xxwidgets_widget_set_enabled(state->capture, !emulate);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->exitkill, !emulate);
+    if (status != XXWIDGETS_OK) return status;
+#endif
     if (!emulate || detected) status = xxwidgets_widget_set_value(state->format, emulate ? state->info.format : XXWIDGETS_DEBUGGER_FORMAT_AUTO);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->format, state->backend_count && emulate && !detected);
     return status;
@@ -260,7 +319,9 @@ static xxwidgets_status project_refresh(project_state *state, int *changed)
 
 static int valid_settings(const xxwidgets_debugger_project_settings *settings)
 {
-    return settings && memchr(settings->program, 0, sizeof(settings->program)) && memchr(settings->arguments, 0, sizeof(settings->arguments)) &&
+    return settings && settings->breakpoint_type >= 0 && settings->breakpoint_type <= 2 &&
+           settings->cpu_profile >= 0 && settings->cpu_profile <= 5 && (settings->att_syntax == 0 || settings->att_syntax == 1) &&
+           memchr(settings->program, 0, sizeof(settings->program)) && memchr(settings->arguments, 0, sizeof(settings->arguments)) &&
            memchr(settings->working_directory, 0, sizeof(settings->working_directory)) && xxwidgets_valid_utf8(settings->program) &&
            xxwidgets_valid_utf8(settings->arguments) && xxwidgets_valid_utf8(settings->working_directory) &&
            settings->breakpoint >= XXWIDGETS_DEBUGGER_BREAK_ENTRY_POINT && settings->breakpoint <= XXWIDGETS_DEBUGGER_BREAK_PROCESS_CREATION &&
@@ -276,7 +337,25 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_text(state->arguments, selected->arguments, sizeof(selected->arguments), NULL);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_text(state->directory, selected->working_directory, sizeof(selected->working_directory), NULL);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->breakpoint, &breakpoint);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->type, &selected->breakpoint_type);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->cpu, &selected->cpu_profile);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->syntax, &selected->att_syntax);
     emulate = project_mode(state);
+#ifdef __linux__
+    int capture = 1, exitkill = 1;
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->capture, &capture);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->exitkill, &exitkill);
+    selected->inherit_stdio = !emulate && !capture;
+    selected->keep_on_exit = !emulate && !exitkill;
+#endif
+#ifndef _WIN32
+    struct stat dir;
+    if (status == XXWIDGETS_OK && !emulate && selected->working_directory[0] &&
+        (stat(selected->working_directory, &dir) || !S_ISDIR(dir.st_mode))) {
+        snprintf(error, error_capacity, "Choose an existing working directory.");
+        return XXWIDGETS_INVALID_ARGUMENT;
+    }
+#endif
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->format, &format);
     if (status != XXWIDGETS_OK) {
         snprintf(error, error_capacity, "A path or argument list is too long.");
@@ -305,7 +384,11 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
 xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, xxwidgets_debugger_project_settings *settings,
                                                       const xxwidgets_debugger_project_options *options, int *accepted)
 {
-    static const wchar_t *const breakpoints[] = {L"Program Entry Point", L"None", L"Process creation"};
+    static const wchar_t *const breakpoints[] = {L"Program Entry Point", L"None (run immediately)", L"Process creation (loader)"};
+    static const wchar_t *const syntax[] = {L"Intel", L"AT&T"};
+    int host = xxwidgets_debugger_host_profile();
+    const wchar_t *const profiles[] = {host == 1 ? L"Auto (Generic Intel)" : host == 2 ? L"Auto (Generic AMD)" : L"Auto (Generic x86)",
+                                      L"Generic Intel", L"Generic AMD", L"Generic x86", L"Intel Skylake", L"AMD Zen 4"};
     static const wchar_t *const backends[] = {L"Native debugger", L"Emulator"};
     static const wchar_t *const formats[] = {L"auto", L"com", L"mz", L"pe32", L"pe64", L"elf32", L"elf64"};
     static const xxwidgets_shortcut shortcuts[] = {{"Escape", DIALOG_CANCEL}, {"Ctrl+O", PROJECT_BROWSE}};
@@ -333,24 +416,46 @@ xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, x
     CONTROL(arguments, XXWIDGETS_EDIT, settings->arguments);
     CONTROL(directory_label, XXWIDGETS_LABEL, "Working directory (empty: current debugger directory)");
     CONTROL(directory, XXWIDGETS_EDIT, settings->working_directory);
+    CONTROL(folder, XXWIDGETS_BUTTON, "Folder...");
     CONTROL(backend_label, XXWIDGETS_LABEL, "Debugger backend");
     CONTROL(backend, XXWIDGETS_COMBOBOX, "");
     CONTROL(format_label, XXWIDGETS_LABEL, "Program format");
     CONTROL(format, XXWIDGETS_COMBOBOX, "");
-    CONTROL(breakpoint_label, XXWIDGETS_LABEL, "Debug breakpoint");
+    CONTROL(breakpoint_label, XXWIDGETS_LABEL, "Initial stop");
     CONTROL(breakpoint, XXWIDGETS_COMBOBOX, "");
+    CONTROL(type_label, XXWIDGETS_LABEL, "Default breakpoint type");
+    CONTROL(type, XXWIDGETS_COMBOBOX, "");
+    CONTROL(cpu_label, XXWIDGETS_LABEL, "Disassembler (x86 CPU)");
+    CONTROL(cpu, XXWIDGETS_COMBOBOX, "");
+    CONTROL(syntax_label, XXWIDGETS_LABEL, "Assembly syntax (x86)");
+    CONTROL(syntax, XXWIDGETS_COMBOBOX, "");
+#ifdef __linux__
+    CONTROL(capture, XXWIDGETS_CHECKBOX, "Capture program output");
+    CONTROL(exitkill, XXWIDGETS_CHECKBOX, "Kill target if tracer exits (PTRACE_O_EXITKILL)");
+#endif
     CONTROL(hint, XXWIDGETS_LABEL, "Use quotes around arguments with spaces; no shell expansion.\nEntry Point: stop at entry. None: run immediately.");
     CONTROL(error, XXWIDGETS_LABEL, "");
     CONTROL(start, XXWIDGETS_BUTTON, "Start debugging");
     CONTROL(cancel, XXWIDGETS_BUTTON, "Cancel");
 #undef CONTROL
     status = choices(state.breakpoint, breakpoints, 3);
+
+    if (status == XXWIDGETS_OK) status = choices(state.cpu, profiles, 6);
+    if (status == XXWIDGETS_OK) status = choices(state.syntax, syntax, 2);
+
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state.cpu, settings->cpu_profile);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state.syntax, settings->att_syntax);
+#ifdef __linux__
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state.capture, !settings->inherit_stdio);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state.exitkill, !settings->keep_on_exit);
+#endif
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state.folder, xxwidgets_file_dialog_available(state.modal.app));
     if (status == XXWIDGETS_OK) status = choices(state.backend, backends, 2);
     if (status == XXWIDGETS_OK) status = choices(state.format, formats, 7);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state.breakpoint, settings->breakpoint);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state.backend, settings->emulate);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state.format, settings->emulate ? settings->format : XXWIDGETS_DEBUGGER_FORMAT_AUTO);
-    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state.format, settings->emulate);
+    if (status == XXWIDGETS_OK) status = project_apply_mode(&state);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state.browse, xxwidgets_file_dialog_available(state.modal.app));
     if (status == XXWIDGETS_OK) status = xxwidgets_window_set_shortcuts(state.modal.window, shortcuts, sizeof(shortcuts) / sizeof(shortcuts[0]));
     if (status == XXWIDGETS_OK) status = project_layout(&state);
@@ -358,6 +463,8 @@ xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, x
         int changed;
         status = project_refresh(&state, &changed);
     }
+    if (status == XXWIDGETS_OK && settings->breakpoint_type < state.type_count)
+        status = xxwidgets_widget_set_value(state.type, settings->breakpoint_type);
     if (status == XXWIDGETS_OK) status = modal_show(&state.modal, state.arguments, state.start);
     while (status == XXWIDGETS_OK && !state.done && !state.modal.app->quit) {
         status = xxwidgets_app_poll(state.modal.app, 30);
@@ -375,14 +482,17 @@ xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, x
             status = project_apply_mode(&state);
         }
         if (status != XXWIDGETS_OK) break;
-        if (pending == PROJECT_BROWSE && xxwidgets_file_dialog_available(state.modal.app)) {
+        if ((pending == PROJECT_BROWSE || pending == PROJECT_FOLDER) && xxwidgets_file_dialog_available(state.modal.app)) {
             char initial[4096], *path = NULL;
             int picked = 0;
-            status = xxwidgets_widget_get_text(state.program, initial, sizeof(initial), NULL);
-            if (status == XXWIDGETS_OK) status = xxwidgets_file_dialog(state.modal.window, XXWIDGETS_FILE_DIALOG_OPEN, "Open File", initial, &path, &picked);
+            int folder = pending == PROJECT_FOLDER;
+            xxwidgets_widget *field = folder ? state.directory : state.program;
+            status = xxwidgets_widget_get_text(field, initial, sizeof(initial), NULL);
+            if (status == XXWIDGETS_OK) status = xxwidgets_file_dialog(state.modal.window, folder ? XXWIDGETS_FILE_DIALOG_FOLDER : XXWIDGETS_FILE_DIALOG_OPEN,
+                                                                     folder ? "Working directory" : "Open File", initial, &path, &picked);
             if (status == XXWIDGETS_OK && picked) {
-                status = xxwidgets_widget_set_text(state.program, path);
-                if (status == XXWIDGETS_OK) status = project_refresh(&state, &changed);
+                status = xxwidgets_widget_set_text(field, path);
+                if (!folder && status == XXWIDGETS_OK) status = project_refresh(&state, &changed);
                 state.program_dirty = 0;
             }
             free(path);

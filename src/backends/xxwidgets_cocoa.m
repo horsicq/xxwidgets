@@ -4404,13 +4404,14 @@ static xxwidgets_status cocoa_window_menu(xxwidgets_widget *window)
         cocoa_widget_state *state = window->platform;
         cocoa_app_state *app = window->app->platform;
         NSMenu *menu = nil, *group = nil;
-        const char *last = NULL;
+        NSMenu *parent = nil;
+        const char *last = NULL, *sub = NULL;
         if (window->menu_count) {
             menu = [app->base_menu copy];
             if (!menu) return XXWIDGETS_OUT_OF_MEMORY;
             NSInteger group_index = 1; /* Keep the application menu first. */
             for (size_t i = 0; i < window->menu_count; ++i) {
-                const xxwidgets_menu_item *entry = &window->menu_items[i];
+                const xxwidgets_menu_entry *entry = &window->menu_items[i];
                 if (!last || strcmp(last, entry->menu)) {
                     NSString *title = [NSString stringWithUTF8String:entry->menu];
                     NSMenuItem *heading = [[NSMenuItem alloc] initWithTitle:title action:NULL keyEquivalent:@""];
@@ -4420,7 +4421,20 @@ static xxwidgets_status cocoa_window_menu(xxwidgets_widget *window)
                     [menu insertItem:heading atIndex:group_index++];
                     [heading release]; [group release];
                     last = entry->menu;
+                    parent = group;
+                    sub = NULL;
                 }
+                if (!entry->submenu) group = parent;
+                else if (!sub || strcmp(sub, entry->submenu)) {
+                    NSString *title = [NSString stringWithUTF8String:entry->submenu];
+                    NSMenuItem *heading = [[NSMenuItem alloc] initWithTitle:title action:NULL keyEquivalent:@""];
+                    group = [[NSMenu alloc] initWithTitle:title];
+                    if (!heading || !group) { [heading release]; [group release]; [menu release]; return XXWIDGETS_OUT_OF_MEMORY; }
+                    [heading setSubmenu:group];
+                    [parent addItem:heading];
+                    [heading release]; [group release];
+                }
+                sub = entry->submenu;
                 if (!*entry->label) [group addItem:[NSMenuItem separatorItem]];
                 else {
                     NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:[NSString stringWithUTF8String:entry->label]

@@ -3,11 +3,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void free_items(xxwidgets_menu_item *items, size_t count)
+static void free_items(xxwidgets_menu_entry *items, size_t count)
 {
     for (size_t i = 0; i < count; ++i) {
-        free((void *)items[i].menu);
-        free((void *)items[i].label);
+        free(items[i].menu);
+        free(items[i].label);
+        free(items[i].submenu);
     }
     free(items);
 }
@@ -29,7 +30,12 @@ static char *copy_text(const char *text)
 
 xxwidgets_status xxwidgets_window_set_menu(xxwidgets_widget *window, const xxwidgets_menu_item *items, size_t count)
 {
-    xxwidgets_menu_item *copy = NULL, *previous;
+    return xxwidgets_window_set_menu_ex(window, items, count, NULL);
+}
+
+xxwidgets_status xxwidgets_window_set_menu_ex(xxwidgets_widget *window, const xxwidgets_menu_item *items, size_t count, const char *const *submenus)
+{
+    xxwidgets_menu_entry *copy = NULL, *previous;
     size_t previous_count;
     xxwidgets_status status;
     if (!window || window->kind != XXWIDGETS_WINDOW || (!items && count) || count > 4096) return XXWIDGETS_INVALID_ARGUMENT;
@@ -38,6 +44,7 @@ xxwidgets_status xxwidgets_window_set_menu(xxwidgets_widget *window, const xxwid
     for (size_t i = 0; i < count; ++i) {
         if (!items[i].menu || !*items[i].menu || !xxwidgets_valid_utf8(items[i].menu) || (items[i].label && !xxwidgets_valid_utf8(items[i].label)))
             return XXWIDGETS_INVALID_ARGUMENT;
+        if (submenus && submenus[i] && (!*submenus[i] || !xxwidgets_valid_utf8(submenus[i]))) return XXWIDGETS_INVALID_ARGUMENT;
         if (items[i].label && *items[i].label) {
             if (!items[i].action || (items[i].enabled != 0 && items[i].enabled != 1)) return XXWIDGETS_INVALID_ARGUMENT;
             for (size_t j = 0; j < i; ++j)
@@ -52,10 +59,12 @@ xxwidgets_status xxwidgets_window_set_menu(xxwidgets_widget *window, const xxwid
         copy = calloc(count, sizeof(*copy));
         if (!copy) return XXWIDGETS_OUT_OF_MEMORY;
         for (size_t i = 0; i < count; ++i) {
-            copy[i] = items[i];
+            copy[i].action = items[i].action;
+            copy[i].enabled = items[i].enabled;
+            if (submenus && submenus[i]) copy[i].submenu = copy_text(submenus[i]);
             copy[i].menu = copy_text(items[i].menu);
             copy[i].label = copy_text(items[i].label ? items[i].label : "");
-            if (!copy[i].menu || !copy[i].label) {
+            if (!copy[i].menu || !copy[i].label || (submenus && submenus[i] && !copy[i].submenu)) {
                 free_items(copy, i + 1);
                 return XXWIDGETS_OUT_OF_MEMORY;
             }
@@ -82,7 +91,7 @@ xxwidgets_status xxwidgets_window_set_menu_item_enabled(xxwidgets_widget *window
     if (window->app->dispatch_depth || window->app->syncing || window->app->quit) return XXWIDGETS_BUSY;
     if (!window->app->ops->window_menu) return XXWIDGETS_UNAVAILABLE;
     for (size_t i = 0; i < window->menu_count; ++i) {
-        xxwidgets_menu_item *item = &window->menu_items[i];
+        xxwidgets_menu_entry *item = &window->menu_items[i];
         if (item->action != action || !*item->label) continue;
         if (item->enabled == enabled) return XXWIDGETS_OK;
         int previous = item->enabled;

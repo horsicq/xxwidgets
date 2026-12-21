@@ -32,6 +32,10 @@ typedef struct xxwidgets_debugger_project_settings {
     xxwidgets_debugger_initial_breakpoint breakpoint;
     int emulate; /* 0: native debugger; 1: emulator. */
     xxwidgets_debugger_project_format format;
+    int breakpoint_type; /* Software, hardware, hidden */
+    int cpu_profile; /* Auto, Intel, AMD, generic, Skylake, Zen 4 */
+    int att_syntax;
+    int keep_on_exit, inherit_stdio; /* Native Linux only */
 } xxwidgets_debugger_project_settings;
 
 #define XXWIDGETS_DEBUGGER_PROJECT_NATIVE 1u
@@ -65,6 +69,7 @@ typedef struct xxwidgets_debugger_project_options {
  * On Start, validated settings replace the caller's object and accepted is 1.
  * Cancellation/close leaves settings unchanged and reports accepted == 0.
  * Call on the UI thread outside an input callback, as other modal APIs do. */
+XXWIDGETS_API int xxwidgets_debugger_host_profile(void);
 XXWIDGETS_API xxwidgets_status xxwidgets_debugger_project_dialog(xxwidgets_widget *owner, xxwidgets_debugger_project_settings *settings, int *accepted);
 
 /* Optional file-aware chooser. The callback supplies available backend labels

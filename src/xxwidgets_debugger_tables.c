@@ -220,7 +220,7 @@ static xxwidgets_status format_row(const struct xxwidgets_debugger_table_state *
     return XXWIDGETS_OK;
 }
 
-static xxwidgets_status set_rows(xxwidgets_widget *widget, xxwidgets_kind kind, const void *records, size_t count)
+static xxwidgets_status set_rows(xxwidgets_widget *widget, xxwidgets_kind kind, const void *records, size_t count, const char *const *comments)
 {
     const debugger_descriptor *d = descriptor(kind);
     struct xxwidgets_debugger_table_state *state, *previous;
@@ -278,7 +278,12 @@ static xxwidgets_status set_rows(xxwidgets_widget *widget, xxwidgets_kind kind, 
         for (size_t column = 0; column < d->columns; ++column) {
             char buffer[64];
             size_t width;
-            status = escaped_cell(cell_text(widget, copy, column, buffer), &state->cells[row * d->columns + column]);
+            const char *text = comments && column == 3 ? comments[row] : cell_text(widget, copy, column, buffer);
+            if (comments && column == 3 && text && !xxwidgets_valid_utf8(text)) {
+                status = XXWIDGETS_INVALID_ARGUMENT;
+                goto failed;
+            }
+            status = escaped_cell(text, &state->cells[row * d->columns + column]);
             if (status != XXWIDGETS_OK) goto failed;
             if (kind == XXWIDGETS_DEBUGGER_DISASM && (column == 2 || column == 3))
                 for (char *p = state->cells[row * d->columns + column]; *p; ++p) {
@@ -332,6 +337,11 @@ failed:
     return status;
 }
 
+xxwidgets_status xxwidgets_registers_set_comments(xxwidgets_widget *widget, const xxwidgets_debugger_register *rows, size_t count, const char *const *comments)
+{
+    return set_rows(widget, XXWIDGETS_DEBUGGER_REGISTERS, rows, count, comments);
+}
+
 xxwidgets_status xxwidgets_debugger_disasm_reformat(xxwidgets_widget *widget)
 {
     int selected;
@@ -339,7 +349,7 @@ xxwidgets_status xxwidgets_debugger_disasm_reformat(xxwidgets_widget *widget)
     if (!widget || widget->kind != XXWIDGETS_DEBUGGER_DISASM) return XXWIDGETS_INVALID_ARGUMENT;
     if (!widget->debugger_table) return XXWIDGETS_OK;
     selected = widget->value;
-    status = set_rows(widget, widget->kind, widget->debugger_table->records, widget->debugger_table->count);
+    status = set_rows(widget, widget->kind, widget->debugger_table->records, widget->debugger_table->count, NULL);
     if (status == XXWIDGETS_OK && selected >= 0 && (size_t)selected < widget->item_count) status = xxwidgets_widget_set_value(widget, selected);
     return status;
 }
@@ -372,11 +382,11 @@ static xxwidgets_status get_selection(xxwidgets_widget *widget, xxwidgets_kind k
 #define DEFINE_TABLE(name, type, widget_kind)                                                                  \
     xxwidgets_status xxwidgets_debugger_##name##_set_rows(xxwidgets_widget *w, const type *rows, size_t count) \
     {                                                                                                          \
-        return set_rows(w, widget_kind, rows, count);                                                          \
+        return set_rows(w, widget_kind, rows, count, NULL);                                                          \
     }                                                                                                          \
     xxwidgets_status xxwidgets_debugger_##name##_clear(xxwidgets_widget *w)                                    \
     {                                                                                                          \
-        return set_rows(w, widget_kind, NULL, 0);                                                              \
+        return set_rows(w, widget_kind, NULL, 0, NULL);                                                              \
     }                                                                                                          \
     size_t xxwidgets_debugger_##name##_count(const xxwidgets_widget *w)                                        \
     {                                                                                                          \
@@ -431,7 +441,7 @@ xxwidgets_status xxwidgets_memory_map_table_set_rows(xxwidgets_widget *w, const 
             (r->address != UINT64_MAX && r->size > UINT64_MAX - r->address))
             return XXWIDGETS_INVALID_ARGUMENT;
     }
-    return set_rows(w, XXWIDGETS_MEMORY_MAP, rows, count);
+    return set_rows(w, XXWIDGETS_MEMORY_MAP, rows, count, NULL);
 }
 xxwidgets_status xxwidgets_memory_map_table_set_compact(xxwidgets_widget *w, int compact)
 {
@@ -459,7 +469,7 @@ xxwidgets_status xxwidgets_memory_map_table_set_compact(xxwidgets_widget *w, int
 }
 xxwidgets_status xxwidgets_memory_map_table_clear(xxwidgets_widget *w)
 {
-    return set_rows(w, XXWIDGETS_MEMORY_MAP, NULL, 0);
+    return set_rows(w, XXWIDGETS_MEMORY_MAP, NULL, 0, NULL);
 }
 size_t xxwidgets_memory_map_table_count(const xxwidgets_widget *w)
 {

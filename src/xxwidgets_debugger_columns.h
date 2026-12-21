@@ -9,6 +9,7 @@ typedef struct debugger_descriptor {
     size_t widths[6], maximums[6];
 } debugger_descriptor;
 
+xxwidgets_status xxwidgets_registers_set_comments(xxwidgets_widget *widget, const xxwidgets_debugger_register *rows, size_t count, const char *const *comments);
 extern const debugger_descriptor xxwidgets_registers_columns;
 extern const debugger_descriptor xxwidgets_stack_columns;
 const char *xxwidgets_registers_cell(const xxwidgets_debugger_register *, size_t);

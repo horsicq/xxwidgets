@@ -5884,13 +5884,14 @@ static xxwidgets_status win32_window_menu(xxwidgets_widget *window)
     xxwidgets_win32_widget *state = window->platform;
     HWND handle = (HWND)window->native;
     HMENU menu = NULL, group = NULL;
-    const char *last = NULL;
+    HMENU parent = NULL;
+    const char *last = NULL, *sub = NULL;
     xxwidgets_status status = XXWIDGETS_OK;
     if (window->menu_count) {
         menu = CreateMenu();
         if (!menu) return XXWIDGETS_PLATFORM_ERROR;
         for (size_t i = 0; i < window->menu_count; ++i) {
-            const xxwidgets_menu_item *entry = &window->menu_items[i];
+            const xxwidgets_menu_entry *entry = &window->menu_items[i];
             wchar_t *wide = NULL;
             if (!last || strcmp(last, entry->menu)) {
                 status = win32_wide(entry->menu, &wide);
@@ -5905,7 +5906,24 @@ static xxwidgets_status win32_window_menu(xxwidgets_widget *window)
                 free(wide);
                 wide = NULL;
                 last = entry->menu;
+                parent = group;
+                sub = NULL;
             }
+            if (!entry->submenu) group = parent;
+            else if (!sub || strcmp(sub, entry->submenu)) {
+                status = win32_wide(entry->submenu, &wide);
+                if (status != XXWIDGETS_OK) goto failure;
+                group = CreatePopupMenu();
+                if (!group || !AppendMenuW(parent, MF_POPUP, (UINT_PTR)group, wide)) {
+                    if (group) DestroyMenu(group);
+                    free(wide);
+                    status = XXWIDGETS_PLATFORM_ERROR;
+                    goto failure;
+                }
+                free(wide);
+                wide = NULL;
+            }
+            sub = entry->submenu;
             if (!*entry->label) {
                 if (!AppendMenuW(group, MF_SEPARATOR, 0, NULL)) {
                     status = XXWIDGETS_PLATFORM_ERROR;

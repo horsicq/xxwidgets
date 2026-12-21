@@ -176,6 +176,10 @@ typedef struct xxwidgets_debugger_refresh_options {
     uint64_t disassembly_address, memory_address, stack_address;
     /* Zero selects defaults: 32 instructions, 256 memory bytes, 32 words. */
     size_t instruction_count, memory_size, stack_count;
+    /* Optional UTF-8 annotation borrowed through the refresh call. The
+     * callback receives a zero-based row in the new snapshot. */
+    const char *(*row_comment)(const void *, xxwidgets_debugger_control_id, size_t);
+    const void *comment_context;
 } xxwidgets_debugger_refresh_options;
 
 XXWIDGETS_API xxwidgets_status xxwidgets_debugger_session_get_state(const xxwidgets_debugger_session *, xxwidgets_debugger_session_state *);

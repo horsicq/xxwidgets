@@ -10,13 +10,13 @@ const debugger_descriptor xxwidgets_registers_columns = {sizeof(xxwidgets_debugg
                                                          2,
                                                          {offsetof(xxwidgets_debugger_register, name), offsetof(xxwidgets_debugger_register, value), 0},
                                                          offsetof(xxwidgets_debugger_register, flags),
-                                                         3,
+                                                         4,
                                                          XXWIDGETS_DEBUGGER_CHANGED,
-                                                         {"", XXW_N_("Register"), XXW_N_("Value"), NULL, NULL},
-                                                         {1, 8, 18, 0, 0},
-                                                         {1, 24, 96, 0, 0}};
+                                                         {"", XXW_N_("Register"), XXW_N_("Value"), XXW_N_("String"), NULL},
+                                                         {1, 8, 18, 22, 0},
+                                                         {1, 24, 96, 96, 0}};
 
-const char *xxwidgets_registers_cell(const xxwidgets_debugger_register *row, size_t column) { return column == 1 ? row->name : row->value; }
+const char *xxwidgets_registers_cell(const xxwidgets_debugger_register *row, size_t column) { return column == 1 ? row->name : column == 2 ? row->value : ""; }
 
 xxwidgets_status xxwidgets_registers_create(xxwidgets_widget *owner, xxwidgets_rect bounds, xxwidgets_widget **out)
 {

@@ -179,6 +179,11 @@ typedef struct xxwidgets_hex_position {
     unsigned int nibble;
 } xxwidgets_hex_position;
 
+typedef struct xxwidgets_menu_entry {
+    char *menu, *label, *submenu;
+    int action, enabled;
+} xxwidgets_menu_entry;
+
 struct xxwidgets_widget {
     xxwidgets_app *app;
     xxwidgets_widget *parent;
@@ -191,7 +196,7 @@ struct xxwidgets_widget {
     char *text;
     char **items;
     size_t item_count;
-    xxwidgets_menu_item *menu_items;
+    xxwidgets_menu_entry *menu_items;
     size_t menu_count;
     unsigned char *hex_data;
     size_t hex_size;

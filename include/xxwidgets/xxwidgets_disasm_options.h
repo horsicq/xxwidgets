@@ -46,6 +46,17 @@ typedef enum xxwidgets_disasm_color_id {
     XXWIDGETS_DISASM_COLOR_ARM_OPCODE_PUSH,
     XXWIDGETS_DISASM_COLOR_ARM_OPCODE_POP,
     XXWIDGETS_DISASM_COLOR_ARM_OPCODE_NOP,
+    XXWIDGETS_DISASM_COLOR_ADDRESS,
+    XXWIDGETS_DISASM_COLOR_BYTES,
+    XXWIDGETS_DISASM_COLOR_OFFSET,
+    XXWIDGETS_DISASM_COLOR_TARGET,
+    XXWIDGETS_DISASM_COLOR_COMMENT,
+    XXWIDGETS_DISASM_COLOR_BREAKPOINT,
+    XXWIDGETS_DISASM_COLOR_TRANSFER,
+    XXWIDGETS_DISASM_COLOR_ARITHMETIC,
+    XXWIDGETS_DISASM_COLOR_LOGIC,
+    XXWIDGETS_DISASM_COLOR_COMPARE,
+    XXWIDGETS_DISASM_COLOR_PREFIX,
     XXWIDGETS_DISASM_COLOR_COUNT
 } xxwidgets_disasm_color_id;
 
@@ -54,11 +65,19 @@ typedef enum xxwidgets_disasm_color_id {
 typedef struct xxwidgets_disasm_color {
     uint32_t foreground, background;
 } xxwidgets_disasm_color;
+#define XXWIDGETS_DISASM_MAX_RULES 128
+typedef struct xxwidgets_disasm_rule {
+    char mnemonic[32]; /* Lowercase ASCII, matched against the complete mnemonic. */
+    xxwidgets_disasm_color color;
+} xxwidgets_disasm_rule;
+
 typedef struct xxwidgets_disasm_options {
     int syntax;                               /* xxwidgets_disasm_syntax; ARM retains its native syntax. */
     int uppercase, location_colon, highlight; /* Each 0 or 1. */
     xxwidgets_font font;
     xxwidgets_disasm_color colors[XXWIDGETS_DISASM_COLOR_COUNT];
+    size_t rule_count;
+    xxwidgets_disasm_rule rules[XXWIDGETS_DISASM_MAX_RULES];
 } xxwidgets_disasm_options;
 
 XXWIDGETS_API xxwidgets_status xxwidgets_disasm_options_init(xxwidgets_disasm_options *options);

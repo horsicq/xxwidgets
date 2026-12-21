@@ -40,6 +40,17 @@ static const char *const color_keys[XXWIDGETS_DISASM_COLOR_COUNT] = {
     "arm_opcode_push",
     "arm_opcode_pop",
     "arm_opcode_nop",
+    "address",
+    "bytes",
+    "offset",
+    "target",
+    "comment",
+    "breakpoint",
+    "transfer",
+    "arithmetic",
+    "logic",
+    "compare",
+    "prefix",
 };
 /* Untranslated labels (msgids): xxwidgets_disasm_color_name returns them and
  * the caller translates them. The keys above are stable settings names and
@@ -79,11 +90,23 @@ static const char *const color_names[XXWIDGETS_DISASM_COLOR_COUNT] = {
     XXW_N_("ARM instruction Push"),
     XXW_N_("ARM instruction Pop"),
     XXW_N_("ARM instruction Nop"),
+    XXW_N_("Addresses"),
+    XXW_N_("Instruction bytes"),
+    XXW_N_("Memory offsets"),
+    XXW_N_("Branch targets"),
+    XXW_N_("Comments"),
+    XXW_N_("Breakpoint marker"),
+    XXW_N_("Data transfer"),
+    XXW_N_("Arithmetic"),
+    XXW_N_("Logic and shifts"),
+    XXW_N_("Compare and test"),
+    XXW_N_("Instruction prefixes"),
 };
 static const uint32_t default_foreground[XXWIDGETS_DISASM_COLOR_COUNT] = {
     UINT32_MAX, 0xFF0000, 0x960000, 0x007800, 0x0000A0, 0x006E8C, UINT32_MAX, 0x960000, 0xAA5500, 0x008080, 0x808000, 0xC71585,
     0x800080,   0x556B2F, 0x2E8B57, 0x2E8B57, 0x2E8B57, 0x8C00B0, 0xB22222,   0x969696, 0x2864B4, 0x2864B4, 0x1E8C1E, 0x0000CD,
     0x787878,   0x8C00B0, 0x960000, 0xAA5500, 0x0000CD, 0x8C00B0, 0xB22222,   0x2864B4, 0x2864B4, 0x969696,
+    UINT32_MAX, 0x007800, 0x007800, 0x006E8C, 0x006E8C, 0xBB2030, 0x0000A0, 0x0000A0, 0x0000A0, 0x0000A0, 0x006E8C,
 };
 
 const char *xxwidgets_disasm_color_key(xxwidgets_disasm_color_id color)
@@ -114,8 +137,16 @@ xxwidgets_status xxwidgets_disasm_options_validate(const xxwidgets_disasm_option
         (options->uppercase != 0 && options->uppercase != 1) || (options->location_colon != 0 && options->location_colon != 1) ||
         (options->highlight != 0 && options->highlight != 1) || !xxwidgets_font_valid(&options->font))
         return XXWIDGETS_INVALID_ARGUMENT;
-    for (size_t i = 0; i < XXWIDGETS_DISASM_COLOR_COUNT; ++i) {
-        const xxwidgets_disasm_color *c = options->colors + i;
+    if (options->rule_count > XXWIDGETS_DISASM_MAX_RULES) return XXWIDGETS_INVALID_ARGUMENT;
+    for (size_t i = 0; i < options->rule_count; ++i) {
+        const char *name = options->rules[i].mnemonic;
+        if (!memchr(name, 0, sizeof(options->rules[i].mnemonic)) || !*name || *name < 'a' || *name > 'z' ||
+            name[strspn(name, "abcdefghijklmnopqrstuvwxyz0123456789._")]) return XXWIDGETS_INVALID_ARGUMENT;
+        for (size_t j = 0; j < i; ++j)
+            if (!strcmp(name, options->rules[j].mnemonic)) return XXWIDGETS_INVALID_ARGUMENT;
+    }
+    for (size_t i = 0; i < XXWIDGETS_DISASM_COLOR_COUNT + options->rule_count; ++i) {
+        const xxwidgets_disasm_color *c = i < XXWIDGETS_DISASM_COLOR_COUNT ? options->colors + i : &options->rules[i - XXWIDGETS_DISASM_COLOR_COUNT].color;
         if ((c->foreground > 0xFFFFFF && c->foreground != UINT32_MAX) || (c->background > 0xFFFFFF && c->background != UINT32_MAX)) return XXWIDGETS_INVALID_ARGUMENT;
     }
     return XXWIDGETS_OK;
@@ -205,13 +236,44 @@ static int mnemonic_class(const char *word, int arm)
         if (!strncmp(word, "ret", 3) || !strncmp(word, "iret", 4)) return XXWIDGETS_DISASM_COLOR_X86_OPCODE_RET;
         if (!strncmp(word, "nop", 3) || !strcmp(word, "pause")) return XXWIDGETS_DISASM_COLOR_X86_OPCODE_NOP;
         if (!strncmp(word, "push", 4)) return XXWIDGETS_DISASM_COLOR_X86_OPCODE_PUSH;
-        if (!strncmp(word, "pop", 3)) return XXWIDGETS_DISASM_COLOR_X86_OPCODE_POP;
+        if (one_of(word, "pop popw popl popq popa popad popaw popal popf popfw popfd popfq")) return XXWIDGETS_DISASM_COLOR_X86_OPCODE_POP;
         if (!strncmp(word, "jmp", 3)) return XXWIDGETS_DISASM_COLOR_X86_OPCODE_JMP;
         if (word[0] == 'j' || !strncmp(word, "loop", 4)) return XXWIDGETS_DISASM_COLOR_X86_OPCODE_COND_JMP;
         if (!strcmp(word, "int3")) return XXWIDGETS_DISASM_COLOR_X86_OPCODE_INT3;
         if (one_of(word, "syscall sysenter sysexit sysret")) return XXWIDGETS_DISASM_COLOR_X86_OPCODE_SYSCALL;
     }
+    if (one_of(word, "mov movzx movsx movsxd lea xchg ldr str ldp stp movz movk movn mvn")) return XXWIDGETS_DISASM_COLOR_TRANSFER;
+    if (one_of(word, "add adds sub subs adc sbb inc dec neg mul imul div idiv sdiv udiv madd msub")) return XXWIDGETS_DISASM_COLOR_ARITHMETIC;
+    if (one_of(word, "and or xor not shl shr sar sal rol ror rcl rcr shld shrd ands eor orr bic asr lsr lsl")) return XXWIDGETS_DISASM_COLOR_LOGIC;
+    if (one_of(word, "cmp test cmn tst teq ucomiss ucomisd")) return XXWIDGETS_DISASM_COLOR_COMPARE;
     return XXWIDGETS_DISASM_COLOR_OPCODE;
+}
+
+static int branch_operand(int color)
+{
+    return color == XXWIDGETS_DISASM_COLOR_X86_OPCODE_CALL || color == XXWIDGETS_DISASM_COLOR_X86_OPCODE_JMP ||
+           color == XXWIDGETS_DISASM_COLOR_X86_OPCODE_COND_JMP || color == XXWIDGETS_DISASM_COLOR_ARM_OPCODE_BRANCH ||
+           color == XXWIDGETS_DISASM_COLOR_ARM_OPCODE_BRANCHLINK;
+}
+
+static int opcode_color(const xxwidgets_disasm_options *options, char *name, int arm, int *branch)
+{
+    int color = mnemonic_class(name, arm);
+    *branch = branch_operand(color);
+    for (size_t i = 0; i < options->rule_count; ++i)
+        if (!strcmp(options->rules[i].mnemonic, name)) return XXWIDGETS_DISASM_COLOR_COUNT + (int)i;
+    /* AT&T mnemonics can have an operand-size suffix. Prefer an exact rule. */
+    size_t n = strlen(name);
+    if (!arm && color != XXWIDGETS_DISASM_COLOR_X86_OPCODE_COND_JMP && n > 2 && strchr("bwlq", name[n - 1])) {
+        name[n - 1] = 0;
+        int base = mnemonic_class(name, 0);
+        if (base != XXWIDGETS_DISASM_COLOR_OPCODE && (base == color || color == XXWIDGETS_DISASM_COLOR_OPCODE)) {
+            color = base;
+            for (size_t i = 0; i < options->rule_count; ++i)
+                if (!strcmp(options->rules[i].mnemonic, name)) return XXWIDGETS_DISASM_COLOR_COUNT + (int)i;
+        }
+    }
+    return color;
 }
 size_t xxwidgets_disasm_spans(const xxwidgets_widget *widget, size_t row, size_t column, int selected, xxwidgets_disasm_span *spans, size_t capacity)
 {
@@ -219,7 +281,7 @@ size_t xxwidgets_disasm_spans(const xxwidgets_widget *widget, size_t row, size_t
     const char *text;
     xxwidgets_debugger_instruction instruction;
     size_t count = 0, at = 0, model;
-    int mnemonic = 1;
+    int mnemonic = 1, memory = 0, branch = 0;
     uint32_t row_background = UINT32_MAX;
     if (!widget || widget->kind != XXWIDGETS_DEBUGGER_DISASM || !spans || !capacity || column > 4) return 0;
     options = &widget->app->disasm_options;
@@ -228,14 +290,19 @@ size_t xxwidgets_disasm_spans(const xxwidgets_widget *widget, size_t row, size_t
     if (model == SIZE_MAX || xxwidgets_debugger_disasm_get_row(widget, model, &instruction) != XXWIDGETS_OK) return 0;
     text = xxwidgets_debugger_table_cell(widget, model, column);
     if (instruction.flags & XXWIDGETS_DEBUGGER_CURRENT) row_background = options->colors[XXWIDGETS_DISASM_COLOR_CURRENTIP].background;
+    /* Preserve the native selection contrast. The PC marker keeps its own
+     * selection color independently of the address and operand styles. */
     if (selected && column != 0) return 0;
     if (column != 3) {
-        int color = column == 0                                        ? (selected ? XXWIDGETS_DISASM_COLOR_ARROWS_SELECTED : XXWIDGETS_DISASM_COLOR_ARROWS)
-                    : column == 2                                      ? XXWIDGETS_DISASM_COLOR_NUMBERS
-                    : column == 4                                      ? XXWIDGETS_DISASM_COLOR_REFS
-                    : (instruction.flags & XXWIDGETS_DEBUGGER_CURRENT) ? XXWIDGETS_DISASM_COLOR_CURRENTIP
-                                                                       : -1;
-        xxwidgets_disasm_color c = color >= 0 ? options->colors[color] : (xxwidgets_disasm_color){UINT32_MAX, UINT32_MAX};
+        int color;
+        if (column == 0) color = selected ? XXWIDGETS_DISASM_COLOR_ARROWS_SELECTED :
+            (instruction.flags & XXWIDGETS_DEBUGGER_BREAKPOINT) ? XXWIDGETS_DISASM_COLOR_BREAKPOINT : XXWIDGETS_DISASM_COLOR_ARROWS;
+        else if (column == 2) color = XXWIDGETS_DISASM_COLOR_BYTES;
+        else if (column == 4) color = XXWIDGETS_DISASM_COLOR_COMMENT;
+        else color = (instruction.flags & XXWIDGETS_DEBUGGER_CURRENT) ? XXWIDGETS_DISASM_COLOR_CURRENTIP : XXWIDGETS_DISASM_COLOR_ADDRESS;
+        xxwidgets_disasm_color c = options->colors[color];
+        if (color == XXWIDGETS_DISASM_COLOR_CURRENTIP && c.foreground == UINT32_MAX)
+            c.foreground = options->colors[XXWIDGETS_DISASM_COLOR_ADDRESS].foreground;
         spans[0] = (xxwidgets_disasm_span){0, strlen(text), c.foreground, c.background == UINT32_MAX ? row_background : c.background};
         return 1;
     }
@@ -250,18 +317,26 @@ size_t xxwidgets_disasm_spans(const xxwidgets_widget *widget, size_t row, size_t
                 at++;
             }
             word[n] = 0;
-            const char *plain = word + (word[0] == '%' || word[0] == '$' || word[0] == '#');
+            char *plain = word + (word[0] == '%' || word[0] == '$' || word[0] == '#');
             if (mnemonic) {
-                color = mnemonic_class(plain, widget->disasm_arm);
                 mnemonic = one_of(plain, "lock rep repe repz repne repnz");
-            } else if ((color = register_class(plain, widget->disasm_arm)) >= 0) {
-            } else color = isdigit((unsigned char)*plain) || word[0] == '$' || word[0] == '#' ? XXWIDGETS_DISASM_COLOR_NUMBERS : XXWIDGETS_DISASM_COLOR_REFS;
+                color = mnemonic ? XXWIDGETS_DISASM_COLOR_PREFIX : opcode_color(options, plain, widget->disasm_arm, &branch);
+            } else if ((color = register_class(plain, widget->disasm_arm)) < 0) {
+                if (isdigit((unsigned char)*plain) || word[0] == '$' || word[0] == '#') {
+                    if (memory || text[at] == '(') color = XXWIDGETS_DISASM_COLOR_OFFSET;
+                    else color = branch ? XXWIDGETS_DISASM_COLOR_TARGET : XXWIDGETS_DISASM_COLOR_NUMBERS;
+                } else color = XXWIDGETS_DISASM_COLOR_REFS;
+            }
         } else {
+            if (text[start] == '[') memory = 1;
+            if (text[start] == ']') memory = 0;
             at++;
+            while (((unsigned char)text[at] & 0xC0) == 0x80) ++at;
             color = XXWIDGETS_DISASM_COLOR_REFS;
             if (text[start] == ' ' || text[start] == '\t' || text[start] == ',') color = -1;
         }
-        xxwidgets_disasm_color c = color >= 0 ? options->colors[color] : (xxwidgets_disasm_color){UINT32_MAX, UINT32_MAX};
+        xxwidgets_disasm_color c = color < 0 ? (xxwidgets_disasm_color){UINT32_MAX, UINT32_MAX} :
+            color < XXWIDGETS_DISASM_COLOR_COUNT ? options->colors[color] : options->rules[color - XXWIDGETS_DISASM_COLOR_COUNT].color;
         spans[count++] = (xxwidgets_disasm_span){start, at - start, c.foreground, c.background == UINT32_MAX ? row_background : c.background};
     }
     return count;
