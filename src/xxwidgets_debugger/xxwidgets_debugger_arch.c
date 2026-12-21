@@ -4,37 +4,6 @@
 
 static const char hex_digits[] = "0123456789ABCDEF";
 
-static xxwidgets_status format_m68k(const xxwidgets_debugger_m68k_state *state, xxwidgets_debugger_register_rows *rows)
-{
-    static const char *const flags[] = {"T", "S", "IPL", "X", "N", "Z", "V", "C"};
-    static const unsigned shifts[] = {15, 13, 8, 4, 3, 2, 1, 0};
-    xxwidgets_status status;
-    size_t i;
-    char name[3] = {'D', '0', 0};
-    for (i = 0; i < 8u; ++i) {
-        name[1] = (char)('0' + i);
-        status = xxwidgets_debugger_add_scalar(rows, name, state->d[i], 8u);
-        if (status != XXWIDGETS_OK) return status;
-    }
-    name[0] = 'A';
-    for (i = 0; i < 8u; ++i) {
-        name[1] = (char)('0' + i);
-        status = xxwidgets_debugger_add_scalar(rows, name, state->a[i], 8u);
-        if (status != XXWIDGETS_OK) return status;
-    }
-    status = xxwidgets_debugger_add_scalar(rows, "PC", state->pc, 8u);
-    if (status != XXWIDGETS_OK) return status;
-    status = xxwidgets_debugger_add_scalar(rows, "SR", state->sr, 4u);
-    if (status != XXWIDGETS_OK) return status;
-    for (i = 0; i < sizeof(shifts) / sizeof(shifts[0]); ++i) {
-        status = xxwidgets_debugger_add_scalar(rows, flags[i], (state->sr >> shifts[i]) & (i == 2u ? 7u : 1u), 1u);
-        if (status != XXWIDGETS_OK) return status;
-    }
-    status = xxwidgets_debugger_add_scalar(rows, "USP", state->usp, 8u);
-    if (status != XXWIDGETS_OK) return status;
-    return xxwidgets_debugger_add_scalar(rows, "SSP", state->ssp, 8u);
-}
-
 static xxwidgets_status begin_row(xxwidgets_debugger_register_rows *rows, const char *name)
 {
     size_t length;
@@ -64,19 +33,36 @@ xxwidgets_status xxwidgets_debugger_add_scalar(xxwidgets_debugger_register_rows 
     return XXWIDGETS_OK;
 }
 
-xxwidgets_status xxwidgets_debugger_add_vector(xxwidgets_debugger_register_rows *rows, const char *name, const uint8_t value[16])
+xxwidgets_status xxwidgets_debugger_add_bytes(xxwidgets_debugger_register_rows *rows, const char *name, const uint8_t *value, unsigned size)
 {
-    xxwidgets_status status;
-    size_t i;
-    if (!value) return XXWIDGETS_INVALID_ARGUMENT;
-    status = begin_row(rows, name);
+    if (!value || !size || size > 16) return XXWIDGETS_INVALID_ARGUMENT;
+    xxwidgets_status status = begin_row(rows, name);
     if (status != XXWIDGETS_OK) return status;
-    for (i = 0; i < 16; ++i) {
-        rows->values[rows->count][i * 2] = hex_digits[value[15 - i] >> 4];
-        rows->values[rows->count][i * 2 + 1] = hex_digits[value[15 - i] & 15u];
+    for (unsigned i = 0; i < size; ++i) {
+        uint8_t byte = value[size - i - 1];
+        rows->values[rows->count][i * 2] = hex_digits[byte >> 4];
+        rows->values[rows->count][i * 2 + 1] = hex_digits[byte & 15u];
     }
-    rows->values[rows->count][32] = 0;
+    rows->values[rows->count][size * 2] = 0;
     ++rows->count;
+    return XXWIDGETS_OK;
+}
+
+xxwidgets_status xxwidgets_debugger_add_empty(xxwidgets_debugger_register_rows *rows, const char *name)
+{
+    xxwidgets_status status = begin_row(rows, name);
+    if (status == XXWIDGETS_OK) strcpy(rows->values[rows->count++], "empty");
+    return status;
+}
+
+xxwidgets_status xxwidgets_debugger_add_fields(xxwidgets_debugger_register_rows *rows, uint64_t value,
+                                              const xxwidgets_debugger_field *fields, size_t count)
+{
+    for (size_t i = 0; i < count; ++i) {
+        const xxwidgets_debugger_field *f = &fields[i];
+        xxwidgets_status status = xxwidgets_debugger_add_scalar(rows, f->name, (value >> f->shift) & f->mask, f->mask > 15 ? 2 : 1);
+        if (status != XXWIDGETS_OK) return status;
+    }
     return XXWIDGETS_OK;
 }
 
@@ -88,12 +74,12 @@ xxwidgets_status xxwidgets_debugger_format_registers(const xxwidgets_debugger_cp
     if (!cpu || !output) return XXWIDGETS_INVALID_ARGUMENT;
     memset(&staged, 0, sizeof(staged));
     switch (cpu->arch) {
-        case XXWIDGETS_DEBUGGER_ARCH_X86_16: status = xxwidgets_debugger_format_x86_16(&cpu->regs.x86, &staged); break;
-        case XXWIDGETS_DEBUGGER_ARCH_X86_32: status = xxwidgets_debugger_format_x86_32(&cpu->regs.x86, &staged); break;
-        case XXWIDGETS_DEBUGGER_ARCH_X86_64: status = xxwidgets_debugger_format_x86_64(&cpu->regs.x86, &staged); break;
+        case XXWIDGETS_DEBUGGER_ARCH_X86_16:
+        case XXWIDGETS_DEBUGGER_ARCH_X86_32:
+        case XXWIDGETS_DEBUGGER_ARCH_X86_64: status = xxwidgets_debugger_format_x86(cpu, &staged); break;
         case XXWIDGETS_DEBUGGER_ARCH_ARM32: status = xxwidgets_debugger_format_arm32(&cpu->regs.arm32, &staged); break;
         case XXWIDGETS_DEBUGGER_ARCH_ARM64: status = xxwidgets_debugger_format_arm64(&cpu->regs.arm64, &staged); break;
-        case XXWIDGETS_DEBUGGER_ARCH_M68K: status = format_m68k(&cpu->regs.m68k, &staged); break;
+        case XXWIDGETS_DEBUGGER_ARCH_M68K: status = xxwidgets_debugger_format_m68k(&cpu->regs.m68k, &staged); break;
         default: return XXWIDGETS_INVALID_ARGUMENT;
     }
     if (status != XXWIDGETS_OK) return status;

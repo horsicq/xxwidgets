@@ -106,6 +106,7 @@ static xxwidgets_status get_target(void *context, uint64_t tid, xxwidgets_debugg
         regs->ip = native.ip & mask;
         regs->pc = value.pc;
         regs->flags = native.flags;
+        regs->has_fxsave = xxemul_get_x86_fxsave(adapter->emulator, regs->fxsave) == XXEMUL_STATUS_OK;
         regs->unavailable = XXWIDGETS_DEBUGGER_X86_NO_DEBUG_REGISTERS;
         for (index = 0; index < 6u; ++index) {
             regs->seg[index] = native.segment[index];

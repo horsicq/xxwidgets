@@ -60,7 +60,16 @@ static xxwidgets_status native_get_target(void *context, uint64_t tid, xxwidgets
     if (xxdebug_is_running(adapter->debugger) || xxdebug_has_exited(adapter->debugger) || !xxdebug_pid(adapter->debugger)) return native_result(adapter, XXDEBUG_E_STATE);
     status = xxdebug_get_mode(adapter->debugger, tid, &mode);
     if (status != XXDEBUG_OK) return native_result(adapter, status);
-    if (mode == XXDEBUG_MODE_ARM64 || mode == XXDEBUG_MODE_ARM64E) {
+    if (mode == XXDEBUG_MODE_ARM_A32 || mode == XXDEBUG_MODE_ARM_T32) {
+        xxdebug_arm32_regs regs;
+        status = xxdebug_get_arm32_regs(adapter->debugger, tid, &regs);
+        if (status != XXDEBUG_OK) return native_result(adapter, status);
+        result.cpu.arch = XXWIDGETS_DEBUGGER_ARCH_ARM32;
+        memcpy(result.cpu.regs.arm32.r, regs.r, sizeof(regs.r));
+        result.cpu.regs.arm32.cpsr = regs.cpsr;
+        result.sp = regs.r[13];
+        result.pc = regs.r[15];
+    } else if (mode == XXDEBUG_MODE_ARM64 || mode == XXDEBUG_MODE_ARM64E) {
         xxdebug_arm64_regs regs;
         status = xxdebug_get_arm64_regs(adapter->debugger, tid, &regs);
         if (status != XXDEBUG_OK) return native_result(adapter, status);
@@ -91,6 +100,7 @@ static xxwidgets_status native_get_target(void *context, uint64_t tid, xxwidgets
         result.cpu.regs.x86.ip = regs.ip;
         result.cpu.regs.x86.pc = regs.pc;
         result.cpu.regs.x86.flags = regs.flags;
+        result.cpu.regs.x86.has_fxsave = xxdebug_get_x86_fxsave(adapter->debugger, tid, result.cpu.regs.x86.fxsave) == XXDEBUG_OK;
         memcpy(result.cpu.regs.x86.seg, regs.seg, sizeof(regs.seg));
         memcpy(result.cpu.regs.x86.seg_base, regs.seg_base, sizeof(regs.seg_base));
         memcpy(result.cpu.regs.x86.dr, regs.dr, sizeof(regs.dr));
@@ -143,7 +153,7 @@ static xxwidgets_status native_disassemble(void *context, uint64_t tid, uint64_t
     if (!length || !text || !text_size) return native_result(adapter, XXDEBUG_E_INVALID_ARGUMENT);
     status = xxdebug_get_mode(adapter->debugger, tid, &mode);
     if (status != XXDEBUG_OK) return native_result(adapter, status);
-    window = mode == XXDEBUG_MODE_ARM64 || mode == XXDEBUG_MODE_ARM64E ? 4u : 16u;
+    window = mode == XXDEBUG_MODE_ARM64 || mode == XXDEBUG_MODE_ARM64E || mode == XXDEBUG_MODE_ARM_A32 || mode == XXDEBUG_MODE_ARM_T32 ? 4u : 16u;
     if (!native_range_valid(address, window)) return native_result(adapter, XXDEBUG_E_ACCESS);
     status = xxdebug_disassemble(adapter->debugger, address, mode, text, text_size, length);
     text[text_size - 1u] = '\0';

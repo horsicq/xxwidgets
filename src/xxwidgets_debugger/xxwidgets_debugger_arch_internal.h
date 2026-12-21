@@ -7,11 +7,16 @@
 /* Append a row with flags zero. Scalars use the low digits * 4 bits, with
  * 1..16 uppercase hexadecimal digits. Vectors contain little-endian bytes. */
 xxwidgets_status xxwidgets_debugger_add_scalar(xxwidgets_debugger_register_rows *rows, const char *name, uint64_t value, unsigned digits);
-xxwidgets_status xxwidgets_debugger_add_vector(xxwidgets_debugger_register_rows *rows, const char *name, const uint8_t value[16]);
-
-xxwidgets_status xxwidgets_debugger_format_x86_16(const xxwidgets_debugger_x86_state *state, xxwidgets_debugger_register_rows *rows);
-xxwidgets_status xxwidgets_debugger_format_x86_32(const xxwidgets_debugger_x86_state *state, xxwidgets_debugger_register_rows *rows);
-xxwidgets_status xxwidgets_debugger_format_x86_64(const xxwidgets_debugger_x86_state *state, xxwidgets_debugger_register_rows *rows);
+xxwidgets_status xxwidgets_debugger_add_bytes(xxwidgets_debugger_register_rows *rows, const char *name, const uint8_t *value, unsigned size);
+xxwidgets_status xxwidgets_debugger_add_empty(xxwidgets_debugger_register_rows *rows, const char *name);
+typedef struct xxwidgets_debugger_field {
+    const char *name;
+    unsigned shift, mask;
+} xxwidgets_debugger_field;
+xxwidgets_status xxwidgets_debugger_add_fields(xxwidgets_debugger_register_rows *rows, uint64_t value,
+                                              const xxwidgets_debugger_field *fields, size_t count);
+xxwidgets_status xxwidgets_debugger_format_x86(const xxwidgets_debugger_cpu_snapshot *cpu, xxwidgets_debugger_register_rows *rows);
+xxwidgets_status xxwidgets_debugger_format_m68k(const xxwidgets_debugger_m68k_state *state, xxwidgets_debugger_register_rows *rows);
 xxwidgets_status xxwidgets_debugger_format_arm32(const xxwidgets_debugger_arm32_state *state, xxwidgets_debugger_register_rows *rows);
 xxwidgets_status xxwidgets_debugger_format_arm64(const xxwidgets_debugger_arm64_state *state, xxwidgets_debugger_register_rows *rows);
 

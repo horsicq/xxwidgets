@@ -33,6 +33,10 @@ typedef struct xxwidgets_debugger_x86_state {
     /* Set NO_DEBUG_REGISTERS when a provider cannot read DR0..DR7. Such
      * rows are omitted, rather than presenting fabricated zero values. */
     unsigned unavailable;
+    /* Optional little-endian FXSAVE image. Only the x87, MXCSR and XMM
+     * fields are consumed. Leave has_fxsave zero for scalar-only sources. */
+    int has_fxsave;
+    uint8_t fxsave[512];
 } xxwidgets_debugger_x86_state;
 
 /* r[13] is SP, r[14] is LR, r[15] is PC. cpsr also carries the Thumb state.
@@ -71,7 +75,7 @@ typedef struct xxwidgets_debugger_cpu_snapshot {
     } regs;
 } xxwidgets_debugger_cpu_snapshot;
 
-#define XXWIDGETS_DEBUGGER_REGISTER_ROW_CAPACITY 72u
+#define XXWIDGETS_DEBUGGER_REGISTER_ROW_CAPACITY 96u
 #define XXWIDGETS_DEBUGGER_REGISTER_NAME_CAPACITY 12u
 #define XXWIDGETS_DEBUGGER_REGISTER_VALUE_CAPACITY 33u
 
@@ -87,7 +91,7 @@ typedef struct xxwidgets_debugger_register_rows {
 } xxwidgets_debugger_register_rows;
 
 /* Pure formatting, with no UI/session/backend access. Values are uppercase,
- * fixed-width hexadecimal without a prefix; row flags start at zero. Unknown
+ * fixed-width hexadecimal without a prefix (empty x87 slots show "empty"); row flags start at zero. Unknown
  * architectures and NULL arguments return INVALID_ARGUMENT. Failure leaves
  * output unchanged. Hosts may add CHANGED markers before setting the rows. */
 XXWIDGETS_API xxwidgets_status xxwidgets_debugger_format_registers(const xxwidgets_debugger_cpu_snapshot *cpu, xxwidgets_debugger_register_rows *output);

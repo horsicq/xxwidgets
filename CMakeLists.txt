@@ -334,9 +334,8 @@ set(_xxwidgets_widget_sources
     src/xxwidgets_debugger_session.c
     src/xxwidgets_debugger/xxwidgets_debugger_arch_internal.h
     src/xxwidgets_debugger/xxwidgets_debugger_arch.c
-    src/xxwidgets_debugger/xxwidgets_debugger_x86_16.c
-    src/xxwidgets_debugger/xxwidgets_debugger_x86_32.c
-    src/xxwidgets_debugger/xxwidgets_debugger_x86_64.c
+    src/xxwidgets_debugger/xxwidgets_debugger_x86.c
+    src/xxwidgets_debugger/xxwidgets_debugger_m68k.c
     src/xxwidgets_debugger/xxwidgets_debugger_arm32.c
     src/xxwidgets_debugger/xxwidgets_debugger_arm64.c
     src/xxwidgets_canvas.c
