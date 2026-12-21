@@ -638,6 +638,7 @@ static xxwidgets_status win32_preview_font(xxwidgets_widget *widget, xxwidgets_f
 
 static xxwidgets_status win32_hexview_font(xxwidgets_widget *widget, const xxwidgets_font *font)
 {
+    if (widget->kind != XXWIDGETS_HEXVIEW) return XXWIDGETS_UNAVAILABLE;
     xxwidgets_win32_app *app = (xxwidgets_win32_app *)widget->app->platform;
     xxwidgets_win32_widget *native = (xxwidgets_win32_widget *)widget->platform;
     LOGFONTW logfont;

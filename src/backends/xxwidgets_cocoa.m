@@ -417,6 +417,7 @@ static xxwidgets_status cocoa_preview_font(xxwidgets_widget *widget, xxwidgets_f
 
 static xxwidgets_status cocoa_hexview_font(xxwidgets_widget *widget, const xxwidgets_font *settings)
 {
+    if (widget->kind != XXWIDGETS_HEXVIEW) return XXWIDGETS_UNAVAILABLE;
     @autoreleasepool {
         cocoa_widget_state *state = widget->platform;
         NSFont *font = cocoa_font_create(settings, 1);

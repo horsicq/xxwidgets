@@ -91,36 +91,54 @@ xxwidgets_status xxwidgets_app_set_font_options(xxwidgets_app *app, const xxwidg
     return status;
 }
 
-xxwidgets_status xxwidgets_hexview_get_font(const xxwidgets_widget *view, xxwidgets_font *font)
+static int listing_view(const xxwidgets_widget *view)
 {
-    if (!view || view->kind != XXWIDGETS_HEXVIEW || !font) return XXWIDGETS_INVALID_ARGUMENT;
-    if (view->hex_has_font) *font = view->hex_font;
+    return view && (view->kind == XXWIDGETS_HEXVIEW || view->kind == XXWIDGETS_DEBUGGER_DISASM ||
+                    view->kind == XXWIDGETS_DEBUGGER_STACK || view->kind == XXWIDGETS_DEBUGGER_REGISTERS);
+}
+
+xxwidgets_status xxwidgets_listing_get_font(const xxwidgets_widget *view, xxwidgets_font *font)
+{
+    if (!listing_view(view) || !font) return XXWIDGETS_INVALID_ARGUMENT;
+    if (view->listing_has_font) *font = view->listing_font;
     else {
-        *font = view->app->font_options.fonts[XXWIDGETS_FONT_HEX_VIEWS];
+        *font = (xxwidgets_font){0};
+        if (view->kind == XXWIDGETS_HEXVIEW) *font = view->app->font_options.fonts[XXWIDGETS_FONT_HEX_VIEWS];
+        if (view->kind == XXWIDGETS_DEBUGGER_DISASM) *font = view->app->font_options.fonts[XXWIDGETS_FONT_DISASM_VIEWS];
         if (!font->family[0]) memcpy(font->family, "monospace", sizeof("monospace"));
     }
     return XXWIDGETS_OK;
 }
 
-xxwidgets_status xxwidgets_hexview_set_font(xxwidgets_widget *view, const xxwidgets_font *font)
+xxwidgets_status xxwidgets_listing_set_font(xxwidgets_widget *view, const xxwidgets_font *font)
 {
     xxwidgets_status status = XXWIDGETS_OK;
     xxwidgets_font copied;
-    if (!view || view->kind != XXWIDGETS_HEXVIEW || !xxwidgets_font_valid(font)) return XXWIDGETS_INVALID_ARGUMENT;
+    if (!listing_view(view) || !xxwidgets_font_valid(font)) return XXWIDGETS_INVALID_ARGUMENT;
     copied = *font;
     if (!copied.family[0]) memcpy(copied.family, "monospace", sizeof("monospace"));
-    if (view->hex_has_font && !strcmp(view->hex_font.family, copied.family) && view->hex_font.point_size == copied.point_size && view->hex_font.bold == copied.bold &&
-        view->hex_font.italic == copied.italic)
+    if (view->listing_has_font && !strcmp(view->listing_font.family, copied.family) && view->listing_font.point_size == copied.point_size && view->listing_font.bold == copied.bold &&
+        view->listing_font.italic == copied.italic)
         return XXWIDGETS_OK;
-    if (!view->app->ops->hexview_font && view->app->backend != XXWIDGETS_BACKEND_TUI) return XXWIDGETS_UNAVAILABLE;
+    if (!view->app->ops->listing_font && view->app->backend != XXWIDGETS_BACKEND_TUI) return XXWIDGETS_UNAVAILABLE;
     ++view->app->syncing;
-    if (view->app->ops->hexview_font) status = view->app->ops->hexview_font(view, &copied);
+    if (view->app->ops->listing_font) status = view->app->ops->listing_font(view, &copied);
     --view->app->syncing;
     if (status == XXWIDGETS_OK) {
-        view->hex_font = copied;
-        view->hex_has_font = 1;
+        view->listing_font = copied;
+        view->listing_has_font = 1;
     }
     return status;
+}
+
+xxwidgets_status xxwidgets_hexview_get_font(const xxwidgets_widget *view, xxwidgets_font *font)
+{
+    return view && view->kind == XXWIDGETS_HEXVIEW ? xxwidgets_listing_get_font(view, font) : XXWIDGETS_INVALID_ARGUMENT;
+}
+
+xxwidgets_status xxwidgets_hexview_set_font(xxwidgets_widget *view, const xxwidgets_font *font)
+{
+    return view && view->kind == XXWIDGETS_HEXVIEW ? xxwidgets_listing_set_font(view, font) : XXWIDGETS_INVALID_ARGUMENT;
 }
 
 xxwidgets_status xxwidgets_font_choose_dialog(xxwidgets_widget *owner, xxwidgets_font_role role, xxwidgets_font *font, int *accepted)

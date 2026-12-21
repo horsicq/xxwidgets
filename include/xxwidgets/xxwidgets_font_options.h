@@ -56,6 +56,12 @@ XXWIDGETS_API xxwidgets_status xxwidgets_font_options_init(xxwidgets_font_option
  * settings; the terminal host controls its actual font. */
 XXWIDGETS_API xxwidgets_status xxwidgets_app_set_font_options(xxwidgets_app *app, const xxwidgets_font_options *options);
 XXWIDGETS_API xxwidgets_status xxwidgets_app_get_font_options(const xxwidgets_app *app, xxwidgets_font_options *options);
+/* Per-view overrides for HexView and debugger Disasm, Stack and Registers.
+ * Debugger tables support GTK and storage on TUI. Other native backends
+ * return XXWIDGETS_UNAVAILABLE when setting a debugger table font. */
+XXWIDGETS_API xxwidgets_status xxwidgets_listing_set_font(xxwidgets_widget *view, const xxwidgets_font *font);
+XXWIDGETS_API xxwidgets_status xxwidgets_listing_get_font(const xxwidgets_widget *view, xxwidgets_font *font);
+
 /* Font override for one HexView, independent of the application's table font.
  * Empty family or "monospace" selects the backend's fixed-pitch family; size 0
  * selects its default size. Unconfigured views report monospace/0/regular.

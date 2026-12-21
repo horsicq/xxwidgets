@@ -72,7 +72,7 @@ typedef struct xxwidgets_backend_ops {
     xxwidgets_status (*accept_file_drops)(xxwidgets_widget *window, int accept);
     size_t (*hexview_page_rows)(const xxwidgets_widget *widget);
     xxwidgets_status (*paste_text)(xxwidgets_widget *, char *, size_t, size_t *);
-    xxwidgets_status (*hexview_font)(xxwidgets_widget *, const xxwidgets_font *);
+    xxwidgets_status (*listing_font)(xxwidgets_widget *, const xxwidgets_font *);
     xxwidgets_status (*window_menu)(xxwidgets_widget *);
     /* Optional Detect It Easy style layout for rich About items, filling the
      * window above the Close button row (XXWIDGETS_ABOUT_RICH_* cells). */
@@ -213,8 +213,8 @@ struct xxwidgets_widget {
     int hex_editable;
     int hex_bold_nonzero;
     int hex_location_colon;
-    xxwidgets_font hex_font;
-    int hex_has_font;
+    xxwidgets_font listing_font;
+    int listing_has_font;
     size_t hex_anchor, hex_anchor_bytes, hex_selection, hex_selection_length;
     xxwidgets_hexview_source_read_fn hex_source_read;
     xxwidgets_hexview_source_seek_fn hex_source_seek;

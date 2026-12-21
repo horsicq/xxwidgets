@@ -65,7 +65,7 @@ static xxwidgets_status modal_begin(modal_context *modal, xxwidgets_widget *owne
     modal->active = 1;
     width = owner->rect.width < 86 ? owner->rect.width : 86;
     if (width < 66) width = 66;
-    xxwidgets_status status = xxwidgets_widget_create(app, NULL, XXWIDGETS_WINDOW, title,
+    xxwidgets_status status = xxwidgets_widget_create(app, NULL, XXWIDGETS_WINDOW, XXW_TR(app, title),
                                                       (xxwidgets_rect){owner->rect.x + (owner->rect.width > width ? (owner->rect.width - width) / 2 : 0),
                                                                        owner->rect.y + (owner->rect.height > 22 ? (owner->rect.height - 22) / 2 : 0), width, 22},
                                                       &modal->window);
@@ -120,6 +120,7 @@ static xxwidgets_status modal_finish(modal_context *modal, xxwidgets_status stat
 
 static xxwidgets_status control(modal_context *modal, xxwidgets_widget **out, xxwidgets_kind kind, const char *text)
 {
+    if (kind == XXWIDGETS_LABEL || kind == XXWIDGETS_BUTTON || kind == XXWIDGETS_CHECKBOX) text = XXW_TR(modal->app, text);
     return xxwidgets_widget_create(modal->app, modal->window, kind, text, (xxwidgets_rect){1, 1, 20, 1}, out);
 }
 

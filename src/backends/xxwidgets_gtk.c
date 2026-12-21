@@ -140,8 +140,8 @@ typedef struct gtk_widget_state {
     int resize_pending;     /* WINDOW: the cells changed; RESIZE is still to be reported. */
     PangoFontDescription *preview_font;
     GtkCssProvider *preview_css;
-    PangoFontDescription *hex_font;
-    GtkCssProvider *hex_font_css;
+    PangoFontDescription *listing_font;
+    GtkCssProvider *listing_font_css;
     GtkWidget *hex_scroll, *hex_overview;
     int hex_overview_dragging;
     int has_preview;
@@ -323,6 +323,9 @@ static void fonts_attach(xxwidgets_widget *widget)
     gtk_widget_state *state = widget->platform;
     GtkCssProvider *role;
     if (widget->kind == XXWIDGETS_WINDOW) return; /* about_content attaches its text */
+    /* Debugger listings have their own monospace defaults and independent
+     * per-view overrides. The generic table font must not change their size. */
+    if (widget->kind == XXWIDGETS_DEBUGGER_STACK || widget->kind == XXWIDGETS_DEBUGGER_REGISTERS) return;
     role = app->font_css[xxwidgets_widget_font_role(widget)];
     font_attach(GTK_WIDGET(widget->native), role, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     font_attach(state->combo_box, role, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -434,7 +437,7 @@ static int gtk_hex_cell_width(const xxwidgets_widget *widget)
     int width;
     if (!state || !widget->native) return 8;
     layout = gtk_widget_create_pango_layout(GTK_WIDGET(widget->native), "0");
-    if (state->hex_font) pango_layout_set_font_description(layout, state->hex_font);
+    if (state->listing_font) pango_layout_set_font_description(layout, state->listing_font);
     else {
         /* Match the renderer family and inherit the desktop font size. */
         PangoFontDescription *font = pango_font_description_new();
@@ -447,12 +450,14 @@ static int gtk_hex_cell_width(const xxwidgets_widget *widget)
     return width > 0 ? width : 1;
 }
 
-static xxwidgets_status gtk_hexview_font(xxwidgets_widget *widget, const xxwidgets_font *font)
+static void debugger_fit_columns(xxwidgets_widget *widget, gboolean reset);
+
+static xxwidgets_status gtk_listing_font(xxwidgets_widget *widget, const xxwidgets_font *font)
 {
     gtk_widget_state *state = widget->platform;
     xxwidgets_font effective = *font;
     PangoFontDescription *description, *previous;
-    GtkCssProvider *provider = state->hex_font_css;
+    GtkCssProvider *provider = state->listing_font_css;
     if (xxwidgets_font_is_monospace(font)) memcpy(effective.family, "Monospace", sizeof("Monospace"));
     description = gtk_font_description(&effective);
     if (!description) return XXWIDGETS_OUT_OF_MEMORY;
@@ -471,17 +476,20 @@ static xxwidgets_status gtk_hexview_font(xxwidgets_widget *widget, const xxwidge
         return XXWIDGETS_OUT_OF_MEMORY;
     }
     font_css_load(provider, description);
-    if (!state->hex_font_css) font_attach(GTK_WIDGET(widget->native), provider, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 2);
-    previous = state->hex_font;
-    state->hex_font = description;
-    state->hex_font_css = provider;
-    for (size_t i = 0; i < 3; ++i) {
+    if (!state->listing_font_css) font_attach(GTK_WIDGET(widget->native), provider, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 2);
+    previous = state->listing_font;
+    state->listing_font = description;
+    state->listing_font_css = provider;
+    for (size_t i = 0; i < xxwidgets_tabular_column_count(widget); ++i) {
         GtkTreeViewColumn *column = gtk_tree_view_get_column(GTK_TREE_VIEW(widget->native), (gint)i);
         GList *cells = gtk_cell_layout_get_cells(GTK_CELL_LAYOUT(column));
         for (GList *cell = cells; cell; cell = cell->next) g_object_set(cell->data, "font-desc", description, NULL);
         g_list_free(cells);
-        gtk_tree_view_column_set_fixed_width(column, (int)xxwidgets_hexview_column_width(widget, i) * gtk_hex_cell_width(widget));
+        gtk_tree_view_column_queue_resize(column);
+        if (widget->kind == XXWIDGETS_HEXVIEW)
+            gtk_tree_view_column_set_fixed_width(column, (int)xxwidgets_hexview_column_width(widget, i) * gtk_hex_cell_width(widget));
     }
+    if (widget->kind != XXWIDGETS_HEXVIEW) debugger_fit_columns(widget, TRUE);
     if (previous) pango_font_description_free(previous);
     gtk_widget_queue_resize(GTK_WIDGET(widget->native));
     gtk_widget_queue_draw(GTK_WIDGET(widget->native));
@@ -1833,7 +1841,9 @@ static void debug_value_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, G
             for (size_t i = 0; i < count && i < G_N_ELEMENTS(spans); ++i) apply_color_span(attrs, &spans[i]);
         }
     }
-    g_object_set(cell, "weight", changed ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL,
+    gtk_widget_state *state = w->platform;
+    gboolean bold = state->listing_font && pango_font_description_get_weight(state->listing_font) >= PANGO_WEIGHT_BOLD;
+    g_object_set(cell, "weight", changed || bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL,
                  "foreground", changed && !w->cell_colors ? accent : NULL, "attributes", attrs, NULL);
     if (attrs) pango_attr_list_unref(attrs);
 }
@@ -1847,7 +1857,8 @@ static void gtk_disasm_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, Gt
     size_t row = indices ? (size_t)indices[0] : SIZE_MAX;
     size_t col = (size_t)GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(column), "disasm-column"));
     PangoAttrList *attributes = pango_attr_list_new();
-    const PangoFontDescription *font = app->fonts[XXWIDGETS_FONT_DISASM_VIEWS];
+    gtk_widget_state *state = w->platform;
+    const PangoFontDescription *font = state->listing_font ? state->listing_font : app->fonts[XXWIDGETS_FONT_DISASM_VIEWS];
     g_object_set(cell, "font-desc", font, "family", font && pango_font_description_get_family(font) ? pango_font_description_get_family(font) : "monospace", NULL);
     int selected = gtk_tree_selection_iter_is_selected(gtk_tree_view_get_selection(GTK_TREE_VIEW(w->native)), iter);
     xxwidgets_disasm_span spans[128];
@@ -1938,6 +1949,29 @@ static gboolean gtk_hex_header_right(GtkWidget *button, GdkEventButton *event, g
     gtk_hex_menu(data, GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "hex-column")), 3, event->time);
     return TRUE;
 }
+static void debugger_fit_columns(xxwidgets_widget *widget, gboolean reset)
+{
+    GtkTreeView *tree = GTK_TREE_VIEW(widget->native);
+    size_t column, columns = xxwidgets_tabular_column_count(widget);
+    for (column = 0; column < columns; ++column) {
+        GtkTreeViewColumn *native_column = gtk_tree_view_get_column(tree, (gint)column);
+        GList *cells = gtk_cell_layout_get_cells(GTK_CELL_LAYOUT(native_column));
+        PangoLayout *layout = gtk_hex_layout(GTK_WIDGET(tree), cells ? cells->data : NULL, "0");
+        int needed = (int)ceil(xxwidgets_tabular_column_width(widget, column) * gtk_hex_character_width(layout)) + 12;
+        /* Leave room for pointer strings beside scalar registers.
+         * Wide vector values remain available by resizing or hovering. */
+        if (widget->debugger_navigation && widget->kind == XXWIDGETS_DEBUGGER_REGISTERS && column == 2)
+            needed = (int)ceil(18 * gtk_hex_character_width(layout)) + 12;
+        int current = gtk_tree_view_column_get_width(native_column);
+        int fixed = gtk_tree_view_column_get_fixed_width(native_column);
+        if (fixed > current) current = fixed;
+        /* Grow for a wider model without undoing manual widening. */
+        if (reset || needed > current) gtk_tree_view_column_set_fixed_width(native_column, needed);
+        g_object_unref(layout);
+        g_list_free(cells);
+    }
+}
+
 static void gtk_hex_resized(GObject *column, GParamSpec *property, gpointer data)
 {
     xxwidgets_widget *widget = data;
@@ -2010,25 +2044,7 @@ static void scanresults_sync(xxwidgets_widget *widget)
     }
     if (refreshed) {
         size_t row, column, columns = xxwidgets_tabular_column_count(widget);
-        if (xxwidgets_debugger_table_kind(widget)) {
-            for (column = 0; column < columns; ++column) {
-                GtkTreeViewColumn *native_column = gtk_tree_view_get_column(tree, (gint)column);
-                GList *cells = gtk_cell_layout_get_cells(GTK_CELL_LAYOUT(native_column));
-                PangoLayout *layout = gtk_hex_layout(GTK_WIDGET(tree), cells ? cells->data : NULL, "0");
-                int needed = (int)ceil(xxwidgets_tabular_column_width(widget, column) * gtk_hex_character_width(layout)) + 12;
-                /* Leave room for pointer strings beside scalar registers.
-                 * Wide vector values remain available by resizing or hovering. */
-                if (widget->debugger_navigation && widget->kind == XXWIDGETS_DEBUGGER_REGISTERS && column == 2)
-                    needed = (int)ceil(18 * gtk_hex_character_width(layout)) + 12;
-                int current = gtk_tree_view_column_get_width(native_column);
-                int fixed = gtk_tree_view_column_get_fixed_width(native_column);
-                if (fixed > current) current = fixed;
-                /* Grow for a wider model without undoing manual widening. */
-                if (needed > current) gtk_tree_view_column_set_fixed_width(native_column, needed);
-                g_object_unref(layout);
-                g_list_free(cells);
-            }
-        }
+        if (xxwidgets_debugger_table_kind(widget)) debugger_fit_columns(widget, FALSE);
         /* Clearing the model makes GTK align the new cursor with the top
          * of the viewport, even when the next instruction was visible. */
         size_t rows = xxwidgets_tabular_rows(widget);
@@ -4130,8 +4146,8 @@ static void gtk_destroy_backend(xxwidgets_widget *widget)
     if (native) g_object_unref(native);
     if (state->preview_font) pango_font_description_free(state->preview_font);
     if (state->preview_css) g_object_unref(state->preview_css);
-    if (state->hex_font) pango_font_description_free(state->hex_font);
-    if (state->hex_font_css) g_object_unref(state->hex_font_css);
+    if (state->listing_font) pango_font_description_free(state->listing_font);
+    if (state->listing_font_css) g_object_unref(state->listing_font_css);
     if (state->tree_load_source) g_source_remove(state->tree_load_source);
     free(state->tree_iters);
     free(state);
@@ -5186,6 +5202,17 @@ static xxwidgets_status gtk_set_icon(xxwidgets_widget *button)
     return XXWIDGETS_OK;
 }
 
+static void gtk_translation_changed(xxwidgets_app *app)
+{
+    for (xxwidgets_widget *w = app->widgets; w; w = w->next) {
+        if (!w->native || (w->kind != XXWIDGETS_DEBUGGER_DISASM && w->kind != XXWIDGETS_DEBUGGER_STACK &&
+                           w->kind != XXWIDGETS_DEBUGGER_REGISTERS && w->kind != XXWIDGETS_HEXVIEW)) continue;
+        GtkTreeView *tree = GTK_TREE_VIEW(w->native);
+        for (int i = 0; i < gtk_tree_view_get_n_columns(tree); ++i)
+            gtk_tree_view_column_set_title(gtk_tree_view_get_column(tree, i), xxwidgets_tabular_column_title(w, (size_t)i));
+    }
+}
+
 const xxwidgets_backend_ops xxwidgets_native_ops = {"GTK3",
                                                     gtk_init_backend,
                                                     gtk_shutdown_backend,
@@ -5209,10 +5236,10 @@ const xxwidgets_backend_ops xxwidgets_native_ops = {"GTK3",
                                                     gtk_accept_file_drops,
                                                     gtk_hexview_page_rows,
                                                     gtk_paste_text,
-                                                    gtk_hexview_font,
+                                                    gtk_listing_font,
                                                     gtk_window_menu,
                                                     NULL /* about_rich_content */,
-                                                    NULL /* translation_changed */,
+                                                    gtk_translation_changed,
                                                     gtk_set_tooltip,
                                                     gtk_metrics,
                                                     gtk_measure,
