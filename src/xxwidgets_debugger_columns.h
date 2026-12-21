@@ -1,0 +1,16 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>. SPDX-License-Identifier: MIT */
+#ifndef XXWIDGETS_DEBUGGER_COLUMNS_H
+#define XXWIDGETS_DEBUGGER_COLUMNS_H
+#include "xxwidgets/xxwidgets_debugger_tables.h"
+typedef struct debugger_descriptor {
+    size_t record_size, string_count, offsets[3], flags_offset, columns;
+    unsigned flag_mask;
+    const char *titles[6];
+    size_t widths[6], maximums[6];
+} debugger_descriptor;
+
+extern const debugger_descriptor xxwidgets_registers_columns;
+extern const debugger_descriptor xxwidgets_stack_columns;
+const char *xxwidgets_registers_cell(const xxwidgets_debugger_register *, size_t);
+const char *xxwidgets_stack_cell(const xxwidgets_debugger_stack_entry *, size_t, char buffer[64]);
+#endif
