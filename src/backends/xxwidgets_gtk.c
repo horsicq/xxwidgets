@@ -1488,6 +1488,45 @@ static void gtk_hex_draw_symbol(PangoLayout *layout, cairo_t *cr, const char *te
     pango_cairo_show_layout(cr, layout);
     cairo_restore(cr);
 }
+static void apply_color_span(PangoAttrList *list, const xxwidgets_color_span *span)
+{
+    uint32_t colors[] = {span->foreground, span->background};
+    for (int i = 0; i < 2; ++i) {
+        uint32_t rgb = colors[i];
+        if (rgb > 0xffffff || !span->length) continue;
+        guint16 r = (rgb >> 16) * 257, g = ((rgb >> 8) & 255) * 257, b = (rgb & 255) * 257;
+        PangoAttribute *a = i ? pango_attr_background_new(r, g, b) : pango_attr_foreground_new(r, g, b);
+        a->start_index = (guint)span->start;
+        a->end_index = (guint)(span->start + span->length);
+        pango_attr_list_change(list, a);
+    }
+}
+
+static xxwidgets_color_span hex_color(xxwidgets_widget *w, size_t column, const char *text, const xxwidgets_hex_span *unit)
+{
+    xxwidgets_color_span color = {0, 0, UINT32_MAX, UINT32_MAX};
+    char part[128];
+    int byte = -1;
+    if (unit) {
+        if (unit->length >= sizeof(part) || unit->start + unit->length > strlen(text)) return color;
+        memcpy(part, text + unit->start, unit->length);
+        part[unit->length] = 0;
+        text = part;
+        if (unit->bytes == 1 && unit->offset < w->hex_size) byte = w->hex_data[unit->offset];
+    }
+    const xxwidgets_cell_info info = {column, text, "", "", "", byte};
+    if (w->cell_colors && w->cell_colors(w->cell_colors_context, &info, &color, 1)) {
+        if (unit) color.start += unit->start;
+        return color;
+    }
+    return (xxwidgets_color_span){0, 0, UINT32_MAX, UINT32_MAX};
+}
+
+static void draw_rgb(cairo_t *cr, uint32_t rgb)
+{
+    cairo_set_source_rgb(cr, ((rgb >> 16) & 255) / 255.0, ((rgb >> 8) & 255) / 255.0, (rgb & 255) / 255.0);
+}
+
 static void gtk_hex_symbol_render(GtkCellRenderer *cell, cairo_t *cr, GtkWidget *native, const GdkRectangle *background_area, const GdkRectangle *cell_area,
                                   GtkCellRendererState flags)
 {
@@ -1521,6 +1560,12 @@ static void gtk_hex_symbol_render(GtkCellRenderer *cell, cairo_t *cr, GtkWidget 
         double left = cell_area->x + xpad + cell_offset * width;
         double extent = cells * width;
         int highlighted = xxwidgets_hexview_contains(w, spans[i].offset, spans[i].bytes);
+        xxwidgets_color_span color = hex_color(w, 2, text, &spans[i]);
+        if (!highlighted && color.background <= 0xffffff) {
+            draw_rgb(cr, color.background);
+            cairo_rectangle(cr, left, background_area->y, extent, background_area->height);
+            cairo_fill(cr);
+        }
         uint32_t tint;
         if (!highlighted && xxwidgets_hexview_highlight_span(w, spans[i].offset, spans[i].bytes, &tint)) {
             cairo_set_source_rgba(cr, ((tint >> 16) & 255) / 255.0, ((tint >> 8) & 255) / 255.0, (tint & 255) / 255.0, 0.45);
@@ -1533,7 +1578,8 @@ static void gtk_hex_symbol_render(GtkCellRenderer *cell, cairo_t *cr, GtkWidget 
             cairo_fill(cr);
         }
         if (spans[i].length) {
-            gdk_cairo_set_source_rgba(cr, highlighted ? &selected_text : &foreground);
+            if (!highlighted && color.foreground <= 0xffffff) draw_rgb(cr, color.foreground);
+            else gdk_cairo_set_source_rgba(cr, highlighted ? &selected_text : &foreground);
             gtk_hex_draw_symbol(layout, cr, text + spans[i].start, (int)spans[i].length, left, width, cell_area);
         }
         gdk_cairo_set_source_rgba(cr, &disabled);
@@ -1766,19 +1812,30 @@ static gboolean debug_table_key(GtkWidget *native, GdkEventKey *event, gpointer 
 
 static void debug_value_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, GtkTreeModel *model, GtkTreeIter *iter, gpointer data)
 {
-    char *marker = NULL;
-    (void)column;
-    (void)data;
-    gtk_tree_model_get(model, iter, 0, &marker, -1);
-    /* Keep the marker and weight for selected rows and monochrome themes. */
-    gboolean changed = marker && strchr(marker, '*');
+    xxwidgets_widget *w = data;
+    size_t col = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(column), "debug-column"));
+    GtkTreePath *path = gtk_tree_model_get_path(model, iter);
+    size_t row = xxwidgets_tabular_model_row(w, (size_t)gtk_tree_path_get_indices(path)[0]);
+    gtk_tree_path_free(path);
+    xxwidgets_cell_info info = {col, xxwidgets_debugger_table_cell(w, row, col), xxwidgets_debugger_table_cell(w, row, 0),
+                                xxwidgets_debugger_table_cell(w, row, 1), xxwidgets_debugger_table_cell(w, row, 3), -1};
+    gboolean changed = col == 2 && strchr(info.marker, '*');
     GdkRGBA fg = {0};
     GtkWidget *tree = gtk_tree_view_column_get_tree_view(column);
     if (tree) gtk_style_context_get_color(gtk_widget_get_style_context(tree), GTK_STATE_FLAG_NORMAL, &fg);
     const char *accent = fg.red + fg.green + fg.blue > 1.5 ? "#ff947d" : "#a32d19";
+    PangoAttrList *attrs = NULL;
+    if (w->cell_colors && !gtk_tree_selection_iter_is_selected(gtk_tree_view_get_selection(GTK_TREE_VIEW(w->native)), iter)) {
+        xxwidgets_color_span spans[4];
+        size_t count = w->cell_colors(w->cell_colors_context, &info, spans, G_N_ELEMENTS(spans));
+        if (count) {
+            attrs = pango_attr_list_new();
+            for (size_t i = 0; i < count && i < G_N_ELEMENTS(spans); ++i) apply_color_span(attrs, &spans[i]);
+        }
+    }
     g_object_set(cell, "weight", changed ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL,
-                 "foreground", changed ? accent : NULL, NULL);
-    g_free(marker);
+                 "foreground", changed && !w->cell_colors ? accent : NULL, "attributes", attrs, NULL);
+    if (attrs) pango_attr_list_unref(attrs);
 }
 
 static void gtk_disasm_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, GtkTreeModel *model, GtkTreeIter *iter, gpointer data)
@@ -1795,18 +1852,7 @@ static void gtk_disasm_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, Gt
     int selected = gtk_tree_selection_iter_is_selected(gtk_tree_view_get_selection(GTK_TREE_VIEW(w->native)), iter);
     xxwidgets_disasm_span spans[128];
     size_t count = xxwidgets_disasm_spans(w, row, col, selected, spans, 128);
-    for (size_t i = 0; i < count; ++i) {
-        uint32_t values[2] = {spans[i].foreground, spans[i].background};
-        for (size_t j = 0; j < 2; ++j) {
-            uint32_t rgb = values[j];
-            if (rgb == UINT32_MAX) continue;
-            PangoAttribute *a = j ? pango_attr_background_new((guint16)(((rgb >> 16) & 255) * 257), (guint16)(((rgb >> 8) & 255) * 257), (guint16)((rgb & 255) * 257))
-                                  : pango_attr_foreground_new((guint16)(((rgb >> 16) & 255) * 257), (guint16)(((rgb >> 8) & 255) * 257), (guint16)((rgb & 255) * 257));
-            a->start_index = (guint)spans[i].start;
-            a->end_index = (guint)(spans[i].start + spans[i].length);
-            pango_attr_list_insert(attributes, a);
-        }
-    }
+    for (size_t i = 0; i < count; ++i) apply_color_span(attributes, &spans[i]);
     g_object_set(cell, "attributes", attributes, NULL);
     pango_attr_list_unref(attributes);
     gtk_tree_path_free(path);
@@ -1847,6 +1893,17 @@ static void gtk_hex_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, GtkTr
     gtk_style_context_get_background_color(style, GTK_STATE_FLAG_SELECTED, &selected);
     xxwidgets_hex_span all[64];
     size_t all_count = xxwidgets_hexview_spans(w, row, col, all);
+    if (w->cell_colors && col != 2) {
+        const char *text = xxwidgets_hexview_cell(w, row, col);
+        if (!col) {
+            xxwidgets_color_span color = hex_color(w, col, text, NULL);
+            apply_color_span(attributes, &color);
+        }
+        for (size_t i = 0; i < all_count; ++i) {
+            xxwidgets_color_span color = hex_color(w, col, text, &all[i]);
+            apply_color_span(attributes, &color);
+        }
+    }
     for (size_t i = 0; i < all_count; ++i) {
         uint32_t rgb;
         if (!xxwidgets_hexview_highlight_span(w, all[i].offset, all[i].bytes, &rgb)) continue;
@@ -1864,7 +1921,10 @@ static void gtk_hex_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, GtkTr
         pango_attr_list_change(attributes, bg);
         pango_attr_list_change(attributes, fg);
     }
-    g_object_set(cell, "attributes", attributes, "foreground-rgba", &foreground, "cell-background-rgba", &background, NULL);
+    /* A renderer-wide foreground overrides a Pango span starting at byte zero
+     * (most noticeably the address column). Let the theme supply the fallback. */
+    g_object_set(cell, "attributes", attributes, "foreground-rgba", &foreground, "foreground-set", !w->cell_colors,
+                 "cell-background-rgba", &background, NULL);
     pango_attr_list_unref(attributes);
     gtk_tree_path_free(path);
 }
@@ -3849,8 +3909,10 @@ static xxwidgets_status gtk_create_backend(xxwidgets_widget *widget)
                     state->filters[column] = entry;
                 }
                 if (xxwidgets_debugger_table_kind(widget)) g_object_set(renderer, "family", "monospace", NULL);
-                if (column == 2 && (widget->kind == XXWIDGETS_DEBUGGER_REGISTERS || widget->kind == XXWIDGETS_DEBUGGER_STACK))
+                if (widget->kind == XXWIDGETS_DEBUGGER_REGISTERS || widget->kind == XXWIDGETS_DEBUGGER_STACK) {
+                    g_object_set_data(G_OBJECT(view_column), "debug-column", GUINT_TO_POINTER((unsigned)column));
                     gtk_tree_view_column_set_cell_data_func(view_column, renderer, debug_value_cell, widget, NULL);
+                }
                 if (widget->kind == XXWIDGETS_DEBUGGER_DISASM) {
                     g_object_set_data(G_OBJECT(view_column), "disasm-column", GUINT_TO_POINTER((unsigned)column));
                     gtk_tree_view_column_set_cell_data_func(view_column, renderer, gtk_disasm_cell, widget, NULL);

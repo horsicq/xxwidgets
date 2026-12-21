@@ -264,6 +264,24 @@ XXWIDGETS_API xxwidgets_status xxwidgets_widget_create(xxwidgets_app *app, xxwid
 XXWIDGETS_API xxwidgets_status xxwidgets_widget_destroy(xxwidgets_widget *widget);
 XXWIDGETS_API xxwidgets_kind xxwidgets_widget_kind(const xxwidgets_widget *widget);
 XXWIDGETS_API void *xxwidgets_widget_native_handle(const xxwidgets_widget *widget);
+/* Optional GTK color provider for Hex, Stack and Registers. The callbacks
+ * borrow the cell strings only while rendering. Do not modify the widget
+ * inside a provider. Offsets and lengths are UTF-8 bytes within the cell.
+ * Return at most capacity spans. A hex provider receives a single display
+ * unit at a time (byte is -1 for addresses and multibyte units). */
+typedef struct xxwidgets_cell_info {
+    size_t column;
+    const char *text, *marker, *name, *comment;
+    int byte;
+} xxwidgets_cell_info;
+typedef struct xxwidgets_color_span {
+    size_t start, length;
+    uint32_t foreground, background; /* RGB or UINT32_MAX for theme defaults */
+} xxwidgets_color_span;
+typedef size_t (*xxwidgets_cell_color_fn)(void *context, const xxwidgets_cell_info *cell, xxwidgets_color_span *spans, size_t capacity);
+/* The caller owns context until replaced or the widget is destroyed. */
+XXWIDGETS_API xxwidgets_status xxwidgets_widget_set_cell_colors(xxwidgets_widget *widget, xxwidgets_cell_color_fn provider, void *context);
+
 XXWIDGETS_API void xxwidgets_widget_set_user_data(xxwidgets_widget *widget, void *user_data);
 XXWIDGETS_API void *xxwidgets_widget_user_data(const xxwidgets_widget *widget);
 /* The app that created the widget, e.g. to add controls to a dialog window. */

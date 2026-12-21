@@ -198,6 +198,8 @@ struct xxwidgets_widget {
     size_t item_count;
     xxwidgets_menu_entry *menu_items;
     size_t menu_count;
+    xxwidgets_cell_color_fn cell_colors;
+    void *cell_colors_context;
     unsigned char *hex_data;
     size_t hex_size;
     uint64_t hex_base;
@@ -440,10 +442,7 @@ void xxwidgets_shortcuts_dispose(xxwidgets_widget *widget);
 void xxwidgets_emit_context(xxwidgets_widget *widget, int value, int x, int y);
 int xxwidgets_focusable(const xxwidgets_widget *widget);
 xxwidgets_font_role xxwidgets_widget_font_role(const xxwidgets_widget *widget);
-typedef struct xxwidgets_disasm_span {
-    size_t start, length;
-    uint32_t foreground, background;
-} xxwidgets_disasm_span;
+typedef xxwidgets_color_span xxwidgets_disasm_span;
 size_t xxwidgets_disasm_spans(const xxwidgets_widget *, size_t row, size_t column, int selected, xxwidgets_disasm_span *, size_t capacity);
 xxwidgets_status xxwidgets_debugger_disasm_reformat(xxwidgets_widget *);
 

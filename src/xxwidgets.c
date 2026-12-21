@@ -508,6 +508,15 @@ void *xxwidgets_widget_native_handle(const xxwidgets_widget *widget)
 {
     return widget ? widget->native : NULL;
 }
+xxwidgets_status xxwidgets_widget_set_cell_colors(xxwidgets_widget *widget, xxwidgets_cell_color_fn provider, void *context)
+{
+    if (!widget || (widget->kind != XXWIDGETS_HEXVIEW && widget->kind != XXWIDGETS_DEBUGGER_STACK &&
+                    widget->kind != XXWIDGETS_DEBUGGER_REGISTERS)) return XXWIDGETS_INVALID_ARGUMENT;
+    widget->cell_colors = provider;
+    widget->cell_colors_context = context;
+    return XXWIDGETS_OK;
+}
+
 void xxwidgets_widget_set_user_data(xxwidgets_widget *widget, void *user_data)
 {
     if (widget) widget->user_data = user_data;
