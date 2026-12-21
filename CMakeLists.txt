@@ -473,7 +473,8 @@ if(XXWIDGETS_BUILD_SIGNATURE_DEBUGGER)
             "${XXWIDGETS_XXFCLIB_DIR}/src/algo/crc/platforms/xx_crc32_arm_pmull.c"
             "${XXWIDGETS_XXFCLIB_DIR}/src/algo/crc/platforms/xx_crc32c_sse42.c"
             "${XXWIDGETS_XXFCLIB_DIR}/src/algo/crc/platforms/xx_crc64_sse2.c"
-            "${XXWIDGETS_XXFCLIB_DIR}/src/algo/crc/platforms/xx_crc64_avx2.c")
+            "${XXWIDGETS_XXFCLIB_DIR}/src/algo/crc/platforms/xx_crc64_avx2.c"
+            "${XXWIDGETS_XXFCLIB_DIR}/src/algo/crc/platforms/xx_crc64_vpclmul.c")
         include("${XXWIDGETS_XXFCLIB_DIR}/cmake/xxfclib_arm_accel.cmake")
         xxfclib_configure_arm_accel_sources("${XXWIDGETS_XXFCLIB_DIR}")
         if(MSVC AND CMAKE_C_COMPILER_ARCHITECTURE_ID MATCHES "^(X86|x86|x64|AMD64)$")

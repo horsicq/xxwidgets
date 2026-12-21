@@ -267,6 +267,7 @@ struct xxwidgets_widget {
     int memory_map_compact;                        /* Four-column Memory Map presentation; raw cells retain six columns. */
     struct xxwidgets_text_table_state *text_table; /* XXWIDGETS_TABLE; rows use debugger_revision. */
     uint64_t debugger_revision;
+    int debugger_navigation; /* Embedded Hex and Disasm context actions. */
     int process_selection; /* Transactional replacement selection hint. */
     char **scan_cells;     /* Escaped cells, row * 4 + column. */
     size_t scan_column_width[4];

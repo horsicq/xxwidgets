@@ -221,6 +221,8 @@ XXWIDGETS_API xxwidgets_status xxwidgets_debugger_session_poll(const xxwidgets_d
  * before another provider call can overwrite its diagnostics. The return
  * value gives display errors precedence. All widget calls use the UI thread.
  */
+XXWIDGETS_API xxwidgets_status xxwidgets_debugger_refresh_pane(xxwidgets_debugger *, xxwidgets_debugger_control_id, const xxwidgets_debugger_session *, uint64_t tid,
+                                                               const xxwidgets_debugger_refresh_options *, xxwidgets_debugger_session_error *error);
 XXWIDGETS_API xxwidgets_status xxwidgets_debugger_refresh_session(xxwidgets_debugger *, const xxwidgets_debugger_session *, uint64_t tid,
                                                                   const xxwidgets_debugger_refresh_options *, xxwidgets_debugger_session_error *error);
 

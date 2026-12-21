@@ -137,6 +137,7 @@ xxwidgets_status xxwidgets_debugger_create(xxwidgets_widget *owner, xxwidgets_re
         else if (i == XXWIDGETS_DEBUGGER_CONTROL_STACK) status = xxwidgets_stack_create(owner, initial, &view->controls[i]);
         else status = xxwidgets_widget_create(owner->app, owner, kinds[i], XXW_TR(owner->app, titles[i]), initial, &view->controls[i]);
         if (status != XXWIDGETS_OK) goto failed;
+        if (i < 4) view->controls[i]->debugger_navigation = 1;
         if (i < 4) view->defaults[i] = view->controls[i];
     }
     status = apply_layout(view, bounds, view->left, view->top, view->panels, 1);

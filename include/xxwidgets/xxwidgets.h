@@ -134,7 +134,17 @@ typedef enum xxwidgets_event_type {
     /* Image view (xxwidgets_imageview.h): the pointer moved onto another
      * image pixel; x / y are its image coordinates and value = y * width + x.
      * When the pointer leaves the picture or the widget: value -1, x = y = -1. */
-    XXWIDGETS_EVENT_HOVER
+    XXWIDGETS_EVENT_HOVER,
+    /* Debugger navigation. value is the source row index, or the selected byte offset in Hex. */
+    XXWIDGETS_EVENT_FOLLOW_HEX,
+    XXWIDGETS_EVENT_FOLLOW_DISASM,
+    XXWIDGETS_EVENT_FOLLOW_STACK,
+    XXWIDGETS_EVENT_GOTO_ADDRESS,
+    XXWIDGETS_EVENT_GOTO_PC,
+    XXWIDGETS_EVENT_GOTO_SP,
+    XXWIDGETS_EVENT_NAVIGATE_BACK,
+    XXWIDGETS_EVENT_TOGGLE_BREAKPOINT,
+    XXWIDGETS_EVENT_STACK_SLOT_HEX
 } xxwidgets_event_type;
 
 /* Logical text-cell units: native controls scale these to font-sized pixels.

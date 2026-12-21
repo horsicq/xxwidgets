@@ -538,7 +538,7 @@ static xxwidgets_status apply_snapshot(xxwidgets_debugger *view, const debugger_
     return status;
 }
 
-xxwidgets_status xxwidgets_debugger_refresh_session(xxwidgets_debugger *view, const xxwidgets_debugger_session *session, uint64_t tid,
+static xxwidgets_status refresh_panes(unsigned mask, xxwidgets_debugger *view, const xxwidgets_debugger_session *session, uint64_t tid,
                                                     const xxwidgets_debugger_refresh_options *options, xxwidgets_debugger_session_error *error)
 {
     xxwidgets_debugger_refresh_options defaults = {0};
@@ -575,7 +575,7 @@ xxwidgets_status xxwidgets_debugger_refresh_session(xxwidgets_debugger *view, co
         status = xxwidgets_debugger_get_panel_visible(view, (xxwidgets_debugger_control_id)pane, &visible);
         if (status != XXWIDGETS_OK) return status;
         control = xxwidgets_debugger_control(view, (xxwidgets_debugger_control_id)pane);
-        enabled[pane] = visible && control && xxwidgets_widget_kind(control) == compatible_kinds[pane];
+        enabled[pane] = (mask & (1u << pane)) && visible && control && xxwidgets_widget_kind(control) == compatible_kinds[pane];
         any_enabled |= enabled[pane];
     }
     if (!any_enabled) return XXWIDGETS_OK;
@@ -636,4 +636,17 @@ xxwidgets_status xxwidgets_debugger_refresh_session(xxwidgets_debugger *view, co
     if (display_status == XXWIDGETS_OK) display_status = snapshot->first_error.status;
     free(snapshot);
     return display_status;
+}
+
+xxwidgets_status xxwidgets_debugger_refresh_session(xxwidgets_debugger *view, const xxwidgets_debugger_session *session, uint64_t tid,
+                                                    const xxwidgets_debugger_refresh_options *options, xxwidgets_debugger_session_error *error)
+{
+    return refresh_panes(15u, view, session, tid, options, error);
+}
+
+xxwidgets_status xxwidgets_debugger_refresh_pane(xxwidgets_debugger *view, xxwidgets_debugger_control_id pane, const xxwidgets_debugger_session *session,
+                                                 uint64_t tid, const xxwidgets_debugger_refresh_options *options, xxwidgets_debugger_session_error *error)
+{
+    if ((unsigned)pane > XXWIDGETS_DEBUGGER_CONTROL_STACK) return XXWIDGETS_INVALID_ARGUMENT;
+    return refresh_panes(1u << pane, view, session, tid, options, error);
 }
