@@ -11,6 +11,7 @@ struct xxwidgets_debugger_xxdebug {
     xxwidgets_debugger_session session;
     xxdebug_status last_error;
     char error_text[160];
+    xxdebug_event last_event;
 };
 
 static xxwidgets_status native_result(xxwidgets_debugger_xxdebug *adapter, xxdebug_status status)
@@ -425,11 +426,13 @@ static xxwidgets_status native_poll(void *context, uint32_t timeout_ms, xxwidget
     xxdebug_status status;
     if (!event) return native_result(adapter, XXDEBUG_E_INVALID_ARGUMENT);
     memset(event, 0, sizeof(*event));
+    memset(&adapter->last_event, 0, sizeof(adapter->last_event));
     /* Launch/attach mark xxdebug running while PROCESS_CREATED is pending. */
     if (!xxdebug_is_running(adapter->debugger)) return native_result(adapter, XXDEBUG_OK);
     status = xxdebug_wait_event(adapter->debugger, &native_event, timeout_ms);
     if (status == XXDEBUG_E_TIMEOUT) return native_result(adapter, XXDEBUG_OK);
     if (status != XXDEBUG_OK) return native_result(adapter, status);
+    adapter->last_event = native_event;
     event->backend_kind = native_event.kind;
     event->tid = native_event.tid;
     event->address = native_event.address;
@@ -449,15 +452,23 @@ static xxwidgets_status native_poll(void *context, uint32_t timeout_ms, xxwidget
             event->breakpoint_id = native_event.u.breakpoint.id;
             event->kind = XXWIDGETS_DEBUGGER_EVENT_STOPPED;
             break;
+        case XXDEBUG_EVENT_EXCEPTION:
+            event->exception_os_code = native_event.u.exception.os_code;
+            event->kind = XXWIDGETS_DEBUGGER_EVENT_STOPPED;
+            break;
         case XXDEBUG_EVENT_PROCESS_CREATED:
         case XXDEBUG_EVENT_ENTRY_POINT:
         case XXDEBUG_EVENT_SINGLE_STEP:
-        case XXDEBUG_EVENT_EXCEPTION:
         case XXDEBUG_EVENT_BREAK_IN:
         case XXDEBUG_EVENT_INPUT_REQUIRED: event->kind = XXWIDGETS_DEBUGGER_EVENT_STOPPED; break;
         default: event->kind = XXWIDGETS_DEBUGGER_EVENT_OTHER; break;
     }
     return native_result(adapter, XXDEBUG_OK);
+}
+
+const xxdebug_event *xxwidgets_debugger_xxdebug_last_event(const xxwidgets_debugger_xxdebug *adapter)
+{
+    return adapter ? &adapter->last_event : NULL;
 }
 
 static int64_t native_error_code(void *context)

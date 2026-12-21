@@ -1212,19 +1212,68 @@ static void edit_activated(GtkEntry *native, gpointer data)
 
 /* GtkListBox makes every row a Tab stop; Tab and Shift+Tab leave the list
  * for the next or previous control instead, as in the other backends. */
-static gboolean debug_navigation_key(xxwidgets_widget *widget, GdkEventKey *event)
+static const char *debug_binding(xxwidgets_widget *widget, const char *name)
 {
-    if (!widget->debugger_navigation || !xxwidgets_focusable(widget)) return FALSE;
-    guint mods = event->state & gtk_accelerator_get_default_mod_mask();
-    if (mods == GDK_CONTROL_MASK && gdk_keyval_to_lower(event->keyval) == GDK_KEY_g)
-        xxwidgets_emit(widget, XXWIDGETS_EVENT_GOTO_ADDRESS, 0);
-    else if (mods == GDK_MOD1_MASK && event->keyval == GDK_KEY_Left && widget->kind != XXWIDGETS_DEBUGGER_REGISTERS)
-        xxwidgets_emit(widget, XXWIDGETS_EVENT_NAVIGATE_BACK, 0);
-    else if (!mods && event->keyval == GDK_KEY_F2 && widget->kind == XXWIDGETS_DEBUGGER_DISASM && widget->value >= 0)
-        xxwidgets_emit(widget, XXWIDGETS_EVENT_TOGGLE_BREAKPOINT, widget->value);
-    else return FALSE;
+    const char *value = widget->debugger_shortcut ? widget->debugger_shortcut(widget->debugger_shortcut_data, name) : NULL;
+    if (value) return value;
+    if (!strcmp(name, "Go to address...") || !strcmp(name, "Find register...")) return "Ctrl+G";
+    if (!strcmp(name, "Back")) return "Alt+Left";
+    if (!strcmp(name, "Toggle breakpoint")) return "F2";
+    if (!strcmp(name, "Copy line")) return "Ctrl+C";
+    if (!strcmp(name, "Context menu")) return "Shift+F10";
+    return "";
+}
+
+static GtkWidget *debug_menu_item(xxwidgets_widget *widget, const char *name)
+{
+    const char *binding = debug_binding(widget, name);
+    const char *title = XXW_TR(widget->app, name);
+    if (!*binding || (!strcmp(name, "Copy line") && !strcmp(binding, "Ctrl+C"))) return gtk_menu_item_new_with_label(title);
+    char *label = g_strdup_printf("%s (%s)", title, binding);
+    GtkWidget *item = gtk_menu_item_new_with_label(label);
+    g_free(label);
+    return item;
+}
+
+static gboolean debug_match(xxwidgets_widget *widget, GdkEventKey *event, const char *name)
+{
+    const char *value = debug_binding(widget, name);
+    unsigned int key, mods, expected, mask;
+    if (!*value || !gtk_key_input(event, &key, &mods) || xxwidgets_shortcut_parse(value, &expected, &mask) != XXWIDGETS_OK) return FALSE;
+    if (key >= 'a' && key <= 'z') key -= 'a' - 'A';
+    return key == expected && mods == mask;
+}
+
+static gboolean debug_navigation_key(xxwidgets_widget *w, GdkEventKey *event)
+{
+    if (!w->debugger_navigation || !xxwidgets_focusable(w)) return FALSE;
+    gboolean regs = w->kind == XXWIDGETS_DEBUGGER_REGISTERS, code = w->kind == XXWIDGETS_DEBUGGER_DISASM;
+    gboolean hex = w->kind == XXWIDGETS_HEXVIEW, stack = w->kind == XXWIDGETS_DEBUGGER_STACK;
+    int index = w->value;
+    if (hex) index = w->hex_selection_length && w->hex_selection <= G_MAXINT ? (int)w->hex_selection : -1;
+    if (debug_match(w, event, regs ? "Find register..." : "Go to address...")) xxwidgets_emit(w, XXWIDGETS_EVENT_GOTO_ADDRESS, 0);
+    else if (!regs && debug_match(w, event, "Back")) xxwidgets_emit(w, XXWIDGETS_EVENT_NAVIGATE_BACK, 0);
+    else if ((code || hex) && debug_match(w, event, "Go to PC")) xxwidgets_emit(w, XXWIDGETS_EVENT_GOTO_PC, 0);
+    else if ((stack || hex) && debug_match(w, event, "Go to SP")) xxwidgets_emit(w, XXWIDGETS_EVENT_GOTO_SP, 0);
+    else if (index < 0) return FALSE;
+    else if (code && debug_match(w, event, "Toggle breakpoint")) xxwidgets_emit(w, XXWIDGETS_EVENT_TOGGLE_BREAKPOINT, index);
+    else if (!hex && debug_match(w, event, "Follow in Hex")) xxwidgets_emit(w, XXWIDGETS_EVENT_FOLLOW_HEX, index);
+    else if (!code && debug_match(w, event, "Follow in Disasm")) xxwidgets_emit(w, XXWIDGETS_EVENT_FOLLOW_DISASM, index);
+    else if (!code && debug_match(w, event, "Follow in Stack")) xxwidgets_emit(w, XXWIDGETS_EVENT_FOLLOW_STACK, index);
+    else if (stack && debug_match(w, event, "Show stack slot in Hex")) xxwidgets_emit(w, XXWIDGETS_EVENT_STACK_SLOT_HEX, index);
+    else if (hex && debug_match(w, event, "Copy address")) {
+        char *address = g_strdup_printf("0x%" G_GINT64_MODIFIER "x", (guint64)(w->hex_base + (unsigned)index));
+        gtk_clipboard_set_text(gtk_widget_get_clipboard(w->native, GDK_SELECTION_CLIPBOARD), address, -1);
+        g_free(address);
+    } else return FALSE;
     return TRUE;
 }
+
+/* Stable command names for the read-only Hex body menu, in menu index order. */
+static const char *const debug_hex_actions[] = {
+    "Dump to file", "Go to beginning", "Go to end", "Go to selection start", "Go to selection end",
+    "Select all", "Select row", "Clear selection", "Copy as hex", "Copy as text", "Copy as C array", "Copy offset"
+};
 
 static void gtk_hex_menu(xxwidgets_widget *widget, unsigned int column, guint button, guint32 time);
 static gboolean list_key(GtkWidget *native, GdkEventKey *event, gpointer data)
@@ -1238,11 +1287,25 @@ static gboolean list_key(GtkWidget *native, GdkEventKey *event, gpointer data)
         unsigned int key, modifiers;
         int handled = 0;
         if (debug_navigation_key(widget, event)) return TRUE;
-        if (event->keyval == GDK_KEY_Menu) {
+        if (event->keyval == GDK_KEY_Menu || (widget->debugger_shortcut && debug_match(widget, event, "Context menu"))) {
             gtk_hex_menu(widget, 3, 0, event->time);
             return TRUE;
         }
         if (gtk_key_input(event, &key, &modifiers)) {
+            if (widget->debugger_navigation && widget->debugger_shortcut) {
+                if (debug_match(widget, event, "Copy selection")) {
+                    xxwidgets_hexview_key_input(widget, 'C', XXWIDGETS_MOD_CTRL, &handled);
+                    return TRUE;
+                }
+                for (size_t i = 0; i < G_N_ELEMENTS(debug_hex_actions); ++i) {
+                    if (!debug_match(widget, event, debug_hex_actions[i])) continue;
+                    if (!xxwidgets_hexview_menu_item(widget, 3, i).disabled) xxwidgets_hexview_menu_apply(widget, 3, i);
+                    return TRUE;
+                }
+                /* Do not fall through to the original Hex accelerator after remapping. */
+                if (modifiers == XXWIDGETS_MOD_CTRL && strchr("aAcCdD", (int)key) && key < 128) return TRUE;
+                if (key == XXWIDGETS_KEY_F1 + 9 && modifiers == XXWIDGETS_MOD_SHIFT) return TRUE;
+            }
             if (key == XXWIDGETS_KEY_F1 + 5) {
                 xxwidgets_hexview_activate_column(widget, (widget->hex_header + 1) % 3);
                 return TRUE;
@@ -1383,15 +1446,15 @@ static void debug_follow_item(GtkWidget *menu, xxwidgets_widget *widget, xxwidge
         case XXWIDGETS_EVENT_FOLLOW_STACK: title = XXW_N_("Follow in Stack"); break;
         case XXWIDGETS_EVENT_STACK_SLOT_HEX: title = XXW_N_("Show stack slot in Hex"); break;
         case XXWIDGETS_EVENT_GOTO_ADDRESS:
-            title = widget->kind == XXWIDGETS_DEBUGGER_REGISTERS ? XXW_N_("Find register... (Ctrl+G)") : XXW_N_("Go to address... (Ctrl+G)");
+            title = widget->kind == XXWIDGETS_DEBUGGER_REGISTERS ? XXW_N_("Find register...") : XXW_N_("Go to address...");
             break;
         case XXWIDGETS_EVENT_GOTO_PC: title = XXW_N_("Go to PC"); break;
         case XXWIDGETS_EVENT_GOTO_SP: title = XXW_N_("Go to SP"); break;
-        case XXWIDGETS_EVENT_NAVIGATE_BACK: title = XXW_N_("Back (Alt+Left)"); break;
-        case XXWIDGETS_EVENT_TOGGLE_BREAKPOINT: title = XXW_N_("Toggle breakpoint (F2)"); break;
+        case XXWIDGETS_EVENT_NAVIGATE_BACK: title = XXW_N_("Back"); break;
+        case XXWIDGETS_EVENT_TOGGLE_BREAKPOINT: title = XXW_N_("Toggle breakpoint"); break;
         default: return;
     }
-    GtkWidget *item = gtk_menu_item_new_with_label(XXW_TR(widget->app, title));
+    GtkWidget *item = debug_menu_item(widget, title);
     debug_follow_request *request = g_new(debug_follow_request, 1);
     *request = (debug_follow_request){widget, xxwidgets_row_revision(widget), index, type};
     gtk_widget_set_sensitive(item, index >= 0);
@@ -1426,7 +1489,7 @@ static void gtk_hex_menu(xxwidgets_widget *widget, unsigned int column, guint bu
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_PC, 0);
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_SP, 0);
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_NAVIGATE_BACK, 0);
-        GtkWidget *copy = gtk_menu_item_new_with_label(XXW_TR(widget->app, "Copy address"));
+        GtkWidget *copy = debug_menu_item(widget, "Copy address");
         /* The debugger address is absolute even in the offset display mode. */
         char *address = offset < 0 ? NULL : g_strdup_printf("0x%" G_GINT64_MODIFIER "x", (guint64)(widget->hex_base + (unsigned)offset));
         gtk_widget_set_sensitive(copy, address != NULL);
@@ -1445,6 +1508,14 @@ static void gtk_hex_menu(xxwidgets_widget *widget, unsigned int column, guint bu
             last = entry.group;
         }
         GtkWidget *item = column == 3 ? gtk_menu_item_new_with_label(entry.title) : gtk_check_menu_item_new_with_label(entry.title);
+        if (column == 3 && widget->debugger_shortcut && i < G_N_ELEMENTS(debug_hex_actions)) {
+            const char *binding = debug_binding(widget, debug_hex_actions[i]);
+            if (*binding && !(i == 0 && !strcmp(binding, "Ctrl+D")) && !(i == 5 && !strcmp(binding, "Ctrl+A"))) {
+                char *caption = g_strdup_printf("%s (%s)", entry.title, binding);
+                gtk_menu_item_set_label(GTK_MENU_ITEM(item), caption);
+                g_free(caption);
+            }
+        }
         if (column != 3) {
             gtk_check_menu_item_set_draw_as_radio(GTK_CHECK_MENU_ITEM(item), TRUE);
             gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item), entry.checked);
@@ -1730,13 +1801,28 @@ static gboolean debug_row_tooltip(GtkWidget *native, gint x, gint y, gboolean ke
     return show;
 }
 
-static gboolean debug_table_popup(GtkWidget *native, gpointer data)
+static const char *const *debug_copy_labels(xxwidgets_widget *widget)
 {
     static const char *const code[] = {XXW_N_("Copy line"), XXW_N_("Copy address"), XXW_N_("Copy bytes"), XXW_N_("Copy instruction"), XXW_N_("Copy comment")};
     static const char *const regs[] = {XXW_N_("Copy line"), XXW_N_("Copy register"), XXW_N_("Copy value"), XXW_N_("Copy string")};
     static const char *const stack[] = {XXW_N_("Copy line"), XXW_N_("Copy address"), XXW_N_("Copy value"), XXW_N_("Copy comment")};
+    return widget->kind == XXWIDGETS_DEBUGGER_REGISTERS ? regs : widget->kind == XXWIDGETS_DEBUGGER_STACK ? stack : code;
+}
+
+static char *debug_all_registers(xxwidgets_widget *widget)
+{
+    GString *all = g_string_new(NULL);
+    for (size_t i = 0; i < widget->item_count; ++i) {
+        if (i) g_string_append_c(all, '\n');
+        g_string_append_printf(all, "%s\t%s", xxwidgets_debugger_table_cell(widget, i, 1), xxwidgets_debugger_table_cell(widget, i, 2));
+    }
+    return g_string_free(all, FALSE);
+}
+
+static gboolean debug_table_popup(GtkWidget *native, gpointer data)
+{
     xxwidgets_widget *widget = data;
-    const char *const *labels = widget->kind == XXWIDGETS_DEBUGGER_REGISTERS ? regs : widget->kind == XXWIDGETS_DEBUGGER_STACK ? stack : code;
+    const char *const *labels = debug_copy_labels(widget);
     size_t count = xxwidgets_debugger_table_column_count(widget);
     if (!xxwidgets_focusable(widget) || !gtk_tree_selection_count_selected_rows(gtk_tree_view_get_selection(GTK_TREE_VIEW(native)))) return FALSE;
     GtkWidget *menu = gtk_menu_new();
@@ -1771,20 +1857,15 @@ static gboolean debug_table_popup(GtkWidget *native, gpointer data)
     }
     for (guint i = 0; i < count; ++i) {
         char *text = debug_table_text(GTK_TREE_VIEW(native), i);
-        GtkWidget *item = gtk_menu_item_new_with_label(XXW_TR(widget->app, labels[i]));
+        GtkWidget *item = debug_menu_item(widget, labels[i]);
         gtk_widget_set_sensitive(item, text && *text);
         g_object_set_data_full(G_OBJECT(item), "debug-table-text", text, g_free);
         g_signal_connect(item, "activate", G_CALLBACK(debug_table_copy), text);
         gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
     }
     if (widget->kind == XXWIDGETS_DEBUGGER_REGISTERS) {
-        GString *all = g_string_new(NULL);
-        for (size_t i = 0; i < widget->item_count; ++i) {
-            if (i) g_string_append_c(all, '\n');
-            g_string_append_printf(all, "%s\t%s", xxwidgets_debugger_table_cell(widget, i, 1), xxwidgets_debugger_table_cell(widget, i, 2));
-        }
-        GtkWidget *item = gtk_menu_item_new_with_label(XXW_TR(widget->app, "Copy all registers"));
-        char *text = g_string_free(all, FALSE);
+        GtkWidget *item = debug_menu_item(widget, "Copy all registers");
+        char *text = debug_all_registers(widget);
         g_object_set_data_full(G_OBJECT(item), "debug-table-text", text, g_free);
         g_signal_connect(item, "activate", G_CALLBACK(debug_table_copy), text);
         gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
@@ -1809,10 +1890,18 @@ static gboolean debug_table_button(GtkWidget *native, GdkEventButton *event, gpo
 static gboolean debug_table_key(GtkWidget *native, GdkEventKey *event, gpointer data)
 {
     if (debug_navigation_key(data, event)) return TRUE;
-    guint mods = event->state & gtk_accelerator_get_default_mod_mask();
-    if (event->keyval == GDK_KEY_Menu || (event->keyval == GDK_KEY_F10 && mods == GDK_SHIFT_MASK)) return debug_table_popup(native, data);
-    if (mods != GDK_CONTROL_MASK || gdk_keyval_to_lower(event->keyval) != GDK_KEY_c) return FALSE;
-    char *text = debug_table_text(GTK_TREE_VIEW(native), 0);
+    if (event->keyval == GDK_KEY_Menu || debug_match(data, event, "Context menu")) return debug_table_popup(native, data);
+    xxwidgets_widget *widget = data;
+    char *text = NULL;
+    if (widget->kind == XXWIDGETS_DEBUGGER_REGISTERS && debug_match(widget, event, "Copy all registers"))
+        text = debug_all_registers(widget);
+    else {
+        const char *const *labels = debug_copy_labels(widget);
+        size_t count = xxwidgets_debugger_table_column_count(widget), i = 0;
+        while (i < count && !debug_match(widget, event, labels[i])) ++i;
+        if (i == count) return FALSE;
+        text = debug_table_text(GTK_TREE_VIEW(native), (int)i);
+    }
     debug_table_copy(native, text);
     g_free(text);
     return TRUE;
@@ -5208,7 +5297,7 @@ static void gtk_translation_changed(xxwidgets_app *app)
         if (!w->native || (w->kind != XXWIDGETS_DEBUGGER_DISASM && w->kind != XXWIDGETS_DEBUGGER_STACK &&
                            w->kind != XXWIDGETS_DEBUGGER_REGISTERS && w->kind != XXWIDGETS_HEXVIEW)) continue;
         GtkTreeView *tree = GTK_TREE_VIEW(w->native);
-        for (int i = 0; i < gtk_tree_view_get_n_columns(tree); ++i)
+        for (guint i = 0; i < gtk_tree_view_get_n_columns(tree); ++i)
             gtk_tree_view_column_set_title(gtk_tree_view_get_column(tree, i), xxwidgets_tabular_column_title(w, (size_t)i));
     }
 }

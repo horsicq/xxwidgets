@@ -138,6 +138,18 @@ static xxwidgets_status parse(const char *sequence, shortcut_binding *binding)
     return binding->key ? XXWIDGETS_OK : XXWIDGETS_INVALID_ARGUMENT;
 }
 
+xxwidgets_status xxwidgets_shortcut_parse(const char *sequence, unsigned int *key, unsigned int *modifiers)
+{
+    shortcut_binding binding;
+    if (!key || !modifiers) return XXWIDGETS_INVALID_ARGUMENT;
+    xxwidgets_status status = parse(sequence, &binding);
+    if (status == XXWIDGETS_OK) {
+        *key = binding.key;
+        *modifiers = binding.modifiers;
+    }
+    return status;
+}
+
 xxwidgets_status xxwidgets_window_set_shortcuts(xxwidgets_widget *window, const xxwidgets_shortcut *shortcuts, size_t count)
 {
     shortcut_binding *bindings;

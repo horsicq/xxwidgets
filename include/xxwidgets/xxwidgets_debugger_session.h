@@ -97,6 +97,7 @@ typedef struct xxwidgets_debugger_session_event {
     xxwidgets_debugger_event_kind kind;
     uint64_t tid, address, breakpoint_id;
     int exit_code;
+    uint32_t exception_os_code; /* Native exception only. Linux uses the signal number. */
     int64_t backend_kind; /* Native event/status code, for host-specific UI. */
     const void *data;     /* Borrowed until the next provider operation. */
     size_t data_size;

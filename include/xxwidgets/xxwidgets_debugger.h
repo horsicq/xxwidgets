@@ -24,6 +24,12 @@ typedef enum xxwidgets_debugger_control_id {
     XXWIDGETS_DEBUGGER_CONTROL_COUNT
 } xxwidgets_debugger_control_id;
 
+/* GTK debugger context commands. Lookup receives the untranslated action
+ * name without a shortcut suffix. NULL keeps its default, "" unbinds it.
+ * The callback and context are borrowed until replaced or view destruction. */
+typedef const char *(*xxwidgets_debugger_shortcut_fn)(void *context, const char *name);
+XXWIDGETS_API void xxwidgets_debugger_set_shortcut_lookup(xxwidgets_debugger *view, xxwidgets_debugger_shortcut_fn lookup, void *context);
+
 /* Classic debugger view, using native controls or the TUI backend:
  *     Disassembly | Registers
  *     ------------+----------

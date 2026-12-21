@@ -17,6 +17,15 @@ struct xxwidgets_debugger {
     unsigned left, top;
 };
 
+void xxwidgets_debugger_set_shortcut_lookup(xxwidgets_debugger *view, xxwidgets_debugger_shortcut_fn lookup, void *context)
+{
+    if (!view) return;
+    for (size_t i = 0; i < 4; ++i) {
+        view->controls[i]->debugger_shortcut = lookup;
+        view->controls[i]->debugger_shortcut_data = context;
+    }
+}
+
 static int pane_id(xxwidgets_debugger_control_id pane)
 {
     return pane >= XXWIDGETS_DEBUGGER_CONTROL_DISASM && pane <= XXWIDGETS_DEBUGGER_CONTROL_STACK;

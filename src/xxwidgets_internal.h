@@ -274,6 +274,8 @@ struct xxwidgets_widget {
     int memory_map_compact;                        /* Four-column Memory Map presentation; raw cells retain six columns. */
     struct xxwidgets_text_table_state *text_table; /* XXWIDGETS_TABLE; rows use debugger_revision. */
     uint64_t debugger_revision;
+    const char *(*debugger_shortcut)(void *, const char *);
+    void *debugger_shortcut_data;
     int debugger_navigation; /* Embedded Hex and Disasm context actions. */
     int process_selection; /* Transactional replacement selection hint. */
     char **scan_cells;     /* Escaped cells, row * 4 + column. */
@@ -412,28 +414,6 @@ int xxwidgets_menu_can_activate(const xxwidgets_widget *window, size_t index);
 void xxwidgets_menu_activate(xxwidgets_widget *window, size_t index);
 int xxwidgets_can_drop_files(const xxwidgets_widget *window);
 int xxwidgets_emit_drop_files(xxwidgets_widget *window, const char *const *paths, size_t count);
-enum {
-    XXWIDGETS_MOD_CTRL = 1,
-    XXWIDGETS_MOD_ALT = 2,
-    XXWIDGETS_MOD_SHIFT = 4,
-    XXWIDGETS_MOD_META = 8,
-    XXWIDGETS_KEY_F1 = 0x110000,
-    XXWIDGETS_KEY_ESCAPE = 0x110100,
-    XXWIDGETS_KEY_ENTER,
-    XXWIDGETS_KEY_TAB,
-    XXWIDGETS_KEY_BACKSPACE,
-    XXWIDGETS_KEY_DELETE,
-    XXWIDGETS_KEY_INSERT,
-    XXWIDGETS_KEY_HOME,
-    XXWIDGETS_KEY_END,
-    XXWIDGETS_KEY_PAGEUP,
-    XXWIDGETS_KEY_PAGEDOWN,
-    XXWIDGETS_KEY_UP,
-    XXWIDGETS_KEY_DOWN,
-    XXWIDGETS_KEY_LEFT,
-    XXWIDGETS_KEY_RIGHT,
-    XXWIDGETS_KEY_CONTEXT /* the menu key; Shift+F10 is F1 + 9 with SHIFT */
-};
 /* Return 1 when consumed. No references into the list survive the callback. */
 int xxwidgets_shortcut_dispatch(xxwidgets_widget *window, unsigned int key, unsigned int modifiers);
 void xxwidgets_shortcuts_dispose(xxwidgets_widget *widget);

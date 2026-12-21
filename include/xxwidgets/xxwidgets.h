@@ -208,10 +208,37 @@ XXWIDGETS_API int xxwidgets_app_run(xxwidgets_app *app);
 XXWIDGETS_API void xxwidgets_app_quit(xxwidgets_app *app, int exit_code);
 XXWIDGETS_API const char *xxwidgets_status_string(xxwidgets_status status);
 
+/* Parsed keys use Unicode for printable characters and F1 + 0..23 for function keys. */
+enum {
+    XXWIDGETS_MOD_CTRL = 1,
+    XXWIDGETS_MOD_ALT = 2,
+    XXWIDGETS_MOD_SHIFT = 4,
+    XXWIDGETS_MOD_META = 8,
+    XXWIDGETS_KEY_F1 = 0x110000,
+    XXWIDGETS_KEY_ESCAPE = 0x110100,
+    XXWIDGETS_KEY_ENTER,
+    XXWIDGETS_KEY_TAB,
+    XXWIDGETS_KEY_BACKSPACE,
+    XXWIDGETS_KEY_DELETE,
+    XXWIDGETS_KEY_INSERT,
+    XXWIDGETS_KEY_HOME,
+    XXWIDGETS_KEY_END,
+    XXWIDGETS_KEY_PAGEUP,
+    XXWIDGETS_KEY_PAGEDOWN,
+    XXWIDGETS_KEY_UP,
+    XXWIDGETS_KEY_DOWN,
+    XXWIDGETS_KEY_LEFT,
+    XXWIDGETS_KEY_RIGHT,
+    XXWIDGETS_KEY_CONTEXT /* the menu key; Shift+F10 is F1 + 9 with SHIFT */
+};
+
 typedef struct xxwidgets_shortcut {
     const char *sequence; /* Ctrl+O, Alt+Enter, Ctrl+Shift+E, F5, etc. */
     int action;
 } xxwidgets_shortcut;
+
+/* Parse a sequence without installing it. Empty bindings have key 0. */
+XXWIDGETS_API xxwidgets_status xxwidgets_shortcut_parse(const char *sequence, unsigned int *key, unsigned int *modifiers);
 
 /* Replace a window's shortcuts from a list. Sequences are parsed; empty
  * sequences disable an entry, NULL/count 0 clears the list. Invalid/duplicate
