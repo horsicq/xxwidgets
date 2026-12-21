@@ -2,20 +2,13 @@
  * SPDX-License-Identifier: MIT
  */
 #include "xxwidgets_internal.h"
-#include "xxwidgets/xxwidgets_debugger_tables.h"
+#include "xxwidgets_debugger_columns.h"
 #include "xxwidgets/xxwidgets_memory_map.h"
 #include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-typedef struct debugger_descriptor {
-    size_t record_size, string_count, offsets[3], flags_offset, columns;
-    unsigned flag_mask;
-    const char *titles[6];
-    size_t widths[6], maximums[6];
-} debugger_descriptor;
 
 struct xxwidgets_debugger_table_state {
     const debugger_descriptor *descriptor;
@@ -36,24 +29,6 @@ static const debugger_descriptor *descriptor(xxwidgets_kind kind)
         {"", XXW_N_("Address"), XXW_N_("Bytes"), XXW_N_("Instruction"), XXW_N_("Comment")},
         {2, 19, 8, 24, 24},
         {2, 19, 48, 96, 96}};
-    static const debugger_descriptor registers = {sizeof(xxwidgets_debugger_register),
-                                                  2,
-                                                  {offsetof(xxwidgets_debugger_register, name), offsetof(xxwidgets_debugger_register, value), 0},
-                                                  offsetof(xxwidgets_debugger_register, flags),
-                                                  3,
-                                                  XXWIDGETS_DEBUGGER_CHANGED,
-                                                  {"", XXW_N_("Register"), XXW_N_("Value"), NULL, NULL},
-                                                  {1, 8, 18, 0, 0},
-                                                  {1, 24, 96, 0, 0}};
-    static const debugger_descriptor stack = {sizeof(xxwidgets_debugger_stack_entry),
-                                              2,
-                                              {offsetof(xxwidgets_debugger_stack_entry, value), offsetof(xxwidgets_debugger_stack_entry, comment), 0},
-                                              offsetof(xxwidgets_debugger_stack_entry, flags),
-                                              4,
-                                              XXWIDGETS_DEBUGGER_CURRENT | XXWIDGETS_DEBUGGER_CHANGED,
-                                              {"", XXW_N_("Address"), XXW_N_("Value"), XXW_N_("Comment"), NULL},
-                                              {2, 18, 18, 24, 0},
-                                              {2, 18, 96, 96, 0}};
     static const debugger_descriptor memory_map = {sizeof(xxwidgets_memory_map_record),
                                                    2,
                                                    {offsetof(xxwidgets_memory_map_record, name), offsetof(xxwidgets_memory_map_record, type), 0},
@@ -66,8 +41,8 @@ static const debugger_descriptor *descriptor(xxwidgets_kind kind)
     switch (kind) {
         case XXWIDGETS_MEMORY_MAP: return &memory_map;
         case XXWIDGETS_DEBUGGER_DISASM: return &disasm;
-        case XXWIDGETS_DEBUGGER_REGISTERS: return &registers;
-        case XXWIDGETS_DEBUGGER_STACK: return &stack;
+        case XXWIDGETS_DEBUGGER_REGISTERS: return &xxwidgets_registers_columns;
+        case XXWIDGETS_DEBUGGER_STACK: return &xxwidgets_stack_columns;
         default: return NULL;
     }
 }
@@ -208,18 +183,8 @@ static const char *cell_text(const xxwidgets_widget *widget, const void *record,
         }
         return column == 2 ? r->bytes : column == 3 ? r->instruction : r->comment;
     }
-    if (kind == XXWIDGETS_DEBUGGER_REGISTERS) {
-        const xxwidgets_debugger_register *r = record;
-        return column == 1 ? r->name : r->value;
-    }
-    {
-        const xxwidgets_debugger_stack_entry *r = record;
-        if (column == 1) {
-            snprintf(buffer, 64, "0x%016" PRIX64, r->address);
-            return buffer;
-        }
-        return column == 2 ? r->value : r->comment;
-    }
+    if (kind == XXWIDGETS_DEBUGGER_REGISTERS) return xxwidgets_registers_cell(record, column);
+    return xxwidgets_stack_cell(record, column, buffer);
 }
 
 static xxwidgets_status format_row(const struct xxwidgets_debugger_table_state *state, size_t index, char **out)

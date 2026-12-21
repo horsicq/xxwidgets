@@ -7,6 +7,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+xxwidgets_status xxwidgets_disasm_set_instructions(xxwidgets_widget *table, const xxwidgets_debugger_instruction *rows, size_t count, int arm)
+{
+    if (!table || table->kind != XXWIDGETS_DEBUGGER_DISASM || (arm != 0 && arm != 1)) return XXWIDGETS_INVALID_ARGUMENT;
+    int previous_arm = table->disasm_arm;
+    table->disasm_arm = arm;
+    xxwidgets_status status = xxwidgets_debugger_disasm_set_rows(table, rows, count);
+    if (status != XXWIDGETS_OK) table->disasm_arm = previous_arm;
+    return status;
+}
+
 struct xxwidgets_disasm_browser {
     xxwidgets_widget *owner, *controls[XXWIDGETS_DISASM_CONTROL_COUNT];
     xxwidgets_disasm_load_fn load;
@@ -128,12 +138,7 @@ static xxwidgets_status apply_page(xxwidgets_disasm_browser *v, const xxwidgets_
     for (size_t i = 0; i < 3 && status == XXWIDGETS_OK; ++i) status = v->owner->app->ops->sync(labels[i]);
     for (size_t i = 0; i < 3 && status == XXWIDGETS_OK; ++i) status = v->owner->app->ops->sync(buttons[i]);
     --v->owner->app->syncing;
-    if (status == XXWIDGETS_OK) {
-        int previous_arm = C(v, TABLE)->disasm_arm;
-        C(v, TABLE)->disasm_arm = p->arm;
-        status = xxwidgets_debugger_disasm_set_rows(C(v, TABLE), rows, p->count);
-        if (status != XXWIDGETS_OK) C(v, TABLE)->disasm_arm = previous_arm;
-    }
+    if (status == XXWIDGETS_OK) status = xxwidgets_disasm_set_instructions(C(v, TABLE), rows, p->count, p->arm);
     if (status != XXWIDGETS_OK) {
         for (size_t i = 0; i < 3; ++i) {
             labels[i]->text = old[i];

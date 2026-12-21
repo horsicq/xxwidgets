@@ -432,9 +432,16 @@ static int gtk_hex_cell_width(const xxwidgets_widget *widget)
     const gtk_widget_state *state = widget->platform;
     PangoLayout *layout;
     int width;
-    if (!state || !state->hex_font) return 8;
+    if (!state || !widget->native) return 8;
     layout = gtk_widget_create_pango_layout(GTK_WIDGET(widget->native), "0");
-    pango_layout_set_font_description(layout, state->hex_font);
+    if (state->hex_font) pango_layout_set_font_description(layout, state->hex_font);
+    else {
+        /* Match the renderer family and inherit the desktop font size. */
+        PangoFontDescription *font = pango_font_description_new();
+        pango_font_description_set_family(font, "monospace");
+        pango_layout_set_font_description(layout, font);
+        pango_font_description_free(font);
+    }
     pango_layout_get_pixel_size(layout, &width, NULL);
     g_object_unref(layout);
     return width > 0 ? width : 1;
@@ -1541,6 +1548,91 @@ static gboolean gtk_hex_motion(GtkWidget *native, GdkEventMotion *event, gpointe
     if (at != SIZE_MAX) (void)xxwidgets_hexview_pointer_span(w, at, bytes, 1);
     return TRUE;
 }
+/* Capture the displayed row when the menu opens. A session refresh may
+ * replace the model before the user activates an item. */
+static char *debug_table_text(GtkTreeView *tree, int column)
+{
+    GtkTreeModel *model;
+    GtkTreeIter iter;
+    if (!gtk_tree_selection_get_selected(gtk_tree_view_get_selection(tree), &model, &iter)) return NULL;
+    GString *text = g_string_new(NULL);
+    for (int i = 1; i < gtk_tree_view_get_n_columns(tree); ++i) {
+        if (column && column != i) continue;
+        char *value = NULL;
+        gtk_tree_model_get(model, &iter, i, &value, -1);
+        if (value && *value) {
+            if (text->len) g_string_append_c(text, '\t');
+            g_string_append(text, value);
+        }
+        g_free(value);
+    }
+    return g_string_free(text, FALSE);
+}
+
+static void debug_table_copy(GtkWidget *item, gpointer text)
+{
+    if (text && *(const char *)text) gtk_clipboard_set_text(gtk_widget_get_clipboard(item, GDK_SELECTION_CLIPBOARD), text, -1);
+}
+
+static gboolean debug_table_popup(GtkWidget *native, gpointer data)
+{
+    static const char *const code[] = {XXW_N_("Copy line"), XXW_N_("Copy address"), XXW_N_("Copy bytes"), XXW_N_("Copy instruction"), XXW_N_("Copy comment")};
+    static const char *const regs[] = {XXW_N_("Copy line"), XXW_N_("Copy register"), XXW_N_("Copy value")};
+    static const char *const stack[] = {XXW_N_("Copy line"), XXW_N_("Copy address"), XXW_N_("Copy value"), XXW_N_("Copy comment")};
+    xxwidgets_widget *widget = data;
+    const char *const *labels = widget->kind == XXWIDGETS_DEBUGGER_REGISTERS ? regs : widget->kind == XXWIDGETS_DEBUGGER_STACK ? stack : code;
+    size_t count = xxwidgets_debugger_table_column_count(widget);
+    if (!xxwidgets_focusable(widget) || !gtk_tree_selection_count_selected_rows(gtk_tree_view_get_selection(GTK_TREE_VIEW(native)))) return FALSE;
+    GtkWidget *menu = gtk_menu_new();
+    gtk_menu_attach_to_widget(GTK_MENU(menu), native, NULL);
+    g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
+    for (guint i = 0; i < count; ++i) {
+        char *text = debug_table_text(GTK_TREE_VIEW(native), i);
+        GtkWidget *item = gtk_menu_item_new_with_label(XXW_TR(widget->app, labels[i]));
+        gtk_widget_set_sensitive(item, text && *text);
+        g_object_set_data_full(G_OBJECT(item), "debug-table-text", text, g_free);
+        g_signal_connect(item, "activate", G_CALLBACK(debug_table_copy), text);
+        gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+    }
+    gtk_widget_show_all(menu);
+    gtk_menu_popup(GTK_MENU(menu), NULL, NULL, NULL, NULL, 0, gtk_get_current_event_time());
+    return TRUE;
+}
+
+static gboolean debug_table_button(GtkWidget *native, GdkEventButton *event, gpointer data)
+{
+    GtkTreePath *path;
+    GtkTreeView *tree = GTK_TREE_VIEW(native);
+    if (event->button != 3 || event->window != gtk_tree_view_get_bin_window(tree) ||
+        !gtk_tree_view_get_path_at_pos(tree, event->x, event->y, &path, NULL, NULL, NULL)) return FALSE;
+    gtk_widget_grab_focus(native);
+    gtk_tree_view_set_cursor(tree, path, NULL, FALSE);
+    gtk_tree_path_free(path);
+    return debug_table_popup(native, data);
+}
+
+static gboolean debug_table_key(GtkWidget *native, GdkEventKey *event, gpointer data)
+{
+    guint mods = event->state & gtk_accelerator_get_default_mod_mask();
+    if (event->keyval == GDK_KEY_Menu || (event->keyval == GDK_KEY_F10 && mods == GDK_SHIFT_MASK)) return debug_table_popup(native, data);
+    if (mods != GDK_CONTROL_MASK || gdk_keyval_to_lower(event->keyval) != GDK_KEY_c) return FALSE;
+    char *text = debug_table_text(GTK_TREE_VIEW(native), 0);
+    debug_table_copy(native, text);
+    g_free(text);
+    return TRUE;
+}
+
+static void debug_value_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, GtkTreeModel *model, GtkTreeIter *iter, gpointer data)
+{
+    char *marker = NULL;
+    (void)column;
+    (void)data;
+    gtk_tree_model_get(model, iter, 0, &marker, -1);
+    /* Renderers are shared across rows. Reset the weight on unchanged rows. */
+    g_object_set(cell, "weight", marker && strchr(marker, '*') ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL, NULL);
+    g_free(marker);
+}
+
 static void gtk_disasm_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, GtkTreeModel *model, GtkTreeIter *iter, gpointer data)
 {
     xxwidgets_widget *w = data;
@@ -1643,8 +1735,14 @@ static void gtk_hex_resized(GObject *column, GParamSpec *property, gpointer data
     xxwidgets_widget *widget = data;
     size_t index = GPOINTER_TO_UINT(g_object_get_data(column, "hex-column"));
     (void)property;
-    if (!widget->app->syncing && index < 3)
-        widget->hex_widths[index] = MAX(4, (gtk_tree_view_column_get_width(GTK_TREE_VIEW_COLUMN(column)) + 4) / gtk_hex_cell_width(widget));
+    if (!widget->app->syncing && index < 3) {
+        int cell = gtk_hex_cell_width(widget);
+        int pixels = gtk_tree_view_column_get_width(GTK_TREE_VIEW_COLUMN(column));
+        /* Automatic allocation must not pin the layout to the old row size. */
+        if (pixels != (int)xxwidgets_hexview_column_width(widget, index) * cell &&
+            pixels == gtk_tree_view_column_get_fixed_width(GTK_TREE_VIEW_COLUMN(column)))
+            widget->hex_widths[index] = MAX(4, (pixels + cell / 2) / cell);
+    }
 }
 
 static void scanresults_selected(GtkTreeSelection *selection, gpointer data)
@@ -3594,6 +3692,8 @@ static xxwidgets_status gtk_create_backend(xxwidgets_widget *widget)
                     state->filters[column] = entry;
                 }
                 if (xxwidgets_debugger_table_kind(widget)) g_object_set(renderer, "family", "monospace", NULL);
+                if (column == 2 && (widget->kind == XXWIDGETS_DEBUGGER_REGISTERS || widget->kind == XXWIDGETS_DEBUGGER_STACK))
+                    gtk_tree_view_column_set_cell_data_func(view_column, renderer, debug_value_cell, widget, NULL);
                 if (widget->kind == XXWIDGETS_DEBUGGER_DISASM) {
                     g_object_set_data(G_OBJECT(view_column), "disasm-column", GUINT_TO_POINTER((unsigned)column));
                     gtk_tree_view_column_set_cell_data_func(view_column, renderer, gtk_disasm_cell, widget, NULL);
@@ -3626,6 +3726,11 @@ static xxwidgets_status gtk_create_backend(xxwidgets_widget *widget)
                 state->root = box;
             }
             g_signal_connect(gtk_tree_view_get_selection(GTK_TREE_VIEW(native)), "changed", G_CALLBACK(scanresults_selected), widget);
+            if (widget->kind == XXWIDGETS_DEBUGGER_DISASM || widget->kind == XXWIDGETS_DEBUGGER_REGISTERS || widget->kind == XXWIDGETS_DEBUGGER_STACK) {
+                g_signal_connect(native, "button-press-event", G_CALLBACK(debug_table_button), widget);
+                g_signal_connect(native, "popup-menu", G_CALLBACK(debug_table_popup), widget);
+                g_signal_connect(native, "key-press-event", G_CALLBACK(debug_table_key), widget);
+            }
             if (widget->kind == XXWIDGET_SYSTEMPROCESSESVIEWER) {
                 gtk_widget_add_events(native, GDK_BUTTON_PRESS_MASK);
                 g_signal_connect(native, "button-press-event", G_CALLBACK(systemprocessesviewer_button_press), widget);

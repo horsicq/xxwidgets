@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>. SPDX-License-Identifier: MIT */
 #include "xxwidgets/xxwidgets_debugger_session.h"
+#include "xxwidgets/xxwidgets_disasm.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -517,14 +518,17 @@ static void read_stack(debugger_snapshot *snapshot, const xxwidgets_debugger_ses
     }
 }
 
-static xxwidgets_status apply_snapshot(xxwidgets_debugger *view, const debugger_snapshot *snapshot)
+static xxwidgets_status apply_snapshot(xxwidgets_debugger *view, const debugger_snapshot *snapshot, xxwidgets_debugger_arch arch)
 {
     xxwidgets_status status = XXWIDGETS_OK;
     unsigned pane;
     for (pane = 0; pane < 4u && status == XXWIDGETS_OK; ++pane) {
         if (!snapshot->enabled[pane]) continue;
         switch (pane) {
-            case XXWIDGETS_DEBUGGER_CONTROL_DISASM: status = xxwidgets_debugger_set_disassembly(view, snapshot->instructions, snapshot->instruction_count); break;
+            case XXWIDGETS_DEBUGGER_CONTROL_DISASM:
+                status = xxwidgets_disasm_set_instructions(xxwidgets_debugger_control(view, XXWIDGETS_DEBUGGER_CONTROL_DISASM),
+                    snapshot->instructions, snapshot->instruction_count, arch == XXWIDGETS_DEBUGGER_ARCH_ARM32 || arch == XXWIDGETS_DEBUGGER_ARCH_ARM64);
+                break;
             case XXWIDGETS_DEBUGGER_CONTROL_REGISTERS: status = xxwidgets_debugger_set_registers(view, snapshot->registers.rows, snapshot->registers.count); break;
             case XXWIDGETS_DEBUGGER_CONTROL_HEX: status = xxwidgets_debugger_set_memory(view, snapshot->memory_address, snapshot->memory, snapshot->memory_size); break;
             default: status = xxwidgets_debugger_set_stack(view, snapshot->stack, snapshot->stack_count); break;
@@ -628,7 +632,7 @@ xxwidgets_status xxwidgets_debugger_refresh_session(xxwidgets_debugger *view, co
     if (enabled[XXWIDGETS_DEBUGGER_CONTROL_STACK]) read_stack(snapshot, session, stack_address, &target, stack_count);
     free(breakpoints);
     if (error) *error = snapshot->first_error;
-    display_status = apply_snapshot(view, snapshot);
+    display_status = apply_snapshot(view, snapshot, target.cpu.arch);
     if (display_status == XXWIDGETS_OK) display_status = snapshot->first_error.status;
     free(snapshot);
     return display_status;

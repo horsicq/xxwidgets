@@ -201,6 +201,8 @@ set(_xxwidgets_widget_sources
     include/xxwidgets/xxwidgets_debugger_arch.h
     include/xxwidgets/xxwidgets_debugger_session.h
     include/xxwidgets/xxwidgets_debugger_tables.h
+    include/xxwidgets/xxwidgets_registers.h
+    include/xxwidgets/xxwidgets_stack.h
     include/xxwidgets/debugger/xxwidgets_debugger_project_dialog.h
     include/xxwidgets/debugger/xxwidgets_debugger_trace_dialog.h
     include/xxwidgets/debugger/xxwidgets_debugger_arguments.h
@@ -331,6 +333,8 @@ set(_xxwidgets_widget_sources
     src/xxwidgets_type_picker.c
     src/xxwidgets_debugger.c
     src/xxwidgets_debugger_tables.c
+    src/registers/xxwidgets_registers.c
+    src/stack/xxwidgets_stack.c
     src/xxwidgets_debugger_session.c
     src/xxwidgets_debugger/xxwidgets_debugger_arch_internal.h
     src/xxwidgets_debugger/xxwidgets_debugger_arch.c
@@ -782,6 +786,9 @@ endif()
 if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
     include(CTest)
     if(BUILD_TESTING)
+        add_executable(xxwidgets_debugger_arch_tests tests/test_debugger_arch.c)
+        target_link_libraries(xxwidgets_debugger_arch_tests PRIVATE xxwidgets::xxwidgets)
+        add_test(NAME xxwidgets_debugger_arch COMMAND xxwidgets_debugger_arch_tests)
         add_executable(xxwidgets_debugger_arguments_tests
             tests/test_debugger_arguments.c src/debugger/xxwidgets_debugger_arguments.c)
         target_include_directories(xxwidgets_debugger_arguments_tests PRIVATE include)

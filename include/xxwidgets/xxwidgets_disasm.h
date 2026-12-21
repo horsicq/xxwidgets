@@ -6,6 +6,10 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* Shared table loader for the browser and embedded debugger pane.
+ * Set arm for ARM32/ARM64 register and mnemonic highlighting. */
+XXWIDGETS_API xxwidgets_status xxwidgets_disasm_set_instructions(xxwidgets_widget *table, const xxwidgets_debugger_instruction *rows,
+                                                               size_t count, int arm);
 #define XXWIDGETS_DISASM_MAX_ROWS 512U
 typedef struct xxwidgets_disasm_record {
     uint64_t offset, address;

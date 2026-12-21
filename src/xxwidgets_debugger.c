@@ -1,6 +1,8 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>. SPDX-License-Identifier: MIT */
 #include "xxwidgets_internal.h"
 #include "xxwidgets/xxwidgets_debugger.h"
+#include "xxwidgets/xxwidgets_registers.h"
+#include "xxwidgets/xxwidgets_stack.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -130,7 +132,10 @@ xxwidgets_status xxwidgets_debugger_create(xxwidgets_widget *owner, xxwidgets_re
     view->visible = 1;
     for (i = 0; i < 4; ++i) view->panels[i] = 1;
     for (i = 0; i < XXWIDGETS_DEBUGGER_CONTROL_COUNT; ++i) {
-        status = xxwidgets_widget_create(owner->app, owner, kinds[i], XXW_TR(owner->app, titles[i]), (xxwidgets_rect){bounds.x, bounds.y, 1, 1}, &view->controls[i]);
+        xxwidgets_rect initial = {bounds.x, bounds.y, 1, 1};
+        if (i == XXWIDGETS_DEBUGGER_CONTROL_REGISTERS) status = xxwidgets_registers_create(owner, initial, &view->controls[i]);
+        else if (i == XXWIDGETS_DEBUGGER_CONTROL_STACK) status = xxwidgets_stack_create(owner, initial, &view->controls[i]);
+        else status = xxwidgets_widget_create(owner->app, owner, kinds[i], XXW_TR(owner->app, titles[i]), initial, &view->controls[i]);
         if (status != XXWIDGETS_OK) goto failed;
         if (i < 4) view->defaults[i] = view->controls[i];
     }
