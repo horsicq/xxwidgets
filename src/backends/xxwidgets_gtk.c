@@ -1252,6 +1252,7 @@ static gboolean debug_navigation_key(xxwidgets_widget *w, GdkEventKey *event)
     int index = w->value;
     if (hex) index = w->hex_selection_length && w->hex_selection <= G_MAXINT ? (int)w->hex_selection : -1;
     if (debug_match(w, event, regs ? "Find register..." : "Go to address...")) xxwidgets_emit(w, XXWIDGETS_EVENT_GOTO_ADDRESS, 0);
+    else if (!regs && debug_match(w, event, "Forward")) xxwidgets_emit(w, XXWIDGETS_EVENT_NAVIGATE_FORWARD, 0);
     else if (!regs && debug_match(w, event, "Back")) xxwidgets_emit(w, XXWIDGETS_EVENT_NAVIGATE_BACK, 0);
     else if ((code || hex) && debug_match(w, event, "Go to PC")) xxwidgets_emit(w, XXWIDGETS_EVENT_GOTO_PC, 0);
     else if ((stack || hex) && debug_match(w, event, "Go to SP")) xxwidgets_emit(w, XXWIDGETS_EVENT_GOTO_SP, 0);
@@ -1450,7 +1451,9 @@ static void debug_follow_item(GtkWidget *menu, xxwidgets_widget *widget, xxwidge
             break;
         case XXWIDGETS_EVENT_GOTO_PC: title = XXW_N_("Go to PC"); break;
         case XXWIDGETS_EVENT_GOTO_SP: title = XXW_N_("Go to SP"); break;
+        case XXWIDGETS_EVENT_NAVIGATE_FORWARD: title = XXW_N_("Forward"); break;
         case XXWIDGETS_EVENT_NAVIGATE_BACK: title = XXW_N_("Back"); break;
+        case XXWIDGETS_EVENT_RUN_CURSOR: title = XXW_N_("Run to Cursor"); break;
         case XXWIDGETS_EVENT_TOGGLE_BREAKPOINT: title = XXW_N_("Toggle breakpoint"); break;
         default: return;
     }
@@ -1461,6 +1464,13 @@ static void debug_follow_item(GtkWidget *menu, xxwidgets_widget *widget, xxwidge
     g_object_set_data_full(G_OBJECT(item), "debug-follow", request, g_free);
     g_signal_connect(item, "activate", G_CALLBACK(debug_table_follow), request);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+}
+
+static void debug_history_items(GtkWidget *menu, xxwidgets_widget *widget)
+{
+    debug_follow_item(menu, widget, XXWIDGETS_EVENT_NAVIGATE_BACK, 0);
+    if (widget->debugger_shortcut && widget->debugger_shortcut(widget->debugger_shortcut_data, "Forward"))
+        debug_follow_item(menu, widget, XXWIDGETS_EVENT_NAVIGATE_FORWARD, 0);
 }
 
 static void debug_table_copy(GtkWidget *item, gpointer text);
@@ -1488,7 +1498,7 @@ static void gtk_hex_menu(xxwidgets_widget *widget, unsigned int column, guint bu
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_ADDRESS, 0);
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_PC, 0);
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_SP, 0);
-        debug_follow_item(menu, widget, XXWIDGETS_EVENT_NAVIGATE_BACK, 0);
+        debug_history_items(menu, widget);
         GtkWidget *copy = debug_menu_item(widget, "Copy address");
         /* The debugger address is absolute even in the offset display mode. */
         char *address = offset < 0 ? NULL : g_strdup_printf("0x%" G_GINT64_MODIFIER "x", (guint64)(widget->hex_base + (unsigned)offset));
@@ -1833,8 +1843,10 @@ static gboolean debug_table_popup(GtkWidget *native, gpointer data)
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_FOLLOW_HEX, widget->value);
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_ADDRESS, 0);
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_PC, 0);
-            debug_follow_item(menu, widget, XXWIDGETS_EVENT_NAVIGATE_BACK, 0);
+            debug_history_items(menu, widget);
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_TOGGLE_BREAKPOINT, widget->value);
+            if (widget->debugger_shortcut && widget->debugger_shortcut(widget->debugger_shortcut_data, "Run to Cursor"))
+                debug_follow_item(menu, widget, XXWIDGETS_EVENT_RUN_CURSOR, widget->value);
             gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
         }
     } else {
@@ -1849,7 +1861,7 @@ static gboolean debug_table_popup(GtkWidget *native, gpointer data)
             if (widget->kind == XXWIDGETS_DEBUGGER_STACK) {
                 debug_follow_item(menu, widget, XXWIDGETS_EVENT_STACK_SLOT_HEX, widget->value);
                 debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_SP, 0);
-                debug_follow_item(menu, widget, XXWIDGETS_EVENT_NAVIGATE_BACK, 0);
+                debug_history_items(menu, widget);
             }
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_ADDRESS, 0);
         }
