@@ -575,10 +575,12 @@ static xxwidgets_status searchable_dialog(xxwidgets_widget *owner, const char *t
             visible = 0;
             for (size_t i = 0; i < count; ++i)
                 if (xxwidgets_command_matches(&items[i], filter)) {
-                    snprintf(labels[visible], sizeof(labels[visible]), "%s%s%s", items[i].label, items[i].shortcut && *items[i].shortcut ? "  |  " : "",
-                             items[i].shortcut ? items[i].shortcut : "");
                     nodes[visible].parent = SIZE_MAX;
-                    nodes[visible].text = labels[visible];
+                    nodes[visible].text = items[i].label;
+                    if (items[i].shortcut && *items[i].shortcut) {
+                        snprintf(labels[visible], sizeof(labels[visible]), "%s  |  %s", items[i].label, items[i].shortcut);
+                        nodes[visible].text = labels[visible];
+                    }
                     mapping[visible++] = i;
                 }
             status = xxwidgets_treeview_set_nodes(modal.list, nodes, visible);

@@ -194,8 +194,15 @@ xxwidgets_status xxwidgets_question_dialog(xxwidgets_widget *owner, const char *
     app->user_data = &state;
     bounds.x = owner->rect.x + 2;
     bounds.y = owner->rect.y + 2;
-    bounds.width = 68;
+    int width = 68;
+    if (app->backend == XXWIDGETS_BACKEND_TUI && owner->rect.width < width)
+        width = owner->rect.width < 40 ? 40 : owner->rect.width;
+    bounds.width = width;
     bounds.height = (int)lines + 5;
+    if (app->backend == XXWIDGETS_BACKEND_TUI) {
+        bounds.x = owner->rect.x + (owner->rect.width > bounds.width ? (owner->rect.width - bounds.width) / 2 : 0);
+        bounds.y = owner->rect.y + (owner->rect.height > bounds.height ? (owner->rect.height - bounds.height) / 2 : 0);
+    }
     /* Built hidden and shown once complete; an app that creates its windows
      * hidden (smoke tests, headless hosts) keeps the dialog hidden. */
     hidden = app->create_hidden;
@@ -217,18 +224,18 @@ xxwidgets_status xxwidgets_question_dialog(xxwidgets_widget *owner, const char *
         line[bytes] = 0;
         bounds.x = 2;
         bounds.y = 1 + (int)i;
-        bounds.width = 64;
+        bounds.width = width - 4;
         bounds.height = 1;
         status = xxwidgets_widget_create(app, state.window, XXWIDGETS_LABEL, line, bounds, &label);
         if (status != XXWIDGETS_OK) goto finish;
         start = *cursor ? cursor + 1 : cursor;
     }
     bounds.y = (int)lines + 2;
-    bounds.x = 42;
+    bounds.x = width - 26;
     bounds.width = 10;
     status = xxwidgets_widget_create(app, state.window, XXWIDGETS_BUTTON, yes_label, bounds, &state.ok);
     if (status != XXWIDGETS_OK) goto finish;
-    bounds.x = 54;
+    bounds.x = width - 14;
     status = xxwidgets_widget_create(app, state.window, XXWIDGETS_BUTTON, no_label, bounds, &state.cancel);
     if (status != XXWIDGETS_OK) goto finish;
     app->modal_default = state.ok;
