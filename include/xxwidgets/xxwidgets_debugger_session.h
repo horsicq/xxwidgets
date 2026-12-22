@@ -32,7 +32,10 @@ typedef struct xxwidgets_debugger_target {
 typedef enum xxwidgets_debugger_breakpoint_type {
     XXWIDGETS_DEBUGGER_BREAKPOINT_SOFTWARE = 0,
     XXWIDGETS_DEBUGGER_BREAKPOINT_HARDWARE,
-    XXWIDGETS_DEBUGGER_BREAKPOINT_HIDDEN
+    XXWIDGETS_DEBUGGER_BREAKPOINT_HIDDEN,
+    XXWIDGETS_DEBUGGER_BREAKPOINT_TRACE,
+    XXWIDGETS_DEBUGGER_BREAKPOINT_MEMORY,
+    XXWIDGETS_DEBUGGER_BREAKPOINT_TYPE_COUNT
 } xxwidgets_debugger_breakpoint_type;
 
 typedef enum xxwidgets_debugger_breakpoint_access {

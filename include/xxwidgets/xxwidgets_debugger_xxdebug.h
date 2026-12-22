@@ -35,6 +35,9 @@ xxwidgets_status xxwidgets_debugger_xxdebug_create(xxdebug *debugger, xxwidgets_
 const xxwidgets_debugger_session *xxwidgets_debugger_xxdebug_session(xxwidgets_debugger_xxdebug *adapter);
 /* Borrowed native metadata. Read immediately after a successful poll, before resuming. */
 const xxdebug_event *xxwidgets_debugger_xxdebug_last_event(const xxwidgets_debugger_xxdebug *adapter);
+int xxwidgets_debugger_xxdebug_page_mode(const xxwidgets_debugger_xxdebug *adapter);
+/* Use short bounded poll slices without idle sleeps during monitored Run. */
+int xxwidgets_debugger_xxdebug_monitoring(const xxwidgets_debugger_xxdebug *adapter);
 void xxwidgets_debugger_xxdebug_destroy(xxwidgets_debugger_xxdebug *adapter);
 
 /* Project-dialog probe for the optional xxdebug adapter. Reads bounded file

@@ -145,7 +145,7 @@ xxwidgets_status xxwidgets_debugger_session_set_breakpoint_typed(const xxwidgets
     uint64_t staged = 0;
     xxwidgets_status status;
     if (id) *id = 0;
-    if (!session_valid(session) || !id || type < XXWIDGETS_DEBUGGER_BREAKPOINT_SOFTWARE || type > XXWIDGETS_DEBUGGER_BREAKPOINT_HIDDEN) return XXWIDGETS_INVALID_ARGUMENT;
+    if (!session_valid(session) || !id || type < XXWIDGETS_DEBUGGER_BREAKPOINT_SOFTWARE || type >= XXWIDGETS_DEBUGGER_BREAKPOINT_TYPE_COUNT) return XXWIDGETS_INVALID_ARGUMENT;
     if (session->ops->abi_version >= 2 && session->ops->set_breakpoint_typed) status = session->ops->set_breakpoint_typed(session->context, type, address, &staged);
     else if (type == XXWIDGETS_DEBUGGER_BREAKPOINT_SOFTWARE && session->ops->set_breakpoint) status = session->ops->set_breakpoint(session->context, address, &staged);
     else return XXWIDGETS_UNAVAILABLE;
@@ -162,14 +162,14 @@ xxwidgets_status xxwidgets_debugger_session_get_breakpoint_type(const xxwidgets_
     if (session->ops->abi_version < 2 || !session->ops->get_breakpoint_type) return XXWIDGETS_OK;
     status = session->ops->get_breakpoint_type(session->context, id, &staged);
     if (status != XXWIDGETS_OK) return status;
-    if (staged < XXWIDGETS_DEBUGGER_BREAKPOINT_SOFTWARE || staged > XXWIDGETS_DEBUGGER_BREAKPOINT_HIDDEN) return XXWIDGETS_PLATFORM_ERROR;
+    if (staged < XXWIDGETS_DEBUGGER_BREAKPOINT_SOFTWARE || staged >= XXWIDGETS_DEBUGGER_BREAKPOINT_TYPE_COUNT) return XXWIDGETS_PLATFORM_ERROR;
     *type = staged;
     return XXWIDGETS_OK;
 }
 
 static int breakpoint_kind_valid(xxwidgets_debugger_breakpoint_type type, xxwidgets_debugger_breakpoint_access access)
 {
-    return type >= XXWIDGETS_DEBUGGER_BREAKPOINT_SOFTWARE && type <= XXWIDGETS_DEBUGGER_BREAKPOINT_HIDDEN && access >= XXWIDGETS_DEBUGGER_BREAKPOINT_EXECUTE &&
+    return type >= XXWIDGETS_DEBUGGER_BREAKPOINT_SOFTWARE && type < XXWIDGETS_DEBUGGER_BREAKPOINT_TYPE_COUNT && access >= XXWIDGETS_DEBUGGER_BREAKPOINT_EXECUTE &&
            access <= XXWIDGETS_DEBUGGER_BREAKPOINT_READ_WRITE;
 }
 

@@ -167,12 +167,14 @@ static xxwidgets_status native_disassemble(void *context, uint64_t tid, uint64_t
 
 static int native_execute_breakpoint(const xxdebug_breakpoint *bp)
 {
-    return bp->type == XXDEBUG_BP_SOFTWARE || bp->type == XXDEBUG_BP_HW_EXECUTE || bp->type == XXDEBUG_BP_HIDDEN;
+    return bp->type == XXDEBUG_BP_SOFTWARE || bp->type == XXDEBUG_BP_HW_EXECUTE || bp->type == XXDEBUG_BP_HIDDEN ||
+           bp->type == XXDEBUG_BP_TRACE || bp->type == XXDEBUG_BP_MEMORY_EXECUTE;
 }
 
 static int native_breakpoint_kind(xxwidgets_debugger_breakpoint_type type, xxwidgets_debugger_breakpoint_access access, xxdebug_bp_type *result)
 {
     static const xxdebug_bp_type hardware[] = {XXDEBUG_BP_HW_EXECUTE, XXDEBUG_BP_HW_READ, XXDEBUG_BP_HW_WRITE, XXDEBUG_BP_HW_ACCESS};
+    static const xxdebug_bp_type memory[] = {XXDEBUG_BP_MEMORY_EXECUTE, XXDEBUG_BP_MEMORY_READ, XXDEBUG_BP_MEMORY_WRITE, XXDEBUG_BP_MEMORY_ACCESS};
     static const xxdebug_bp_type hidden[] = {XXDEBUG_BP_HIDDEN, XXDEBUG_BP_HIDDEN_READ, XXDEBUG_BP_HIDDEN_WRITE, XXDEBUG_BP_HIDDEN_ACCESS};
     if (access < XXWIDGETS_DEBUGGER_BREAKPOINT_EXECUTE || access > XXWIDGETS_DEBUGGER_BREAKPOINT_READ_WRITE) return 0;
     if (type == XXWIDGETS_DEBUGGER_BREAKPOINT_SOFTWARE) {
@@ -180,13 +182,15 @@ static int native_breakpoint_kind(xxwidgets_debugger_breakpoint_type type, xxwid
         *result = XXDEBUG_BP_SOFTWARE;
     } else if (type == XXWIDGETS_DEBUGGER_BREAKPOINT_HARDWARE) *result = hardware[access];
     else if (type == XXWIDGETS_DEBUGGER_BREAKPOINT_HIDDEN) *result = hidden[access];
+    else if (type == XXWIDGETS_DEBUGGER_BREAKPOINT_MEMORY) *result = memory[access];
+    else if (type == XXWIDGETS_DEBUGGER_BREAKPOINT_TRACE && access == XXWIDGETS_DEBUGGER_BREAKPOINT_EXECUTE) *result = XXDEBUG_BP_TRACE;
     else return 0;
     return 1;
 }
 
 static int native_breakpoint_info(const xxdebug_breakpoint *bp, xxwidgets_debugger_breakpoint_info *info)
 {
-    for (int type = XXWIDGETS_DEBUGGER_BREAKPOINT_SOFTWARE; type <= XXWIDGETS_DEBUGGER_BREAKPOINT_HIDDEN; ++type)
+    for (int type = XXWIDGETS_DEBUGGER_BREAKPOINT_SOFTWARE; type < XXWIDGETS_DEBUGGER_BREAKPOINT_TYPE_COUNT; ++type)
         for (int access = XXWIDGETS_DEBUGGER_BREAKPOINT_EXECUTE; access <= XXWIDGETS_DEBUGGER_BREAKPOINT_READ_WRITE; ++access) {
             xxdebug_bp_type native_type;
             if (native_breakpoint_kind((xxwidgets_debugger_breakpoint_type)type, (xxwidgets_debugger_breakpoint_access)access, &native_type) && native_type == bp->type) {
@@ -298,13 +302,10 @@ static xxwidgets_status native_set_breakpoint_typed(void *context, xxwidgets_deb
     xxdebug_status status;
     if (!id) return native_result(adapter, XXDEBUG_E_INVALID_ARGUMENT);
     *id = 0;
-    if (type < XXWIDGETS_DEBUGGER_BREAKPOINT_SOFTWARE || type > XXWIDGETS_DEBUGGER_BREAKPOINT_HIDDEN) return native_result(adapter, XXDEBUG_E_INVALID_ARGUMENT);
-    const xxdebug_backend *backend = xxdebug_get_backend(adapter->debugger);
-    if (type == XXWIDGETS_DEBUGGER_BREAKPOINT_HIDDEN && (!backend || !(backend->caps & XXDEBUG_CAP_HIDDEN_BREAKPOINTS)))
+    if (type < XXWIDGETS_DEBUGGER_BREAKPOINT_SOFTWARE || type >= XXWIDGETS_DEBUGGER_BREAKPOINT_TYPE_COUNT) return native_result(adapter, XXDEBUG_E_INVALID_ARGUMENT);
+    xxdebug_bp_type native_type;
+    if (!native_breakpoint_kind(type, XXWIDGETS_DEBUGGER_BREAKPOINT_EXECUTE, &native_type))
         return native_result(adapter, XXDEBUG_E_UNSUPPORTED);
-    xxdebug_bp_type native_type = type == XXWIDGETS_DEBUGGER_BREAKPOINT_HIDDEN     ? XXDEBUG_BP_HIDDEN
-                                  : type == XXWIDGETS_DEBUGGER_BREAKPOINT_HARDWARE ? XXDEBUG_BP_HW_EXECUTE
-                                                                                   : XXDEBUG_BP_SOFTWARE;
     status = xxdebug_set_breakpoint(adapter->debugger, native_type, address, 1u, 0, &native_id);
     if (status == XXDEBUG_OK) *id = native_id;
     return native_result(adapter, status);
@@ -531,6 +532,16 @@ xxwidgets_status xxwidgets_debugger_xxdebug_create(xxdebug *debugger, xxwidgets_
 const xxwidgets_debugger_session *xxwidgets_debugger_xxdebug_session(xxwidgets_debugger_xxdebug *adapter)
 {
     return adapter ? &adapter->session : NULL;
+}
+
+int xxwidgets_debugger_xxdebug_page_mode(const xxwidgets_debugger_xxdebug *adapter)
+{
+    return adapter && xxdebug_uses_page_breakpoints(adapter->debugger);
+}
+
+int xxwidgets_debugger_xxdebug_monitoring(const xxwidgets_debugger_xxdebug *adapter)
+{
+    return adapter && xxdebug_is_monitoring_steps(adapter->debugger);
 }
 
 void xxwidgets_debugger_xxdebug_destroy(xxwidgets_debugger_xxdebug *adapter)

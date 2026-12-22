@@ -276,6 +276,8 @@ struct xxwidgets_widget {
     uint64_t debugger_revision;
     const char *(*debugger_shortcut)(void *, const char *);
     void *debugger_shortcut_data;
+    int (*debugger_row_query)(void *, xxwidgets_widget *, int);
+    void *debugger_row_data;
     int debugger_navigation; /* Embedded Hex and Disasm context actions. */
     int process_selection; /* Transactional replacement selection hint. */
     char **scan_cells;     /* Escaped cells, row * 4 + column. */

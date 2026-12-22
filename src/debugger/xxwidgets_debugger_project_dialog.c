@@ -248,11 +248,19 @@ static xxwidgets_status project_apply_mode(project_state *state)
     xxwidgets_status status = XXWIDGETS_OK;
     static const wchar_t *const types[] = {L"Software", L"Hardware", L"Hidden"};
     int count = emulate ? 3 : 2;
+    const wchar_t *const *labels = types;
+#if defined(__linux__) && (defined(__i386__) || defined(__x86_64__))
+    static const wchar_t *const native_types[] = {L"Software", L"Hardware", L"Trace", L"Memory"};
+    if (!emulate) {
+        labels = native_types;
+        count = 4;
+    }
+#endif
     if (state->type_count != count) {
         int type = 0;
         if (state->type_count) status = xxwidgets_widget_get_value(state->type, &type);
-        if (status == XXWIDGETS_OK) status = choices(state->type, types, count);
-        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state->type, type >= 0 && type < count ? type : 0);
+        if (status == XXWIDGETS_OK) status = choices(state->type, labels, count);
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state->type, type >= 0 && type < 2 ? type : 0);
         if (status != XXWIDGETS_OK) return status;
         state->type_count = count;
     }
@@ -320,7 +328,7 @@ static xxwidgets_status project_refresh(project_state *state, int *changed)
 
 static int valid_settings(const xxwidgets_debugger_project_settings *settings)
 {
-    return settings && settings->breakpoint_type >= 0 && settings->breakpoint_type <= 2 &&
+    return settings && settings->breakpoint_type >= 0 && settings->breakpoint_type <= 4 &&
            settings->cpu_profile >= 0 && settings->cpu_profile <= 5 && (settings->att_syntax == 0 || settings->att_syntax == 1) &&
            memchr(settings->program, 0, sizeof(settings->program)) && memchr(settings->arguments, 0, sizeof(settings->arguments)) &&
            memchr(settings->working_directory, 0, sizeof(settings->working_directory)) && xxwidgets_valid_utf8(settings->program) &&
@@ -342,6 +350,8 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->cpu, &selected->cpu_profile);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->syntax, &selected->att_syntax);
     emulate = project_mode(state);
+    /* Native rows omit Hidden, which retains its public value of 2. */
+    if (!emulate && selected->breakpoint_type >= 2) ++selected->breakpoint_type;
 #ifdef __linux__
     int capture = 1, exitkill = 1;
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->capture, &capture);
@@ -464,8 +474,10 @@ xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, x
         int changed;
         status = project_refresh(&state, &changed);
     }
-    if (status == XXWIDGETS_OK && settings->breakpoint_type < state.type_count)
-        status = xxwidgets_widget_set_value(state.type, settings->breakpoint_type);
+    int row = settings->breakpoint_type;
+    if (!project_mode(&state) && row >= 2) row = row == 2 ? 0 : row - 1;
+    if (status == XXWIDGETS_OK && row < state.type_count)
+        status = xxwidgets_widget_set_value(state.type, row);
     if (status == XXWIDGETS_OK) status = modal_show(&state.modal, state.arguments, state.start);
     while (status == XXWIDGETS_OK && !state.done && !state.modal.app->quit) {
         status = xxwidgets_app_poll(state.modal.app, 30);

@@ -26,6 +26,15 @@ void xxwidgets_debugger_set_shortcut_lookup(xxwidgets_debugger *view, xxwidgets_
     }
 }
 
+void xxwidgets_debugger_set_row_query(xxwidgets_debugger *view, xxwidgets_debugger_row_query_fn query, void *context)
+{
+    if (!view) return;
+    for (size_t i = 0; i < 4; ++i) {
+        view->controls[i]->debugger_row_query = query;
+        view->controls[i]->debugger_row_data = context;
+    }
+}
+
 static int pane_id(xxwidgets_debugger_control_id pane)
 {
     return pane >= XXWIDGETS_DEBUGGER_CONTROL_DISASM && pane <= XXWIDGETS_DEBUGGER_CONTROL_STACK;
