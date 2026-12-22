@@ -1821,6 +1821,27 @@ xxwidgets_status xxwidgets_hexview_key_input(xxwidgets_widget *w, unsigned int k
     return finish_hex_io_input(w, status);
 }
 
+xxwidgets_status xxwidgets_hexview_get_position(const xxwidgets_widget *w, xxwidgets_hex_position *p)
+{
+    if (!w || w->kind != XXWIDGETS_HEXVIEW || w->hex_source_read || !p) return XXWIDGETS_INVALID_ARGUMENT;
+    *p = (xxwidgets_hex_position){w->hex_cursor, w->hex_anchor, w->hex_anchor_bytes, w->hex_selection, w->hex_selection_length, w->hex_nibble};
+    return XXWIDGETS_OK;
+}
+
+xxwidgets_status xxwidgets_hexview_set_position(xxwidgets_widget *w, const xxwidgets_hex_position *p)
+{
+    if (!w || w->kind != XXWIDGETS_HEXVIEW || w->hex_source_read || !p || p->nibble > 1) return XXWIDGETS_INVALID_ARGUMENT;
+    if (!p->length) {
+        if (p->selection != SIZE_MAX || p->anchor != SIZE_MAX || p->cursor != SIZE_MAX || p->anchor_bytes || p->nibble)
+            return XXWIDGETS_INVALID_ARGUMENT;
+    } else {
+        if (p->selection >= w->hex_size || p->length > w->hex_size - p->selection ||
+            p->cursor - p->selection >= p->length || p->anchor - p->selection >= p->length ||
+            !p->anchor_bytes || p->anchor_bytes > p->length - (p->anchor - p->selection)) return XXWIDGETS_INVALID_ARGUMENT;
+    }
+    return xxwidgets_hexview_apply_memory_overwrite(w, 0, NULL, 0, p);
+}
+
 xxwidgets_status xxwidgets_hexview_get_selection(xxwidgets_widget *w, size_t *offset, size_t *length)
 {
     if (!w || w->kind != XXWIDGETS_HEXVIEW || !offset || !length) return XXWIDGETS_INVALID_ARGUMENT;

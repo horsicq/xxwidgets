@@ -709,16 +709,6 @@ xxwidgets_status xxwidgets_hexview_edit_interactive(xxwidgets_widget *w, uint64_
     return edit_bytes(w, offset, data, insert_length, delete_length, 0, 1, NULL, NULL);
 }
 
-static void edit_memory_position(const xxwidgets_widget *w, xxwidgets_hex_position *position)
-{
-    position->cursor = w->hex_cursor;
-    position->anchor = w->hex_anchor;
-    position->anchor_bytes = w->hex_anchor_bytes;
-    position->selection = w->hex_selection;
-    position->length = w->hex_selection_length;
-    position->nibble = w->hex_nibble;
-}
-
 static unsigned char *edit_memory_payload(hex_edit_command *command)
 {
     return command->memory_bytes ? command->memory_bytes : command->inline_bytes;
@@ -754,7 +744,7 @@ static xxwidgets_status edit_memory(xxwidgets_widget *w, size_t offset, const vo
     command->offset = offset;
     command->deleted = command->inserted = length;
     command->old_size = command->new_size = w->hex_size;
-    edit_memory_position(w, &command->memory_before);
+    (void)xxwidgets_hexview_get_position(w, &command->memory_before);
     command->memory_after = *after;
     if (length > 1) {
         command->memory_bytes = (unsigned char *)malloc(length * 2);

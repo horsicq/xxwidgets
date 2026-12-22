@@ -174,11 +174,6 @@ struct xxwidgets_hex_pending_action {
     unsigned char *data; /* Owned paste bytes, fallback encoding, or cut column/encoding. */
 };
 
-typedef struct xxwidgets_hex_position {
-    size_t cursor, anchor, anchor_bytes, selection, length;
-    unsigned int nibble;
-} xxwidgets_hex_position;
-
 typedef struct xxwidgets_menu_entry {
     char *menu, *label, *submenu;
     int action, enabled;

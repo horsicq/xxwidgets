@@ -1081,6 +1081,16 @@ XXWIDGETS_API xxwidgets_status xxwidgets_hexview_set_symbol_cursor(xxwidgets_wid
  * Mouse/keyboard selection emits SELECT, including moves within the same row. */
 XXWIDGETS_API xxwidgets_status xxwidgets_hexview_set_selection(xxwidgets_widget *, size_t offset, size_t length);
 XXWIDGETS_API xxwidgets_status xxwidgets_hexview_get_selection(xxwidgets_widget *, size_t *offset, size_t *length);
+/* Memory-backed views only. Preserve both ends of a selection and the
+ * active nibble across a refresh or a change in bytes per row. Offsets
+ * are relative to the buffer. A cleared position uses SIZE_MAX for
+ * cursor, anchor and selection. Restoring does not emit input events. */
+typedef struct xxwidgets_hex_position {
+    size_t cursor, anchor, anchor_bytes, selection, length;
+    unsigned int nibble;
+} xxwidgets_hex_position;
+XXWIDGETS_API xxwidgets_status xxwidgets_hexview_get_position(const xxwidgets_widget *, xxwidgets_hex_position *);
+XXWIDGETS_API xxwidgets_status xxwidgets_hexview_set_position(xxwidgets_widget *, const xxwidgets_hex_position *);
 /* Select an absolute byte range in an attached file source. The source seeks
  * to its first byte if necessary; only the visible intersection is rendered.
  * Whole-symbol callers must normalize their endpoints before calling. Zero

@@ -1245,6 +1245,25 @@ static gboolean debug_match(xxwidgets_widget *widget, GdkEventKey *event, const 
     return key == expected && mods == mask;
 }
 
+enum { DEBUG_HEX_ADDRESS, DEBUG_HEX_RANGE, DEBUG_HEX_SIZE };
+static const char *const debug_hex_copy_names[] = {
+    XXW_N_("Copy address"), XXW_N_("Copy address range"), XXW_N_("Copy selection size")
+};
+
+/* Use the absolute selection, independently of column display mode.
+ * The inclusive last byte also works at the top of the address space. */
+static char *debug_hex_copy_text(const xxwidgets_widget *w, unsigned int action)
+{
+    size_t size = w->hex_selection_length;
+    if (!size || w->hex_selection >= w->hex_size || size > w->hex_size - w->hex_selection) return NULL;
+    if (action == DEBUG_HEX_SIZE) return g_strdup_printf("%" G_GSIZE_FORMAT, (gsize)size);
+    if (w->hex_selection > G_MAXUINT64 - w->hex_base) return NULL;
+    guint64 start = w->hex_base + w->hex_selection;
+    if (action == DEBUG_HEX_ADDRESS) return g_strdup_printf("0x%" G_GINT64_MODIFIER "x", start);
+    if (size - 1 > G_MAXUINT64 - start) return NULL;
+    return g_strdup_printf("0x%" G_GINT64_MODIFIER "x-0x%" G_GINT64_MODIFIER "x", start, start + (size - 1));
+}
+
 static gboolean debug_navigation_key(xxwidgets_widget *w, GdkEventKey *event)
 {
     if (!w->debugger_navigation || !xxwidgets_focusable(w)) return FALSE;
@@ -1277,10 +1296,16 @@ static gboolean debug_navigation_key(xxwidgets_widget *w, GdkEventKey *event)
     else if (!code && debug_match(w, event, "Follow in Disasm")) xxwidgets_emit(w, XXWIDGETS_EVENT_FOLLOW_DISASM, index);
     else if (!code && debug_match(w, event, "Follow in Stack")) xxwidgets_emit(w, XXWIDGETS_EVENT_FOLLOW_STACK, index);
     else if (stack && debug_match(w, event, "Show stack slot in Hex")) xxwidgets_emit(w, XXWIDGETS_EVENT_STACK_SLOT_HEX, index);
-    else if (hex && debug_match(w, event, "Copy address")) {
-        char *address = g_strdup_printf("0x%" G_GINT64_MODIFIER "x", (guint64)(w->hex_base + (unsigned)index));
-        gtk_clipboard_set_text(gtk_widget_get_clipboard(w->native, GDK_SELECTION_CLIPBOARD), address, -1);
-        g_free(address);
+    else if (hex) {
+        for (unsigned int i = 0; i < G_N_ELEMENTS(debug_hex_copy_names); ++i) {
+            if (!debug_match(w, event, debug_hex_copy_names[i])) continue;
+            char *text = debug_hex_copy_text(w, i);
+            if (!text) return FALSE;
+            gtk_clipboard_set_text(gtk_widget_get_clipboard(w->native, GDK_SELECTION_CLIPBOARD), text, -1);
+            g_free(text);
+            return TRUE;
+        }
+        return FALSE;
     } else return FALSE;
     return TRUE;
 }
@@ -1590,13 +1615,14 @@ static void gtk_hex_menu(xxwidgets_widget *widget, unsigned int column, guint bu
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_COPY_CHANGES, changes);
         }
         debug_address_items(menu, widget, offset);
-        GtkWidget *copy = debug_menu_item(widget, "Copy address");
-        /* The debugger address is absolute even in the offset display mode. */
-        char *address = offset < 0 ? NULL : g_strdup_printf("0x%" G_GINT64_MODIFIER "x", (guint64)(widget->hex_base + (unsigned)offset));
-        gtk_widget_set_sensitive(copy, address != NULL);
-        g_object_set_data_full(G_OBJECT(copy), "debug-address", address, g_free);
-        g_signal_connect(copy, "activate", G_CALLBACK(debug_table_copy), address);
-        gtk_menu_shell_append(GTK_MENU_SHELL(menu), copy);
+        for (unsigned int i = 0; i < G_N_ELEMENTS(debug_hex_copy_names); ++i) {
+            GtkWidget *copy = debug_menu_item(widget, debug_hex_copy_names[i]);
+            char *text = debug_hex_copy_text(widget, i);
+            gtk_widget_set_sensitive(copy, text != NULL);
+            g_object_set_data_full(G_OBJECT(copy), "debug-address", text, g_free);
+            g_signal_connect(copy, "activate", G_CALLBACK(debug_table_copy), text);
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu), copy);
+        }
         gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
     }
     for (size_t i = 0; i < xxwidgets_hexview_menu_count(column); ++i) {
@@ -2021,6 +2047,52 @@ static const char *const *debug_copy_labels(xxwidgets_widget *widget)
     return widget->kind == XXWIDGETS_DEBUGGER_REGISTERS ? regs : widget->kind == XXWIDGETS_DEBUGGER_STACK ? stack : code;
 }
 
+enum { DEBUG_CODE_LISTING, DEBUG_CODE_INSTRUCTIONS, DEBUG_CODE_BYTES };
+static const char *const debug_code_copy_names[] = {
+    XXW_N_("Copy visible listing"), XXW_N_("Copy visible instructions"), XXW_N_("Copy visible bytes")
+};
+
+/* Use the current viewport, including partially visible boundary rows.
+ * Take the same snapshot at popup time as the single-row copy actions.
+ * No cursor movement or new reads from the debuggee are needed. */
+static char *debug_visible_code(GtkTreeView *tree, unsigned int format)
+{
+    GtkTreePath *first = NULL, *last = NULL;
+    if (!gtk_tree_view_get_visible_range(tree, &first, &last)) return NULL;
+    GtkTreeModel *model = gtk_tree_view_get_model(tree);
+    GtkTreeIter iter;
+    int count = gtk_tree_path_get_indices(last)[0] - gtk_tree_path_get_indices(first)[0] + 1;
+    gboolean valid = gtk_tree_model_get_iter(model, &iter, first);
+    gtk_tree_path_free(first);
+    gtk_tree_path_free(last);
+    GString *text = g_string_new(NULL);
+    for (; valid && count > 0; --count, valid = gtk_tree_model_iter_next(model, &iter)) {
+        if (format == DEBUG_CODE_LISTING) {
+            char *address = NULL, *bytes = NULL, *instruction = NULL, *comment = NULL;
+            gtk_tree_model_get(model, &iter, 1, &address, 2, &bytes, 3, &instruction, 4, &comment, -1);
+            if (text->len) g_string_append_c(text, '\n');
+            g_string_append_printf(text, "%s\t%s\t%s", address ? address : "", bytes ? bytes : "", instruction ? instruction : "");
+            if (comment && *comment) {
+                g_string_append_c(text, '\t');
+                g_string_append(text, comment);
+            }
+            g_free(address);
+            g_free(bytes);
+            g_free(instruction);
+            g_free(comment);
+        } else {
+            char *value = NULL;
+            gtk_tree_model_get(model, &iter, format == DEBUG_CODE_BYTES ? 2 : 3, &value, -1);
+            if (value && *value) {
+                if (text->len) g_string_append_c(text, format == DEBUG_CODE_BYTES ? ' ' : '\n');
+                g_string_append(text, value);
+            }
+            g_free(value);
+        }
+    }
+    return g_string_free(text, FALSE);
+}
+
 static char *debug_all_registers(xxwidgets_widget *widget)
 {
     GString *all = g_string_new(NULL);
@@ -2102,6 +2174,17 @@ static gboolean debug_table_popup(GtkWidget *native, gpointer data)
         g_signal_connect(item, "activate", G_CALLBACK(debug_table_copy), text);
         gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
     }
+    if (widget->kind == XXWIDGETS_DEBUGGER_DISASM) {
+        gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+        for (unsigned int i = 0; i < G_N_ELEMENTS(debug_code_copy_names); ++i) {
+            GtkWidget *item = debug_menu_item(widget, debug_code_copy_names[i]);
+            char *text = debug_visible_code(GTK_TREE_VIEW(native), i);
+            gtk_widget_set_sensitive(item, text && *text);
+            g_object_set_data_full(G_OBJECT(item), "debug-table-text", text, g_free);
+            g_signal_connect(item, "activate", G_CALLBACK(debug_table_copy), text);
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+        }
+    }
     if (widget->kind == XXWIDGETS_DEBUGGER_REGISTERS) {
         GtkWidget *item = debug_menu_item(widget, "Copy all registers");
         char *text = debug_all_registers(widget);
@@ -2130,6 +2213,15 @@ static gboolean debug_table_key(GtkWidget *native, GdkEventKey *event, gpointer 
     if (debug_navigation_key(data, event)) return TRUE;
     if (event->keyval == GDK_KEY_Menu || debug_match(data, event, "Context menu")) return debug_table_popup(native, data);
     xxwidgets_widget *widget = data;
+    if (widget->kind == XXWIDGETS_DEBUGGER_DISASM) {
+        for (unsigned int i = 0; i < G_N_ELEMENTS(debug_code_copy_names); ++i) {
+            if (!debug_match(widget, event, debug_code_copy_names[i])) continue;
+            char *block = debug_visible_code(GTK_TREE_VIEW(native), i);
+            debug_table_copy(native, block);
+            g_free(block);
+            return TRUE;
+        }
+    }
     char *text = NULL;
     if (widget->kind == XXWIDGETS_DEBUGGER_REGISTERS && debug_match(widget, event, "Copy all registers"))
         text = debug_all_registers(widget);
