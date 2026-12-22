@@ -153,7 +153,7 @@ typedef struct project_state {
     xxwidgets_widget *breakpoint_label, *breakpoint, *hint, *error, *start, *cancel;
     xxwidgets_widget *folder, *type_label, *type, *cpu_label, *cpu, *syntax_label, *syntax;
 #ifdef __linux__
-    xxwidgets_widget *exitkill, *capture;
+    xxwidgets_widget *exitkill, *capture, *auto_pages;
 #endif
     xxwidgets_debugger_project_options options;
     xxwidgets_debugger_project_info info;
@@ -207,6 +207,7 @@ static xxwidgets_status project_layout(project_state *state)
 #ifdef __linux__
     PLACE(capture, 2, 12, w - 4, 1);
     PLACE(exitkill, 2, 13, w - 4, 1);
+    PLACE(auto_pages, 2, 14, w - 4, 1);
 #endif
     PLACE(hint, 2, 15, w - 4, 2);
     PLACE(error, 2, bottom - 2, w - 4, 1);
@@ -268,6 +269,7 @@ static xxwidgets_status project_apply_mode(project_state *state)
 #ifdef __linux__
     status = xxwidgets_widget_set_enabled(state->capture, !emulate);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->exitkill, !emulate);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->auto_pages, !emulate);
     if (status != XXWIDGETS_OK) return status;
 #endif
     if (!emulate || detected) status = xxwidgets_widget_set_value(state->format, emulate ? state->info.format : XXWIDGETS_DEBUGGER_FORMAT_AUTO);
@@ -353,11 +355,13 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
     /* Native rows omit Hidden, which retains its public value of 2. */
     if (!emulate && selected->breakpoint_type >= 2) ++selected->breakpoint_type;
 #ifdef __linux__
-    int capture = 1, exitkill = 1;
+    int capture = 1, exitkill = 1, pages = 0;
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->capture, &capture);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->exitkill, &exitkill);
     selected->inherit_stdio = !emulate && !capture;
     selected->keep_on_exit = !emulate && !exitkill;
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->auto_pages, &pages);
+    selected->auto_pages = !emulate && pages;
 #endif
 #ifndef _WIN32
     struct stat dir;
@@ -443,6 +447,7 @@ xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, x
 #ifdef __linux__
     CONTROL(capture, XXWIDGETS_CHECKBOX, "Capture program output");
     CONTROL(exitkill, XXWIDGETS_CHECKBOX, "Kill target if tracer exits (PTRACE_O_EXITKILL)");
+    CONTROL(auto_pages, XXWIDGETS_CHECKBOX, "Use mprotect for ELF data, heap and stack");
 #endif
     CONTROL(hint, XXWIDGETS_LABEL, "Use quotes around arguments with spaces; no shell expansion.\nEntry Point: stop at entry. None: run immediately.");
     CONTROL(error, XXWIDGETS_LABEL, "");
@@ -459,6 +464,7 @@ xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, x
 #ifdef __linux__
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state.capture, !settings->inherit_stdio);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state.exitkill, !settings->keep_on_exit);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state.auto_pages, settings->auto_pages);
 #endif
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state.folder, xxwidgets_file_dialog_available(state.modal.app));
     if (status == XXWIDGETS_OK) status = choices(state.backend, backends, 2);

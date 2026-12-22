@@ -1877,7 +1877,7 @@ static void debug_table_copy(GtkWidget *item, gpointer text)
     if (text && *(const char *)text) gtk_clipboard_set_text(gtk_widget_get_clipboard(item, GDK_SELECTION_CLIPBOARD), text, -1);
 }
 
-#include "../xxwidgets_debugger_number.h"
+#include <xxwidgets/debugger/xxwidgets_debugger_number.h>
 
 /* Store presentation only on the view. Navigation and editing must continue
  * to consume the original hexadecimal model, never a formatted decimal. */

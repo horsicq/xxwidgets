@@ -35,7 +35,7 @@ typedef struct xxwidgets_debugger_project_settings {
     int breakpoint_type; /* Software, hardware, hidden */
     int cpu_profile; /* Auto, Intel, AMD, generic, Skylake, Zen 4 */
     int att_syntax;
-    int keep_on_exit, inherit_stdio; /* Native Linux only */
+    int keep_on_exit, inherit_stdio, auto_pages; /* Native Linux only */
 } xxwidgets_debugger_project_settings;
 
 #define XXWIDGETS_DEBUGGER_PROJECT_NATIVE 1u

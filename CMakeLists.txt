@@ -206,6 +206,7 @@ set(_xxwidgets_widget_sources
     include/xxwidgets/debugger/xxwidgets_debugger_project_dialog.h
     include/xxwidgets/debugger/xxwidgets_debugger_trace_dialog.h
     include/xxwidgets/debugger/xxwidgets_debugger_arguments.h
+    include/xxwidgets/debugger/xxwidgets_debugger_number.h
     include/xxwidgets/xxwidgets_canvas.h
     include/xxwidgets/xxwidgets_imageview.h
     include/xxwidgets/xxwidgets_hash.h
