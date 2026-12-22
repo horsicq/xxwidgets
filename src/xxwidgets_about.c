@@ -291,14 +291,14 @@ static void about_event(xxwidgets_app *app, const xxwidgets_event *event, void *
     }
 }
 
-/* Wrap for the terminal's scrolling text list (67 text cells after the row
- * marker): at the last space that fits, or within a longer word at a Unicode
+/* Wrap to fit the terminal's scrolling text list after the row marker: at the last space that fits, or within a longer word at a Unicode
  * scalar boundary. A scalar from U+1000 on is taken as two columns (East
  * Asian wide ones are). */
 static xxwidgets_status about_text_content(xxwidgets_widget *window, const char *body)
 {
     xxwidgets_widget *list;
-    xxwidgets_rect bounds = {2, 1, 68, 17};
+    xxwidgets_rect bounds = {2, 1, window->rect.width - 4, 17};
+    size_t available = (size_t)(bounds.width - 2);
     xxwidgets_status status = xxwidgets_widget_create(window->app, window, XXWIDGETS_LISTBOX, XXW_TR(window->app, "About text"), bounds, &list);
     const char *cursor = body;
     if (status != XXWIDGETS_OK) return status;
@@ -308,7 +308,7 @@ static xxwidgets_status about_text_content(xxwidgets_widget *window, const char 
         char *line;
         while (*cursor && *cursor != '\n') {
             size_t width = (unsigned char)*cursor >= 0xe1 ? 2 : 1;
-            if (columns + width > 66) break;
+            if (columns + width > available) break;
             if (*cursor == ' ' && cursor > start) space = cursor;
             ++cursor;
             while (((unsigned char)*cursor & 0xc0) == 0x80) ++cursor;
@@ -671,7 +671,8 @@ static xxwidgets_status show_content(xxwidgets_about_dialog *dialog, xxwidgets_w
     bounds.width = rich ? XXWIDGETS_ABOUT_RICH_WIDTH : 72;
     bounds.height = rich ? XXWIDGETS_ABOUT_RICH_HEIGHT : 22;
     if (app->backend == XXWIDGETS_BACKEND_TUI) {
-        bounds.x = owner->rect.x + (owner->rect.width > 72 ? (owner->rect.width - 72) / 2 : 0);
+        if (!rich && owner->rect.width < bounds.width) bounds.width = owner->rect.width < 36 ? 36 : owner->rect.width;
+        bounds.x = owner->rect.x + (owner->rect.width > bounds.width ? (owner->rect.width - bounds.width) / 2 : 0);
         bounds.y = owner->rect.y;
     }
     create_hidden = app->create_hidden;
@@ -694,7 +695,7 @@ static xxwidgets_status show_content(xxwidgets_about_dialog *dialog, xxwidgets_w
         --app->syncing;
     } else status = about_text_content(state.window, body);
     if (status != XXWIDGETS_OK) goto finish;
-    bounds.x = rich ? XXWIDGETS_ABOUT_RICH_WIDTH - 14 : 58;
+    bounds.x = bounds.width - 14;
     bounds.y = rich ? XXWIDGETS_ABOUT_RICH_HEIGHT - 3 : 19;
     bounds.width = 12;
     bounds.height = 2;

@@ -1257,8 +1257,14 @@ static gboolean debug_navigation_key(xxwidgets_widget *w, GdkEventKey *event)
     else if (!regs && debug_match(w, event, "Back")) xxwidgets_emit(w, XXWIDGETS_EVENT_NAVIGATE_BACK, 0);
     else if ((code || hex) && debug_match(w, event, "Go to PC")) xxwidgets_emit(w, XXWIDGETS_EVENT_GOTO_PC, 0);
     else if ((stack || hex) && debug_match(w, event, "Go to SP")) xxwidgets_emit(w, XXWIDGETS_EVENT_GOTO_SP, 0);
+    else if (hex && w->debugger_row_query && debug_match(w, event, "Next changed byte")) xxwidgets_emit(w, XXWIDGETS_EVENT_NEXT_CHANGE, 0);
+    else if (hex && w->debugger_row_query && debug_match(w, event, "Previous changed byte")) xxwidgets_emit(w, XXWIDGETS_EVENT_PREVIOUS_CHANGE, 0);
+    else if (hex && w->debugger_row_query && debug_match(w, event, "Copy changes")) xxwidgets_emit(w, XXWIDGETS_EVENT_COPY_CHANGES, 0);
     else if (index < 0) return FALSE;
-    else if (debug_match(w, event, "Copy module + offset")) xxwidgets_emit(w, XXWIDGETS_EVENT_COPY_MODULE_OFFSET, index);
+    else if (w->debugger_bookmark_query && debug_match(w, event, "Add bookmark")) {
+        if (w->debugger_bookmark_query(w->debugger_bookmark_data, w, index))
+            xxwidgets_emit(w, XXWIDGETS_EVENT_ADD_BOOKMARK, index);
+    } else if (debug_match(w, event, "Copy module + offset")) xxwidgets_emit(w, XXWIDGETS_EVENT_COPY_MODULE_OFFSET, index);
     else if (code && w->debugger_row_query && debug_match(w, event, "Follow operand"))
         xxwidgets_emit(w, XXWIDGETS_EVENT_FOLLOW_OPERAND, index);
     else if (code && w->debugger_row_query && debug_match(w, event, "Copy operand address"))
@@ -1459,11 +1465,15 @@ static void debug_follow_item(GtkWidget *menu, xxwidgets_widget *widget, xxwidge
         case XXWIDGETS_EVENT_GOTO_SP: title = XXW_N_("Go to SP"); break;
         case XXWIDGETS_EVENT_NAVIGATE_FORWARD: title = XXW_N_("Forward"); break;
         case XXWIDGETS_EVENT_NAVIGATE_BACK: title = XXW_N_("Back"); break;
+        case XXWIDGETS_EVENT_NEXT_CHANGE: title = XXW_N_("Next changed byte"); break;
+        case XXWIDGETS_EVENT_PREVIOUS_CHANGE: title = XXW_N_("Previous changed byte"); break;
+        case XXWIDGETS_EVENT_COPY_CHANGES: title = XXW_N_("Copy changes"); break;
         case XXWIDGETS_EVENT_FOLLOW_OPERAND: title = XXW_N_("Follow operand"); break;
         case XXWIDGETS_EVENT_COPY_OPERAND_ADDRESS: title = XXW_N_("Copy operand address"); break;
         case XXWIDGETS_EVENT_EDIT_VALUE: title = XXW_N_("Edit value..."); break;
         case XXWIDGETS_EVENT_INCREMENT_VALUE: title = XXW_N_("Increment"); break;
         case XXWIDGETS_EVENT_DECREMENT_VALUE: title = XXW_N_("Decrement"); break;
+        case XXWIDGETS_EVENT_ADD_BOOKMARK: title = XXW_N_("Add bookmark"); break;
         case XXWIDGETS_EVENT_COPY_MODULE_OFFSET: title = XXW_N_("Copy module + offset"); break;
         case XXWIDGETS_EVENT_RUN_CURSOR: title = XXW_N_("Run to Cursor"); break;
         case XXWIDGETS_EVENT_TOGGLE_BREAKPOINT: title = XXW_N_("Toggle breakpoint"); break;
@@ -1478,10 +1488,14 @@ static void debug_follow_item(GtkWidget *menu, xxwidgets_widget *widget, xxwidge
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
 }
 
-static void debug_module_offset_item(GtkWidget *menu, xxwidgets_widget *widget, int index)
+static void debug_address_items(GtkWidget *menu, xxwidgets_widget *widget, int index)
 {
     if (widget->debugger_shortcut && widget->debugger_shortcut(widget->debugger_shortcut_data, "Copy module + offset"))
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_COPY_MODULE_OFFSET, index);
+    if (widget->debugger_bookmark_query) {
+        gboolean enabled = index >= 0 && widget->debugger_bookmark_query(widget->debugger_bookmark_data, widget, index);
+        debug_follow_item(menu, widget, XXWIDGETS_EVENT_ADD_BOOKMARK, enabled ? index : -1);
+    }
 }
 
 static void debug_history_items(GtkWidget *menu, xxwidgets_widget *widget)
@@ -1558,7 +1572,13 @@ static void gtk_hex_menu(xxwidgets_widget *widget, unsigned int column, guint bu
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_PC, 0);
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_SP, 0);
         debug_history_items(menu, widget);
-        debug_module_offset_item(menu, widget, offset);
+        if (widget->debugger_row_query) {
+            int changes = widget->debugger_row_query(widget->debugger_row_data, widget, 0) ? 0 : -1;
+            debug_follow_item(menu, widget, XXWIDGETS_EVENT_NEXT_CHANGE, changes);
+            debug_follow_item(menu, widget, XXWIDGETS_EVENT_PREVIOUS_CHANGE, changes);
+            debug_follow_item(menu, widget, XXWIDGETS_EVENT_COPY_CHANGES, changes);
+        }
+        debug_address_items(menu, widget, offset);
         GtkWidget *copy = debug_menu_item(widget, "Copy address");
         /* The debugger address is absolute even in the offset display mode. */
         char *address = offset < 0 ? NULL : g_strdup_printf("0x%" G_GINT64_MODIFIER "x", (guint64)(widget->hex_base + (unsigned)offset));
@@ -1662,7 +1682,8 @@ static xxwidgets_color_span hex_color(xxwidgets_widget *w, size_t column, const 
         text = part;
         if (unit->bytes == 1 && unit->offset < w->hex_size) byte = w->hex_data[unit->offset];
     }
-    const xxwidgets_cell_info info = {column, text, "", "", "", byte};
+    const xxwidgets_cell_info info = {column, text, "", "", "", byte,
+                                      unit ? w->hex_base + unit->offset : 0, unit ? unit->bytes : 0};
     if (w->cell_colors && w->cell_colors(w->cell_colors_context, &info, &color, 1)) {
         if (unit) color.start += unit->start;
         return color;
@@ -1744,7 +1765,7 @@ static void gtk_hex_symbol_renderer_init(GtkHexSymbolRenderer *renderer)
 {
     (void)renderer;
 }
-static size_t gtk_hex_hit(xxwidgets_widget *w, double x, double y, size_t *bytes)
+static size_t gtk_hex_hit(xxwidgets_widget *w, double x, double y, size_t *bytes, unsigned *hover_column)
 {
     *bytes = 1;
     GtkTreeView *tree = GTK_TREE_VIEW(w->native);
@@ -1775,9 +1796,31 @@ static size_t gtk_hex_hit(xxwidgets_widget *w, double x, double y, size_t *bytes
     g_list_free(cells);
     g_object_unref(layout);
     gtk_tree_path_free(path);
-    if (offset != SIZE_MAX) xxwidgets_hexview_activate_column(w, col);
+    if (hover_column) *hover_column = col;
+    else if (offset != SIZE_MAX) xxwidgets_hexview_activate_column(w, col);
     return offset;
 }
+static gboolean gtk_hex_tooltip(GtkWidget *native, gint x, gint y, gboolean keyboard, GtkTooltip *tip, gpointer data)
+{
+    xxwidgets_widget *w = data;
+    if (!w->hex_tooltip_handler || w->hex_dragging || w->app->syncing) return FALSE;
+    unsigned column = 1;
+    size_t bytes, offset = w->hex_cursor;
+    if (!keyboard) {
+        gint bx, by;
+        gtk_tree_view_convert_widget_to_bin_window_coords(GTK_TREE_VIEW(native), x, y, &bx, &by);
+        offset = gtk_hex_hit(w, bx, by, &bytes, &column);
+    }
+    /* GTK requests the current text even when the pointer has not moved
+     * since the previous query (for example after refreshing the data). */
+    char text[1024];
+    xxwidgets_hexview_tooltip_reset(w);
+    if (!xxwidgets_hexview_tooltip_text(w, offset, column, text, sizeof(text)) ||
+        !*text || !g_utf8_validate(text, -1, NULL)) return FALSE;
+    gtk_tooltip_set_text(tip, text);
+    return TRUE;
+}
+
 static gboolean gtk_hex_pointer(GtkWidget *native, GdkEventButton *event, gpointer data)
 {
     xxwidgets_widget *w = data;
@@ -1788,7 +1831,7 @@ static gboolean gtk_hex_pointer(GtkWidget *native, GdkEventButton *event, gpoint
     }
     if (event->button != 1 && event->button != 3) return FALSE;
     gtk_widget_grab_focus(native);
-    size_t bytes, at = gtk_hex_hit(w, event->x, event->y, &bytes);
+    size_t bytes, at = gtk_hex_hit(w, event->x, event->y, &bytes, NULL);
     if (event->button == 1) {
         w->hex_dragging = at != SIZE_MAX;
         if (at != SIZE_MAX) (void)xxwidgets_hexview_pointer_span(w, at, bytes, (event->state & GDK_SHIFT_MASK) != 0);
@@ -1802,7 +1845,7 @@ static gboolean gtk_hex_motion(GtkWidget *native, GdkEventMotion *event, gpointe
 {
     xxwidgets_widget *w = data;
     if (!w->hex_dragging || !(event->state & GDK_BUTTON1_MASK) || !xxwidgets_focusable(w)) return FALSE;
-    size_t bytes, at = gtk_hex_hit(w, event->x, event->y, &bytes);
+    size_t bytes, at = gtk_hex_hit(w, event->x, event->y, &bytes, NULL);
     if (at == SIZE_MAX) {
         GtkTreePath *first = NULL, *last = NULL;
         if (gtk_tree_view_get_visible_range(GTK_TREE_VIEW(native), &first, &last)) {
@@ -2000,7 +2043,7 @@ static gboolean debug_table_popup(GtkWidget *native, gpointer data)
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_ADDRESS, 0);
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_PC, 0);
             debug_history_items(menu, widget);
-            debug_module_offset_item(menu, widget, widget->value);
+            debug_address_items(menu, widget, widget->value);
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_TOGGLE_BREAKPOINT, widget->value);
             if (widget->debugger_shortcut && widget->debugger_shortcut(widget->debugger_shortcut_data, "Run to Cursor")) {
                 const char *text = widget->value >= 0 ? xxwidgets_debugger_table_cell(widget, widget->value, 3) : NULL;
@@ -2029,7 +2072,7 @@ static gboolean debug_table_popup(GtkWidget *native, gpointer data)
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_FOLLOW_HEX, valid ? widget->value : -1);
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_FOLLOW_DISASM, valid ? widget->value : -1);
         if (widget->debugger_navigation) {
-            debug_module_offset_item(menu, widget, valid ? widget->value : -1);
+            debug_address_items(menu, widget, valid ? widget->value : -1);
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_FOLLOW_STACK, valid ? widget->value : -1);
             if (widget->kind == XXWIDGETS_DEBUGGER_STACK) {
                 debug_follow_item(menu, widget, XXWIDGETS_EVENT_STACK_SLOT_HEX, widget->value);
@@ -2104,7 +2147,7 @@ static void debug_value_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, G
     size_t row = xxwidgets_tabular_model_row(w, (size_t)gtk_tree_path_get_indices(path)[0]);
     gtk_tree_path_free(path);
     xxwidgets_cell_info info = {col, xxwidgets_debugger_table_cell(w, row, col), xxwidgets_debugger_table_cell(w, row, 0),
-                                xxwidgets_debugger_table_cell(w, row, 1), xxwidgets_debugger_table_cell(w, row, 3), -1};
+                                xxwidgets_debugger_table_cell(w, row, 1), xxwidgets_debugger_table_cell(w, row, 3), -1, 0, 0};
     char buf[XXNUM_TEXT_SIZE];
     if (col == 2) {
         info.text = debug_display_value(GTK_TREE_VIEW(w->native), info.name, info.text, buf);
@@ -4310,6 +4353,8 @@ static xxwidgets_status gtk_create_backend(xxwidgets_widget *widget)
             if (widget->kind == XXWIDGETS_HEXVIEW) {
                 GtkWidget *bar;
                 GtkPolicyType vertical_policy = GTK_POLICY_NEVER;
+                gtk_widget_set_has_tooltip(native, TRUE);
+                g_signal_connect(native, "query-tooltip", G_CALLBACK(gtk_hex_tooltip), widget);
                 state->hex_scroll = state->root;
                 state->root = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
                 g_object_ref_sink(state->root);
@@ -5257,7 +5302,7 @@ static xxwidgets_status gtk_set_tooltip(xxwidgets_widget *widget, const char *te
     gtk_widget_set_tooltip_text(native, text);
     /* Removing the text also turns has-tooltip off, which the ellipsis
      * tooltip of labels and buttons (cell_control) still needs. */
-    if (!text && (GTK_IS_LABEL(native) || GTK_IS_BUTTON(native))) gtk_widget_set_has_tooltip(native, TRUE);
+    if (!text && (GTK_IS_LABEL(native) || GTK_IS_BUTTON(native) || widget->kind == XXWIDGETS_HEXVIEW)) gtk_widget_set_has_tooltip(native, TRUE);
     return XXWIDGETS_OK;
 }
 

@@ -222,7 +222,10 @@ xxwidgets_status xxwidgets_hexview_set_tooltip_handler(xxwidgets_widget *w, xxwi
 
 void xxwidgets_hexview_tooltip_reset(xxwidgets_widget *w)
 {
-    if (w && w->kind == XXWIDGETS_HEXVIEW) w->hex_tooltip_offset = UINT64_MAX;
+    if (w && w->kind == XXWIDGETS_HEXVIEW) {
+        w->hex_tooltip_offset = UINT64_MAX;
+        w->hex_tooltip_column = 0;
+    }
 }
 
 int xxwidgets_hexview_tooltip_text(xxwidgets_widget *w, size_t offset, unsigned int column, char *text, size_t capacity)
@@ -232,8 +235,8 @@ int xxwidgets_hexview_tooltip_text(xxwidgets_widget *w, size_t offset, unsigned 
     text[0] = '\0';
     if (!w || w->kind != XXWIDGETS_HEXVIEW || !w->hex_tooltip_handler || offset >= w->hex_size || (column != 1U && column != 2U) ||
         (uint64_t)offset > UINT64_MAX - w->hex_base) {
-        if (w && w->kind == XXWIDGETS_HEXVIEW && w->hex_tooltip_offset != UINT64_MAX) {
-            w->hex_tooltip_offset = UINT64_MAX;
+        if (w && w->kind == XXWIDGETS_HEXVIEW && w->hex_tooltip_column) {
+            xxwidgets_hexview_tooltip_reset(w);
             return 1;
         }
         return 0;

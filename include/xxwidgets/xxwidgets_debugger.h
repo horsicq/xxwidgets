@@ -28,10 +28,13 @@ typedef enum xxwidgets_debugger_control_id {
  * name without a shortcut suffix. NULL keeps its default, "" unbinds it.
  * The callback and context are borrowed until replaced or view destruction. */
 typedef const char *(*xxwidgets_debugger_shortcut_fn)(void *context, const char *name);
-/* Opt in to operand actions in Disasm and value edits in Registers/Stack.
+/* Opt in to operand actions in Disasm, value edits in Registers/Stack
+ * and change navigation in Hex (queried with index 0 for the entire pane).
  * A nonzero result enables actions on this row. Revalidate the row on dispatch. */
 typedef int (*xxwidgets_debugger_row_query_fn)(void *context, xxwidgets_widget *widget, int index);
 XXWIDGETS_API void xxwidgets_debugger_set_row_query(xxwidgets_debugger *view, xxwidgets_debugger_row_query_fn query, void *context);
+/* Optional GTK bookmark action. index is a row, or the selected byte offset in Hex. */
+XXWIDGETS_API void xxwidgets_debugger_set_bookmark_query(xxwidgets_debugger *view, xxwidgets_debugger_row_query_fn query, void *context);
 XXWIDGETS_API void xxwidgets_debugger_set_shortcut_lookup(xxwidgets_debugger *view, xxwidgets_debugger_shortcut_fn lookup, void *context);
 
 /* Classic debugger view, using native controls or the TUI backend:

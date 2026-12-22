@@ -1644,6 +1644,12 @@ static xxwidgets_status tui_key(xxwidgets_app *app, uint32_t key, unsigned int m
 {
     tui_state *state = (tui_state *)app->platform;
     xxwidgets_widget *widget = state->focus;
+    /* Explicit window bindings take precedence over the editor's default F6
+       and Hex's F6/F10. Keep modified keys and open menus local. */
+    if (widget && !modifiers && (key == TUI_KEY_F1 + 5 || key == TUI_KEY_F1 + 9) &&
+        ((widget->kind == XXWIDGETS_HEXVIEW && !widget->hex_menu_open) ||
+         (key == TUI_KEY_F1 + 5 && xxwidgets_codeview_kind(widget))) &&
+        tui_eligible(widget) && tui_shortcut(widget, key, modifiers)) return XXWIDGETS_OK;
     if (widget && xxwidgets_codeview_kind(widget) && tui_eligible(widget)) {
         if (key == TUI_KEY_F1 + 5 || ((key == TUI_KEY_TAB || key == TUI_KEY_BACKTAB) && (modifiers & (XXWIDGETS_MOD_CTRL | XXWIDGETS_MOD_META)))) {
             /* F6 also works in terminals that cannot encode Ctrl+Tab. */

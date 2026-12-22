@@ -152,7 +152,11 @@ typedef enum xxwidgets_event_type {
     XXWIDGETS_EVENT_INCREMENT_VALUE,
     XXWIDGETS_EVENT_DECREMENT_VALUE,
     XXWIDGETS_EVENT_FOLLOW_OPERAND,
-    XXWIDGETS_EVENT_COPY_OPERAND_ADDRESS
+    XXWIDGETS_EVENT_COPY_OPERAND_ADDRESS,
+    XXWIDGETS_EVENT_NEXT_CHANGE,
+    XXWIDGETS_EVENT_PREVIOUS_CHANGE,
+    XXWIDGETS_EVENT_COPY_CHANGES,
+    XXWIDGETS_EVENT_ADD_BOOKMARK
 } xxwidgets_event_type;
 
 /* Logical text-cell units: native controls scale these to font-sized pixels.
@@ -308,6 +312,8 @@ typedef struct xxwidgets_cell_info {
     size_t column;
     const char *text, *marker, *name, *comment;
     int byte;
+    uint64_t address; /* Absolute Hex unit address when byte_count is nonzero. */
+    size_t byte_count; /* Zero for labels, register and stack cells. */
 } xxwidgets_cell_info;
 typedef struct xxwidgets_color_span {
     size_t start, length;
@@ -939,8 +945,8 @@ XXWIDGETS_API xxwidgets_status xxwidgets_hexview_set_overview_markers(xxwidgets_
  * the pointer moves onto another byte of the elements (column 1) or symbols
  * (column 2) column; offset is absolute (layout base + window offset). Write
  * NUL-terminated UTF-8 into text (capacity bytes, at least 1024); leave it
- * empty for no tip. The handler must not call hexview setters. Native Win32
- * shows the text as a tooltip; the other backends keep the handler and show
+ * empty for no tip. The handler must not call hexview setters. Native Win32 and GTK
+ * show the text as a tooltip. The other backends keep the handler and show
  * nothing yet (a TUI host can describe the cursor byte itself). A NULL
  * handler removes it and any tip it set. */
 typedef void (*xxwidgets_hexview_tooltip_fn)(xxwidgets_widget *widget, uint64_t offset, unsigned int column, char *text, size_t capacity, void *user_data);

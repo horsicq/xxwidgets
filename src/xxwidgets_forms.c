@@ -94,7 +94,13 @@ static void form_event(xxwidgets_app *app, const xxwidgets_event *event, void *u
     }
 }
 
-static xxwidgets_status modal_begin(form_modal *modal, xxwidgets_widget *owner, const char *title, int height)
+static int form_width(const xxwidgets_widget *owner)
+{
+    if (owner->app->backend != XXWIDGETS_BACKEND_TUI || owner->rect.width >= 74) return 74;
+    return owner->rect.width < 40 ? 40 : owner->rect.width;
+}
+
+static xxwidgets_status modal_begin(form_modal *modal, xxwidgets_widget *owner, const char *title, int width, int height)
 {
     xxwidgets_widget *widget;
     xxwidgets_app *app = owner->app;
@@ -112,8 +118,8 @@ static xxwidgets_status modal_begin(form_modal *modal, xxwidgets_widget *owner, 
     {
         xxwidgets_status status =
             xxwidgets_widget_create(app, NULL, XXWIDGETS_WINDOW, title,
-                                    (xxwidgets_rect){owner->rect.x + (owner->rect.width > 74 ? (owner->rect.width - 74) / 2 : 0),
-                                                     owner->rect.y + (owner->rect.height > height ? (owner->rect.height - height) / 2 : 0), 74, height},
+                                    (xxwidgets_rect){owner->rect.x + (owner->rect.width > width ? (owner->rect.width - width) / 2 : 0),
+                                                     owner->rect.y + (owner->rect.height > height ? (owner->rect.height - height) / 2 : 0), width, height},
                                     &modal->window);
         if (status != XXWIDGETS_OK) return status;
     }
@@ -178,7 +184,7 @@ xxwidgets_status xxwidgets_hex_options_dialog(xxwidgets_widget *owner, const cha
          options->bytes_per_row != 64) ||
         (options->editable != 0 && options->editable != 1) || (options->bold_nonzero != 0 && options->bold_nonzero != 1) || !xxwidgets_font_valid(&options->font))
         return XXWIDGETS_INVALID_ARGUMENT;
-    status = modal_begin(&modal, owner, title, 12);
+    status = modal_begin(&modal, owner, title, 74, 12);
     if (status != XXWIDGETS_OK) goto finish;
     status = xxwidgets_hex_options_widget_create(modal.window, (xxwidgets_rect){2, 1, 70, 5}, &form);
     if (status == XXWIDGETS_OK) status = xxwidgets_hex_options_widget_set(form, options);
@@ -289,13 +295,14 @@ xxwidgets_status xxwidgets_form_dialog(xxwidgets_widget *owner, const char *titl
     if (!accepted || !fields_valid(fields, count)) return XXWIDGETS_INVALID_ARGUMENT;
     height = (int)count + 7;
     if (!owner_valid(owner, title, height)) return XXWIDGETS_INVALID_ARGUMENT;
-    status = modal_begin(&modal, owner, title, height);
+    int width = form_width(owner);
+    status = modal_begin(&modal, owner, title, width, height);
     if (status != XXWIDGETS_OK) goto finish;
     for (i = 0; i < count; ++i) {
         const xxwidgets_form_field *field = &fields[i];
         int row = 1 + (int)i;
         if (field->checkbox) {
-            status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_CHECKBOX, field->label, (xxwidgets_rect){2, row, 70, 1}, &controls[i]);
+            status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_CHECKBOX, field->label, (xxwidgets_rect){2, row, width - 4, 1}, &controls[i]);
             if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(controls[i], field->checked);
         } else {
             xxwidgets_widget *label;
@@ -306,15 +313,15 @@ xxwidgets_status xxwidgets_form_dialog(xxwidgets_widget *owner, const char *titl
             }
             status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_LABEL, field->label, (xxwidgets_rect){2, row, 22, 1}, &label);
             if (status == XXWIDGETS_OK)
-                status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_EDIT, field->value, (xxwidgets_rect){25, row, 47, 1}, &controls[i]);
+                status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_EDIT, field->value, (xxwidgets_rect){25, row, width - 27, 1}, &controls[i]);
         }
         if (status != XXWIDGETS_OK) goto finish;
     }
-    status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_LABEL, "", (xxwidgets_rect){2, (int)count + 2, 70, 1}, &error);
+    status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_LABEL, "", (xxwidgets_rect){2, (int)count + 2, width - 4, 1}, &error);
     if (status != XXWIDGETS_OK) goto finish;
-    status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_BUTTON, XXW_TR(modal.app, "OK"), (xxwidgets_rect){48, (int)count + 4, 10, 1}, &modal.ok);
+    status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_BUTTON, XXW_TR(modal.app, "OK"), (xxwidgets_rect){width - 26, (int)count + 4, 10, 1}, &modal.ok);
     if (status != XXWIDGETS_OK) goto finish;
-    status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_BUTTON, XXW_TR(modal.app, "Cancel"), (xxwidgets_rect){60, (int)count + 4, 12, 1}, &modal.cancel);
+    status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_BUTTON, XXW_TR(modal.app, "Cancel"), (xxwidgets_rect){width - 14, (int)count + 4, 12, 1}, &modal.cancel);
     if (status != XXWIDGETS_OK) goto finish;
     status = modal_show(&modal, count ? controls[0] : modal.ok);
     while (status == XXWIDGETS_OK && !modal.done && !modal.app->quit) {
@@ -361,9 +368,10 @@ xxwidgets_status xxwidgets_choice_dialog(xxwidgets_widget *owner, const char *ti
         return XXWIDGETS_INVALID_ARGUMENT;
     for (i = 0; i < count; ++i)
         if (!items[i] || !xxwidgets_valid_utf8(items[i])) return XXWIDGETS_INVALID_ARGUMENT;
-    status = modal_begin(&modal, owner, title, 22);
+    int width = form_width(owner);
+    status = modal_begin(&modal, owner, title, width, 22);
     if (status != XXWIDGETS_OK) goto finish;
-    status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_TREEVIEW, "", (xxwidgets_rect){2, 1, 70, 16}, &modal.list);
+    status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_TREEVIEW, "", (xxwidgets_rect){2, 1, width - 4, 16}, &modal.list);
     if (status != XXWIDGETS_OK) goto finish;
     if (count) {
         nodes = (xxwidgets_tree_node *)calloc(count, sizeof(*nodes));
@@ -380,14 +388,14 @@ xxwidgets_status xxwidgets_choice_dialog(xxwidgets_widget *owner, const char *ti
         status = xxwidgets_widget_set_value(modal.list, *selection == SIZE_MAX ? -1 : (int)*selection);
         if (status != XXWIDGETS_OK) goto finish;
     }
-    status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_LABEL, count ? "" : XXW_TR(modal.app, "No items."), (xxwidgets_rect){2, 18, 70, 1}, &error);
+    status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_LABEL, count ? "" : XXW_TR(modal.app, "No items."), (xxwidgets_rect){2, 18, width - 4, 1}, &error);
     if (status != XXWIDGETS_OK) goto finish;
     if (count) {
-        status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_BUTTON, XXW_TR(modal.app, "OK"), (xxwidgets_rect){48, 20, 10, 1}, &modal.ok);
+        status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_BUTTON, XXW_TR(modal.app, "OK"), (xxwidgets_rect){width - 26, 20, 10, 1}, &modal.ok);
         if (status != XXWIDGETS_OK) goto finish;
     }
     status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_BUTTON, count ? XXW_TR(modal.app, "Cancel") : XXW_TR(modal.app, "Close"),
-                                     (xxwidgets_rect){60, 20, 12, 1}, &modal.cancel);
+                                     (xxwidgets_rect){width - 14, 20, 12, 1}, &modal.cancel);
     if (status != XXWIDGETS_OK) goto finish;
     status = modal_show(&modal, count ? modal.list : modal.cancel);
     while (status == XXWIDGETS_OK && !modal.done && !modal.app->quit) {
@@ -423,7 +431,7 @@ xxwidgets_status xxwidgets_structure_dialog(xxwidgets_widget *owner, const char 
     if (accepted) *accepted = 0;
     if (!owner_valid(owner, title, 22) || !selection || !accepted || (!fields && count) || count > 4096 || (count && *selection != SIZE_MAX && *selection >= count))
         return XXWIDGETS_INVALID_ARGUMENT;
-    status = modal_begin(&modal, owner, title, 22);
+    status = modal_begin(&modal, owner, title, 74, 22);
     if (status != XXWIDGETS_OK) goto finish;
     status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_DATA_STRUCT_TABLE, "", (xxwidgets_rect){2, 1, 70, 17}, &modal.list);
     if (status == XXWIDGETS_OK) status = xxwidgets_data_struct_table_set_fields(modal.list, fields, count);
@@ -467,7 +475,7 @@ xxwidgets_status xxwidgets_entropy_samples_dialog(xxwidgets_widget *owner, const
     if (accepted) *accepted = 0;
     if (!owner_valid(owner, title, 22) || !selection || !accepted || (!samples && count) || count > 4096 || (count && *selection != SIZE_MAX && *selection >= count))
         return XXWIDGETS_INVALID_ARGUMENT;
-    status = modal_begin(&modal, owner, title, 22);
+    status = modal_begin(&modal, owner, title, 74, 22);
     if (status != XXWIDGETS_OK) goto finish;
     status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_ENTROPY_PLOT, "", (xxwidgets_rect){2, 0, 70, 11}, &modal.plot);
     if (status == XXWIDGETS_OK) status = xxwidgets_entropy_plot_set_samples(modal.plot, samples, count, base, size);
@@ -525,6 +533,7 @@ xxwidgets_status xxwidgets_command_palette(xxwidgets_widget *owner, const char *
     form_modal modal = {0};
     xxwidgets_status status;
     xxwidgets_tree_node *nodes = NULL;
+    xxwidgets_widget *summary = NULL;
     char(*labels)[512] = NULL;
     size_t *mapping = NULL, visible = 0;
     int selected_action = 0, commit = 0;
@@ -541,13 +550,16 @@ xxwidgets_status xxwidgets_command_palette(xxwidgets_widget *owner, const char *
         status = XXWIDGETS_OUT_OF_MEMORY;
         goto finish;
     }
-    status = modal_begin(&modal, owner, title, 22);
-    if (status == XXWIDGETS_OK) status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_EDIT, "", (xxwidgets_rect){2, 1, 70, 1}, &modal.filter);
-    if (status == XXWIDGETS_OK) status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_TREEVIEW, "", (xxwidgets_rect){2, 3, 70, 15}, &modal.list);
+    int width = form_width(owner);
+    status = modal_begin(&modal, owner, title, width, 22);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_EDIT, "", (xxwidgets_rect){2, 1, width - 4, 1}, &modal.filter);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_TREEVIEW, "", (xxwidgets_rect){2, 3, width - 4, 15}, &modal.list);
     if (status == XXWIDGETS_OK)
-        status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_BUTTON, XXW_TR(modal.app, "Run"), (xxwidgets_rect){48, 20, 10, 1}, &modal.ok);
+        status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_BUTTON, XXW_TR(modal.app, "Run"), (xxwidgets_rect){width - 26, 20, 10, 1}, &modal.ok);
     if (status == XXWIDGETS_OK)
-        status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_BUTTON, XXW_TR(modal.app, "Cancel"), (xxwidgets_rect){60, 20, 12, 1}, &modal.cancel);
+        status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_BUTTON, XXW_TR(modal.app, "Cancel"), (xxwidgets_rect){width - 14, 20, 12, 1}, &modal.cancel);
+    if (status == XXWIDGETS_OK && modal.app->backend == XXWIDGETS_BACKEND_TUI)
+        status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_LABEL, "", (xxwidgets_rect){2, 18, width - 4, 1}, &summary);
     if (status == XXWIDGETS_OK) status = modal_show(&modal, modal.filter);
     modal.filter_changed = 1;
     while (status == XXWIDGETS_OK && !modal.done && !modal.app->quit) {
@@ -571,6 +583,12 @@ xxwidgets_status xxwidgets_command_palette(xxwidgets_widget *owner, const char *
                 }
             status = xxwidgets_treeview_set_nodes(modal.list, nodes, visible);
             if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(modal.list, visible ? 0 : -1);
+            if (status == XXWIDGETS_OK && summary) {
+                char text[64];
+                snprintf(text, sizeof(text), "%zu / %zu", visible, count);
+                status = xxwidgets_widget_set_text(summary, text);
+                if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(modal.ok, visible != 0);
+            }
             if (status != XXWIDGETS_OK) break;
         }
         status = xxwidgets_app_poll(modal.app, 30);
@@ -619,7 +637,7 @@ xxwidgets_status xxwidgets_canvas_dialog(xxwidgets_widget *owner, const char *ti
             r->height > height - r->y)
             return XXWIDGETS_INVALID_ARGUMENT;
     }
-    status = modal_begin(&modal, owner, title, 22);
+    status = modal_begin(&modal, owner, title, 74, 22);
     if (status != XXWIDGETS_OK) goto finish;
     modal.canvas_regions = regions;
     modal.canvas_region_count = count;
