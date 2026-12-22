@@ -146,7 +146,8 @@ typedef enum xxwidgets_event_type {
     XXWIDGETS_EVENT_TOGGLE_BREAKPOINT,
     XXWIDGETS_EVENT_STACK_SLOT_HEX,
     XXWIDGETS_EVENT_RUN_CURSOR,
-    XXWIDGETS_EVENT_NAVIGATE_FORWARD
+    XXWIDGETS_EVENT_NAVIGATE_FORWARD,
+    XXWIDGETS_EVENT_COPY_MODULE_OFFSET
 } xxwidgets_event_type;
 
 /* Logical text-cell units: native controls scale these to font-sized pixels.

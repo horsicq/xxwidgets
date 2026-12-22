@@ -1257,6 +1257,7 @@ static gboolean debug_navigation_key(xxwidgets_widget *w, GdkEventKey *event)
     else if ((code || hex) && debug_match(w, event, "Go to PC")) xxwidgets_emit(w, XXWIDGETS_EVENT_GOTO_PC, 0);
     else if ((stack || hex) && debug_match(w, event, "Go to SP")) xxwidgets_emit(w, XXWIDGETS_EVENT_GOTO_SP, 0);
     else if (index < 0) return FALSE;
+    else if (debug_match(w, event, "Copy module + offset")) xxwidgets_emit(w, XXWIDGETS_EVENT_COPY_MODULE_OFFSET, index);
     else if (code && debug_match(w, event, "Toggle breakpoint")) xxwidgets_emit(w, XXWIDGETS_EVENT_TOGGLE_BREAKPOINT, index);
     else if (!hex && debug_match(w, event, "Follow in Hex")) xxwidgets_emit(w, XXWIDGETS_EVENT_FOLLOW_HEX, index);
     else if (!code && debug_match(w, event, "Follow in Disasm")) xxwidgets_emit(w, XXWIDGETS_EVENT_FOLLOW_DISASM, index);
@@ -1453,6 +1454,7 @@ static void debug_follow_item(GtkWidget *menu, xxwidgets_widget *widget, xxwidge
         case XXWIDGETS_EVENT_GOTO_SP: title = XXW_N_("Go to SP"); break;
         case XXWIDGETS_EVENT_NAVIGATE_FORWARD: title = XXW_N_("Forward"); break;
         case XXWIDGETS_EVENT_NAVIGATE_BACK: title = XXW_N_("Back"); break;
+        case XXWIDGETS_EVENT_COPY_MODULE_OFFSET: title = XXW_N_("Copy module + offset"); break;
         case XXWIDGETS_EVENT_RUN_CURSOR: title = XXW_N_("Run to Cursor"); break;
         case XXWIDGETS_EVENT_TOGGLE_BREAKPOINT: title = XXW_N_("Toggle breakpoint"); break;
         default: return;
@@ -1464,6 +1466,12 @@ static void debug_follow_item(GtkWidget *menu, xxwidgets_widget *widget, xxwidge
     g_object_set_data_full(G_OBJECT(item), "debug-follow", request, g_free);
     g_signal_connect(item, "activate", G_CALLBACK(debug_table_follow), request);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+}
+
+static void debug_module_offset_item(GtkWidget *menu, xxwidgets_widget *widget, int index)
+{
+    if (widget->debugger_shortcut && widget->debugger_shortcut(widget->debugger_shortcut_data, "Copy module + offset"))
+        debug_follow_item(menu, widget, XXWIDGETS_EVENT_COPY_MODULE_OFFSET, index);
 }
 
 static void debug_history_items(GtkWidget *menu, xxwidgets_widget *widget)
@@ -1499,6 +1507,7 @@ static void gtk_hex_menu(xxwidgets_widget *widget, unsigned int column, guint bu
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_PC, 0);
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_SP, 0);
         debug_history_items(menu, widget);
+        debug_module_offset_item(menu, widget, offset);
         GtkWidget *copy = debug_menu_item(widget, "Copy address");
         /* The debugger address is absolute even in the offset display mode. */
         char *address = offset < 0 ? NULL : g_strdup_printf("0x%" G_GINT64_MODIFIER "x", (guint64)(widget->hex_base + (unsigned)offset));
@@ -1844,6 +1853,7 @@ static gboolean debug_table_popup(GtkWidget *native, gpointer data)
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_ADDRESS, 0);
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_PC, 0);
             debug_history_items(menu, widget);
+            debug_module_offset_item(menu, widget, widget->value);
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_TOGGLE_BREAKPOINT, widget->value);
             if (widget->debugger_shortcut && widget->debugger_shortcut(widget->debugger_shortcut_data, "Run to Cursor"))
                 debug_follow_item(menu, widget, XXWIDGETS_EVENT_RUN_CURSOR, widget->value);
@@ -1857,6 +1867,7 @@ static gboolean debug_table_popup(GtkWidget *native, gpointer data)
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_FOLLOW_HEX, valid ? widget->value : -1);
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_FOLLOW_DISASM, valid ? widget->value : -1);
         if (widget->debugger_navigation) {
+            debug_module_offset_item(menu, widget, valid ? widget->value : -1);
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_FOLLOW_STACK, valid ? widget->value : -1);
             if (widget->kind == XXWIDGETS_DEBUGGER_STACK) {
                 debug_follow_item(menu, widget, XXWIDGETS_EVENT_STACK_SLOT_HEX, widget->value);
