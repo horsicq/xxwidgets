@@ -1289,6 +1289,10 @@ static gboolean debug_navigation_key(xxwidgets_widget *w, GdkEventKey *event)
     } else if (debug_match(w, event, "Copy module + offset")) xxwidgets_emit(w, XXWIDGETS_EVENT_COPY_MODULE_OFFSET, index);
     else if (code && w->debugger_row_query && debug_match(w, event, "Follow operand"))
         xxwidgets_emit(w, XXWIDGETS_EVENT_FOLLOW_OPERAND, index);
+    else if (code && w->debugger_row_query && debug_match(w, event, "Follow operand in Hex"))
+        xxwidgets_emit(w, XXWIDGETS_EVENT_OPERAND_HEX, index);
+    else if (code && w->debugger_row_query && debug_match(w, event, "Follow operand in Disasm"))
+        xxwidgets_emit(w, XXWIDGETS_EVENT_OPERAND_DISASM, index);
     else if (code && w->debugger_row_query && debug_match(w, event, "Copy operand address"))
         xxwidgets_emit(w, XXWIDGETS_EVENT_COPY_OPERAND_ADDRESS, index);
     else if (code && debug_match(w, event, "Toggle breakpoint")) xxwidgets_emit(w, XXWIDGETS_EVENT_TOGGLE_BREAKPOINT, index);
@@ -1500,6 +1504,8 @@ static void debug_follow_item(GtkWidget *menu, xxwidgets_widget *widget, xxwidge
         case XXWIDGETS_EVENT_PREVIOUS_CHANGE: title = XXW_N_("Previous changed byte"); break;
         case XXWIDGETS_EVENT_COPY_CHANGES: title = XXW_N_("Copy changes"); break;
         case XXWIDGETS_EVENT_FOLLOW_OPERAND: title = XXW_N_("Follow operand"); break;
+        case XXWIDGETS_EVENT_OPERAND_HEX: title = XXW_N_("Follow operand in Hex"); break;
+        case XXWIDGETS_EVENT_OPERAND_DISASM: title = XXW_N_("Follow operand in Disasm"); break;
         case XXWIDGETS_EVENT_COPY_OPERAND_ADDRESS: title = XXW_N_("Copy operand address"); break;
         case XXWIDGETS_EVENT_EDIT_VALUE: title = XXW_N_("Edit value..."); break;
         case XXWIDGETS_EVENT_INCREMENT_VALUE: title = XXW_N_("Increment"); break;
@@ -2120,6 +2126,8 @@ static gboolean debug_table_popup(GtkWidget *native, gpointer data)
             if (widget->debugger_row_query) {
                 int row = widget->debugger_row_query(widget->debugger_row_data, widget, widget->value) ? widget->value : -1;
                 debug_follow_item(menu, widget, XXWIDGETS_EVENT_FOLLOW_OPERAND, row);
+                debug_follow_item(menu, widget, XXWIDGETS_EVENT_OPERAND_HEX, row);
+                debug_follow_item(menu, widget, XXWIDGETS_EVENT_OPERAND_DISASM, row);
                 debug_follow_item(menu, widget, XXWIDGETS_EVENT_COPY_OPERAND_ADDRESS, row);
             }
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_FOLLOW_HEX, widget->value);
