@@ -534,6 +534,11 @@ const xxwidgets_debugger_session *xxwidgets_debugger_xxdebug_session(xxwidgets_d
     return adapter ? &adapter->session : NULL;
 }
 
+int xxwidgets_debugger_xxdebug_page_info(const xxwidgets_debugger_xxdebug *adapter, xxdebug_page_info *info)
+{
+    return xxdebug_get_page_info(adapter ? adapter->debugger : NULL, info);
+}
+
 int xxwidgets_debugger_xxdebug_page_mode(const xxwidgets_debugger_xxdebug *adapter)
 {
     return adapter && xxdebug_uses_page_breakpoints(adapter->debugger);
