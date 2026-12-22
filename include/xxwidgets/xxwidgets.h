@@ -156,7 +156,10 @@ typedef enum xxwidgets_event_type {
     XXWIDGETS_EVENT_NEXT_CHANGE,
     XXWIDGETS_EVENT_PREVIOUS_CHANGE,
     XXWIDGETS_EVENT_COPY_CHANGES,
-    XXWIDGETS_EVENT_ADD_BOOKMARK
+    XXWIDGETS_EVENT_ADD_BOOKMARK,
+    XXWIDGETS_EVENT_HEX_FIND,
+    XXWIDGETS_EVENT_HEX_FIND_NEXT,
+    XXWIDGETS_EVENT_HEX_FIND_PREVIOUS
 } xxwidgets_event_type;
 
 /* Logical text-cell units: native controls scale these to font-sized pixels.

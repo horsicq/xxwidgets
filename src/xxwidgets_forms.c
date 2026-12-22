@@ -528,7 +528,7 @@ finish:
     return status;
 }
 
-xxwidgets_status xxwidgets_command_palette(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *items, size_t count, int *action, int *accepted)
+static xxwidgets_status searchable_dialog(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *items, size_t count, int *action, int *accepted, int commands)
 {
     form_modal modal = {0};
     xxwidgets_status status;
@@ -555,7 +555,7 @@ xxwidgets_status xxwidgets_command_palette(xxwidgets_widget *owner, const char *
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_EDIT, "", (xxwidgets_rect){2, 1, width - 4, 1}, &modal.filter);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_TREEVIEW, "", (xxwidgets_rect){2, 3, width - 4, 15}, &modal.list);
     if (status == XXWIDGETS_OK)
-        status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_BUTTON, XXW_TR(modal.app, "Run"), (xxwidgets_rect){width - 26, 20, 10, 1}, &modal.ok);
+        status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_BUTTON, commands ? XXW_TR(modal.app, "Run") : XXW_TR(modal.app, "OK"), (xxwidgets_rect){width - 26, 20, 10, 1}, &modal.ok);
     if (status == XXWIDGETS_OK)
         status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_BUTTON, XXW_TR(modal.app, "Cancel"), (xxwidgets_rect){width - 14, 20, 12, 1}, &modal.cancel);
     if (status == XXWIDGETS_OK && modal.app->backend == XXWIDGETS_BACKEND_TUI)
@@ -616,6 +616,16 @@ finish:
         *accepted = 1;
     }
     return status;
+}
+
+xxwidgets_status xxwidgets_command_palette(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *items, size_t count, int *action, int *accepted)
+{
+    return searchable_dialog(owner, title, items, count, action, accepted, 1);
+}
+
+xxwidgets_status xxwidgets_searchable_list(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *items, size_t count, int *action, int *accepted)
+{
+    return searchable_dialog(owner, title, items, count, action, accepted, 0);
 }
 
 xxwidgets_status xxwidgets_canvas_dialog(xxwidgets_widget *owner, const char *title, const uint32_t *pixels, unsigned width, unsigned height,

@@ -1257,6 +1257,9 @@ static gboolean debug_navigation_key(xxwidgets_widget *w, GdkEventKey *event)
     else if (!regs && debug_match(w, event, "Back")) xxwidgets_emit(w, XXWIDGETS_EVENT_NAVIGATE_BACK, 0);
     else if ((code || hex) && debug_match(w, event, "Go to PC")) xxwidgets_emit(w, XXWIDGETS_EVENT_GOTO_PC, 0);
     else if ((stack || hex) && debug_match(w, event, "Go to SP")) xxwidgets_emit(w, XXWIDGETS_EVENT_GOTO_SP, 0);
+    else if (hex && debug_match(w, event, "Find in Hex...")) xxwidgets_emit(w, XXWIDGETS_EVENT_HEX_FIND, 0);
+    else if (hex && debug_match(w, event, "Next match")) xxwidgets_emit(w, XXWIDGETS_EVENT_HEX_FIND_NEXT, 0);
+    else if (hex && debug_match(w, event, "Previous match")) xxwidgets_emit(w, XXWIDGETS_EVENT_HEX_FIND_PREVIOUS, 0);
     else if (hex && w->debugger_row_query && debug_match(w, event, "Next changed byte")) xxwidgets_emit(w, XXWIDGETS_EVENT_NEXT_CHANGE, 0);
     else if (hex && w->debugger_row_query && debug_match(w, event, "Previous changed byte")) xxwidgets_emit(w, XXWIDGETS_EVENT_PREVIOUS_CHANGE, 0);
     else if (hex && w->debugger_row_query && debug_match(w, event, "Copy changes")) xxwidgets_emit(w, XXWIDGETS_EVENT_COPY_CHANGES, 0);
@@ -1465,6 +1468,9 @@ static void debug_follow_item(GtkWidget *menu, xxwidgets_widget *widget, xxwidge
         case XXWIDGETS_EVENT_GOTO_SP: title = XXW_N_("Go to SP"); break;
         case XXWIDGETS_EVENT_NAVIGATE_FORWARD: title = XXW_N_("Forward"); break;
         case XXWIDGETS_EVENT_NAVIGATE_BACK: title = XXW_N_("Back"); break;
+        case XXWIDGETS_EVENT_HEX_FIND: title = XXW_N_("Find in Hex..."); break;
+        case XXWIDGETS_EVENT_HEX_FIND_NEXT: title = XXW_N_("Next match"); break;
+        case XXWIDGETS_EVENT_HEX_FIND_PREVIOUS: title = XXW_N_("Previous match"); break;
         case XXWIDGETS_EVENT_NEXT_CHANGE: title = XXW_N_("Next changed byte"); break;
         case XXWIDGETS_EVENT_PREVIOUS_CHANGE: title = XXW_N_("Previous changed byte"); break;
         case XXWIDGETS_EVENT_COPY_CHANGES: title = XXW_N_("Copy changes"); break;
@@ -1572,6 +1578,11 @@ static void gtk_hex_menu(xxwidgets_widget *widget, unsigned int column, guint bu
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_PC, 0);
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_SP, 0);
         debug_history_items(menu, widget);
+        if (widget->debugger_shortcut && widget->debugger_shortcut(widget->debugger_shortcut_data, "Find in Hex...")) {
+            debug_follow_item(menu, widget, XXWIDGETS_EVENT_HEX_FIND, widget->hex_size ? 0 : -1);
+            debug_follow_item(menu, widget, XXWIDGETS_EVENT_HEX_FIND_NEXT, widget->hex_size ? 0 : -1);
+            debug_follow_item(menu, widget, XXWIDGETS_EVENT_HEX_FIND_PREVIOUS, widget->hex_size ? 0 : -1);
+        }
         if (widget->debugger_row_query) {
             int changes = widget->debugger_row_query(widget->debugger_row_data, widget, 0) ? 0 : -1;
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_NEXT_CHANGE, changes);

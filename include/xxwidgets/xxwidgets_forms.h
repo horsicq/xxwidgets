@@ -59,6 +59,10 @@ XXWIDGETS_API int xxwidgets_command_matches(const xxwidgets_command_item *, cons
 XXWIDGETS_API xxwidgets_status xxwidgets_command_palette(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *, size_t count, int *action,
                                                          int *accepted);
 
+/* Same filter and selection semantics, with OK instead of Run. */
+XXWIDGETS_API xxwidgets_status xxwidgets_searchable_list(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *, size_t count, int *action,
+                                                        int *accepted);
+
 /* Graph/image preview with a selectable pixel or a region list. Regions and
  * labels are copied for the modal lifetime. A selection with no regions is a
  * pixel index; with regions it is a region index. Cancel preserves selection. */
