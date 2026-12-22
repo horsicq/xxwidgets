@@ -18,9 +18,11 @@ static xxwidgets_status native_result(xxwidgets_debugger_xxdebug *adapter, xxdeb
 {
     adapter->last_error = status;
     if (status == XXDEBUG_OK) adapter->error_text[0] = '\0';
-    else if (status == XXDEBUG_E_OS)
-        snprintf(adapter->error_text, sizeof(adapter->error_text), "%s (OS error %u)", xxdebug_status_string(status), (unsigned)xxdebug_os_error(adapter->debugger));
-    else snprintf(adapter->error_text, sizeof(adapter->error_text), "%s", xxdebug_status_string(status));
+    else if (status == XXDEBUG_E_OS) {
+        const char *detail = xxdebug_os_error_text(adapter->debugger);
+        snprintf(adapter->error_text, sizeof(adapter->error_text), "%s (OS error %u)", detail ? detail : xxdebug_status_string(status),
+                 (unsigned)xxdebug_os_error(adapter->debugger));
+    } else snprintf(adapter->error_text, sizeof(adapter->error_text), "%s", xxdebug_status_string(status));
     switch (status) {
         case XXDEBUG_OK: return XXWIDGETS_OK;
         case XXDEBUG_E_INVALID_ARGUMENT: return XXWIDGETS_INVALID_ARGUMENT;
@@ -537,6 +539,16 @@ const xxwidgets_debugger_session *xxwidgets_debugger_xxdebug_session(xxwidgets_d
 int xxwidgets_debugger_xxdebug_page_info(const xxwidgets_debugger_xxdebug *adapter, xxdebug_page_info *info)
 {
     return xxdebug_get_page_info(adapter ? adapter->debugger : NULL, info);
+}
+
+int xxwidgets_debugger_xxdebug_page_info_ex(const xxwidgets_debugger_xxdebug *adapter, xxdebug_page_info *info, xxdebug_page_issue *issue)
+{
+    return xxdebug_get_page_info_ex(adapter ? adapter->debugger : NULL, info, issue);
+}
+
+xxdebug_page_stats xxwidgets_debugger_xxdebug_page_stats(const xxwidgets_debugger_xxdebug *adapter)
+{
+    return xxdebug_get_page_stats(adapter ? adapter->debugger : NULL);
 }
 
 int xxwidgets_debugger_xxdebug_page_mode(const xxwidgets_debugger_xxdebug *adapter)
