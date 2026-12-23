@@ -175,19 +175,42 @@ static void probe_legacy_x86(xx_io_device *device, int64_t size, uint32_t offset
     if (emulator_available) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
 }
 
+/* A PE/NE/LX signature alone does not imply a runnable DOS image. */
+static int dos_entry_available(const unsigned char *header, size_t got, int64_t size)
+{
+    if (got < 28) return 0;
+    uint32_t pages = read16(header + 4, 1), last = read16(header + 2, 1);
+    uint32_t bytes = read16(header + 8, 1) * 16u;
+    if (!pages || last > 512 || bytes < 28) return 0;
+    uint32_t declared = (pages - 1) * 512u + (last ? last : 512u);
+    uint32_t entry = bytes + read16(header + 22, 1) * 16u + read16(header + 20, 1);
+    uint32_t relocations = read16(header + 6, 1);
+    return entry < declared && declared <= size &&
+           (!relocations || read16(header + 24, 1) + relocations * 4u <= bytes);
+}
+
 static void probe_mz(xx_io_device *device, int64_t size, const unsigned char *header, size_t got, int native_available, int emulator_available,
                      xxwidgets_debugger_project_info *info)
 {
     unsigned char pe[26];
     uint32_t offset = got >= 64 ? read32(header + 60, 1) : 0;
     int signature = offset && (uint64_t)offset + 2 <= (uint64_t)size && xx_io_read_at(device, offset, pe, 2);
-    if (signature && (!memcmp(pe, "NE", 2) || !memcmp(pe, "LX", 2))) {
-        probe_legacy_x86(device, size, offset, pe[0] == 'N', emulator_available, info);
+    unsigned char target_os = 0;
+    int ne = signature && !memcmp(pe, "NE", 2);
+    int extender = ne && (uint64_t)offset + 64 <= (uint64_t)size &&
+                   xx_io_read_at(device, (int64_t)offset + 0x36, &target_os, 1) && target_os == 5;
+    if (extender || (signature && !memcmp(pe, "LE", 2))) {
+        info->format = XXWIDGETS_DEBUGGER_FORMAT_MZ;
+        info->arch = XXWIDGETS_DEBUGGER_ARCH_X86_16;
+        wcscpy(info->emulator_label, L"Emulator (DOS loader)");
+        snprintf(info->target, sizeof(info->target), "MZ / x86 / DOS loader for %s", extender ? "NE" : "LE");
+        if (!dos_entry_available(header, got, size))
+            snprintf(info->message, sizeof(info->message), "No usable DOS loader entry point.");
+        else if (emulator_available) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
         return;
     }
-    if (signature && !memcmp(pe, "LE", 2)) {
-        snprintf(info->target, sizeof(info->target), "LE");
-        snprintf(info->message, sizeof(info->message), "Linear LE executables are unsupported.");
+    if (ne || (signature && !memcmp(pe, "LX", 2))) {
+        probe_legacy_x86(device, size, offset, ne, emulator_available, info);
         return;
     }
     if (signature && (uint64_t)offset + 4 <= (uint64_t)size && xx_io_read_at(device, offset, pe, 4) && !memcmp(pe, "PE\0\0", 4)) {
@@ -311,8 +334,10 @@ xxwidgets_status xxwidgets_debugger_xxdebug_probe_project(const char *program, x
     }
     magic = got >= 4 ? read32(header, 0) : 0;
     if (got >= 4 && !memcmp(header, "\177ELF", 4)) probe_elf(device, size, header, got, native_available, emulator_available, info);
-    else if (got >= 2 && ((!memcmp(header, "MZ", 2)) || !memcmp(header, "ZM", 2))) probe_mz(device, size, header, got, native_available, emulator_available, info);
-    else if (got >= 2 && !memcmp(header, "LX", 2)) probe_legacy_x86(device, size, 0, 0, emulator_available, info);
+    else if (got >= 2 && ((!memcmp(header, "MZ", 2)) || !memcmp(header, "ZM", 2))) {
+        probe_mz(device, size, header, got, native_available, emulator_available, info);
+        info->dos_exe_available = (info->backends & XXWIDGETS_DEBUGGER_PROJECT_EMULATOR) && dos_entry_available(header, got, size);
+    } else if (got >= 2 && !memcmp(header, "LX", 2)) probe_legacy_x86(device, size, 0, 0, emulator_available, info);
     else if (magic == UINT32_C(0xfeedface) || magic == UINT32_C(0xcefaedfe) || magic == UINT32_C(0xfeedfacf) || magic == UINT32_C(0xcffaedfe) ||
              magic == UINT32_C(0xcafebabe) || magic == UINT32_C(0xbebafeca) || magic == UINT32_C(0xcafebabf) || magic == UINT32_C(0xbfbafeca))
         probe_macho(device, size, header, got, native_available, emulator_available, info);

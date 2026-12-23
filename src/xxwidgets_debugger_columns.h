@@ -2,6 +2,7 @@
 #ifndef XXWIDGETS_DEBUGGER_COLUMNS_H
 #define XXWIDGETS_DEBUGGER_COLUMNS_H
 #include "xxwidgets/xxwidgets_debugger_tables.h"
+#include "xxwidgets/xxwidgets_debugger_arch.h"
 typedef struct debugger_descriptor {
     size_t record_size, string_count, offsets[3], flags_offset, columns;
     unsigned flag_mask;
@@ -9,7 +10,8 @@ typedef struct debugger_descriptor {
     size_t widths[6], maximums[6];
 } debugger_descriptor;
 
-xxwidgets_status xxwidgets_registers_set_comments(xxwidgets_widget *widget, const xxwidgets_debugger_register *rows, size_t count, const char *const *comments);
+xxwidgets_status xxwidgets_debugger_set_profile_rows(xxwidgets_widget *widget, xxwidgets_kind kind, const void *rows, size_t count,
+                                                     const char *const *comments, const xxwidgets_debugger_view_profile *profile, int big_endian);
 extern const debugger_descriptor xxwidgets_registers_columns;
 extern const debugger_descriptor xxwidgets_stack_columns;
 const char *xxwidgets_registers_cell(const xxwidgets_debugger_register *, size_t);

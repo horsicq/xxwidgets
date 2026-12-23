@@ -74,6 +74,7 @@ static xxwidgets_status native_get_target(void *context, uint64_t tid, xxwidgets
         result.cpu.regs.m68k.sr = regs.sr;
         result.cpu.regs.m68k.usp = regs.usp;
         result.cpu.regs.m68k.ssp = regs.ssp;
+        result.cpu.regs.m68k.memory_end = xxdebug_flat_memory_size(adapter->debugger);
         result.sp = regs.a[7];
         result.big_endian = 1;
     } else if (mode == XXDEBUG_MODE_ARM_A32 || mode == XXDEBUG_MODE_ARM_T32) {

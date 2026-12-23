@@ -12,6 +12,8 @@
 
 struct xxwidgets_debugger_table_state {
     const debugger_descriptor *descriptor;
+    const xxwidgets_debugger_view_profile *profile;
+    int big_endian;
     void *records;
     char **cells;
     size_t count, widths[6];
@@ -220,7 +222,8 @@ static xxwidgets_status format_row(const struct xxwidgets_debugger_table_state *
     return XXWIDGETS_OK;
 }
 
-static xxwidgets_status set_rows(xxwidgets_widget *widget, xxwidgets_kind kind, const void *records, size_t count, const char *const *comments)
+xxwidgets_status xxwidgets_debugger_set_profile_rows(xxwidgets_widget *widget, xxwidgets_kind kind, const void *records, size_t count,
+                                                     const char *const *comments, const xxwidgets_debugger_view_profile *profile, int big_endian)
 {
     const debugger_descriptor *d = descriptor(kind);
     struct xxwidgets_debugger_table_state *state, *previous;
@@ -235,8 +238,13 @@ static xxwidgets_status set_rows(xxwidgets_widget *widget, xxwidgets_kind kind, 
     state = (struct xxwidgets_debugger_table_state *)calloc(1, sizeof(*state));
     if (!state) return XXWIDGETS_OUT_OF_MEMORY;
     state->descriptor = d;
+    state->profile = profile;
+    state->big_endian = !!big_endian;
     state->count = count;
     memcpy(state->widths, d->widths, sizeof(state->widths));
+    /* Start narrow on 16/32-bit targets. The cell scan below expands this
+     * for wider registers, segment bases and vectors actually present. */
+    if (profile) state->widths[2] = 2 * profile->word_size + 2;
     if (count) {
         state->records = calloc(count, d->record_size);
         state->cells = (char **)calloc(count * d->columns, sizeof(char *));
@@ -337,9 +345,16 @@ failed:
     return status;
 }
 
-xxwidgets_status xxwidgets_registers_set_comments(xxwidgets_widget *widget, const xxwidgets_debugger_register *rows, size_t count, const char *const *comments)
+const xxwidgets_debugger_view_profile *xxwidgets_debugger_table_profile(const xxwidgets_widget *widget, int *big_endian)
 {
-    return set_rows(widget, XXWIDGETS_DEBUGGER_REGISTERS, rows, count, comments);
+    const struct xxwidgets_debugger_table_state *state = widget ? widget->debugger_table : NULL;
+    if (big_endian) *big_endian = state ? state->big_endian : 0;
+    return state ? state->profile : NULL;
+}
+
+static xxwidgets_status set_rows(xxwidgets_widget *widget, xxwidgets_kind kind, const void *records, size_t count, const char *const *comments)
+{
+    return xxwidgets_debugger_set_profile_rows(widget, kind, records, count, comments, NULL, 0);
 }
 
 xxwidgets_status xxwidgets_debugger_disasm_reformat(xxwidgets_widget *widget)

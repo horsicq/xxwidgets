@@ -158,7 +158,7 @@ typedef struct project_state {
     xxwidgets_debugger_project_options options;
     xxwidgets_debugger_project_info info;
     char probed_program[4096];
-    int backend_values[2], backend_count, preferred_emulate, type_count;
+    int backend_values[3], backend_count, preferred_emulate, type_count;
     int done, pending, accepted, program_dirty, backend_dirty, probed;
     xxwidgets_status layout_status;
 } project_state;
@@ -235,6 +235,8 @@ static void project_event(xxwidgets_app *app, const xxwidgets_event *event, void
     else if (event->type == XXWIDGETS_EVENT_CHANGE && event->widget == state->program) state->program_dirty = 1;
 }
 
+enum { BACKEND_NATIVE, BACKEND_EMULATOR, BACKEND_DOS_EXE };
+
 static int project_mode(project_state *state)
 {
     int index = -1;
@@ -248,9 +250,23 @@ static int project_x86_controls(xxwidgets_debugger_arch arch)
            arch == XXWIDGETS_DEBUGGER_ARCH_X86_32 || arch == XXWIDGETS_DEBUGGER_ARCH_X86_64;
 }
 
+static xxwidgets_status project_hint(project_state *state, xxwidgets_debugger_arch arch)
+{
+    char hint[384];
+    const xxwidgets_debugger_view_profile *view = xxwidgets_debugger_view_for_arch(arch);
+    if (view && state->info.backends && !state->info.message[0])
+        snprintf(hint, sizeof(hint), "%s   %s / %s%s%s   %u-bit stack", view->name, view->pc, view->sp,
+                 view->frame ? " / " : "", view->frame ? view->frame : "", (unsigned)view->word_size * 8);
+    else snprintf(hint, sizeof(hint), "%s", state->info.message);
+    return xxwidgets_widget_set_text(state->hint, hint);
+}
+
 static xxwidgets_status project_apply_mode(project_state *state)
 {
-    int emulate = project_mode(state);
+    int mode = project_mode(state), emulate = mode != BACKEND_NATIVE;
+    int dos = mode == BACKEND_DOS_EXE;
+    xxwidgets_debugger_arch arch = dos ? XXWIDGETS_DEBUGGER_ARCH_X86_16 : state->info.arch;
+    xxwidgets_debugger_project_format format = dos ? XXWIDGETS_DEBUGGER_FORMAT_DOS_EXE : state->info.format;
     int detected = state->options.probe && state->info.format != XXWIDGETS_DEBUGGER_FORMAT_AUTO;
     xxwidgets_status status = XXWIDGETS_OK;
     static const wchar_t *const types[] = {L"Software", L"Hardware", L"Hidden"};
@@ -273,15 +289,17 @@ static xxwidgets_status project_apply_mode(project_state *state)
     }
     /* A file with just one backend must not overwrite the user's choice
      * when browsing back to a file with both backends. */
-    if (state->backend_count > 1) state->preferred_emulate = emulate;
-    int show_x86 = project_x86_controls(state->info.arch);
+    if (!dos && state->backend_count > 1 && state->backend_values[0] == BACKEND_NATIVE) state->preferred_emulate = emulate;
+    int show_x86 = project_x86_controls(arch);
     xxwidgets_widget *x86_controls[] = {state->cpu_label, state->cpu, state->syntax_label, state->syntax};
     for (size_t i = 0; i < sizeof(x86_controls) / sizeof(*x86_controls); ++i) {
         status = xxwidgets_widget_set_visible(x86_controls[i], show_x86);
         if (status != XXWIDGETS_OK) return status;
     }
     if (state->probed) {
-        const char *profile = state->info.target;
+        const char *profile = dos ? "DOS EXE / x86 / MS-DOS" : state->info.target;
+        status = project_hint(state, arch);
+        if (status != XXWIDGETS_OK) return status;
         char heading[224];
         snprintf(heading, sizeof(heading), "%s%s%s", XXW_TR(state->modal.app, "Program"), *profile ? "   —   " : "", profile);
         status = xxwidgets_widget_set_text(state->program_label, heading);
@@ -298,7 +316,7 @@ static xxwidgets_status project_apply_mode(project_state *state)
         if (status != XXWIDGETS_OK) return status;
     }
 #endif
-    if (!emulate || detected) status = xxwidgets_widget_set_value(state->format, emulate ? state->info.format : XXWIDGETS_DEBUGGER_FORMAT_AUTO);
+    if (!emulate || detected) status = xxwidgets_widget_set_value(state->format, emulate ? format : XXWIDGETS_DEBUGGER_FORMAT_AUTO);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->format, state->backend_count && emulate && !detected);
     return status;
 }
@@ -313,10 +331,10 @@ static int valid_project_info(const xxwidgets_debugger_project_info *info)
 
 static xxwidgets_status project_refresh(project_state *state, int *changed)
 {
-    char program[4096], hint[384];
-    const wchar_t *labels[2];
+    char program[4096];
+    const wchar_t *labels[3];
     int selected = 0, old_mode = project_mode(state), old_format = 0, new_format = 0, reset_format;
-    int preferred = state->backend_count > 1 ? old_mode : state->preferred_emulate;
+    int preferred = state->preferred_emulate;
     xxwidgets_debugger_project_info info = {0};
     xxwidgets_status status;
     *changed = 0;
@@ -327,17 +345,26 @@ static xxwidgets_status project_refresh(project_state *state, int *changed)
     if (status != XXWIDGETS_OK) return status;
     if (!valid_project_info(&info)) return XXWIDGETS_INVALID_ARGUMENT;
     reset_format = info.format == XXWIDGETS_DEBUGGER_FORMAT_AUTO && state->probed && (strcmp(program, state->probed_program) || state->info.format != info.format);
+    /* A DOS override applies only to the same file, including the final re-probe. */
+    if (old_format == XXWIDGETS_DEBUGGER_FORMAT_DOS_EXE &&
+        ((!state->probed && old_mode == BACKEND_EMULATOR) ||
+         (old_mode == BACKEND_DOS_EXE && !strcmp(program, state->probed_program))))
+        preferred = BACKEND_DOS_EXE;
     strcpy(state->probed_program, program);
     state->probed = 1;
     state->info = info;
     state->backend_count = 0;
     if (info.backends & XXWIDGETS_DEBUGGER_PROJECT_NATIVE) {
         labels[state->backend_count] = info.native_label[0] ? info.native_label : L"Real debugger";
-        state->backend_values[state->backend_count++] = 0;
+        state->backend_values[state->backend_count++] = BACKEND_NATIVE;
     }
     if (info.backends & XXWIDGETS_DEBUGGER_PROJECT_EMULATOR) {
         labels[state->backend_count] = info.emulator_label[0] ? info.emulator_label : L"Emulator";
-        state->backend_values[state->backend_count++] = 1;
+        state->backend_values[state->backend_count++] = BACKEND_EMULATOR;
+        if (info.dos_exe_available) {
+            labels[state->backend_count] = L"Emulator (MS-DOS EXE)";
+            state->backend_values[state->backend_count++] = BACKEND_DOS_EXE;
+        }
     }
     for (int i = 0; i < state->backend_count; ++i)
         if (state->backend_values[i] == preferred) selected = i;
@@ -350,12 +377,6 @@ static xxwidgets_status project_refresh(project_state *state, int *changed)
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->format, &new_format);
     if (status != XXWIDGETS_OK) return status;
     *changed = old_mode != project_mode(state) || old_format != new_format;
-    const xxwidgets_debugger_view_profile *view = xxwidgets_debugger_view_for_arch(info.arch);
-    if (view && info.backends && !info.message[0])
-        snprintf(hint, sizeof(hint), "%s   %s / %s%s%s   %u-bit stack", view->name, view->pc, view->sp,
-                 view->frame ? " / " : "", view->frame ? view->frame : "", (unsigned)view->word_size * 8);
-    else snprintf(hint, sizeof(hint), "%s", info.message);
-    status = xxwidgets_widget_set_text(state->hint, hint);
     return status;
 }
 
@@ -382,8 +403,9 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->type, &selected->breakpoint_type);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->cpu, &selected->cpu_profile);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->syntax, &selected->att_syntax);
-    emulate = project_mode(state);
-    if (!project_x86_controls(state->info.arch)) {
+    int mode = project_mode(state);
+    emulate = mode != BACKEND_NATIVE;
+    if (mode != BACKEND_DOS_EXE && !project_x86_controls(state->info.arch)) {
         selected->cpu_profile = 0;
         selected->att_syntax = 0;
     }
@@ -440,7 +462,7 @@ xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, x
     const wchar_t *const profiles[] = {host == 1 ? L"Auto (Generic Intel)" : host == 2 ? L"Auto (Generic AMD)" : L"Auto (Generic x86)",
                                       L"Generic Intel", L"Generic AMD", L"Generic x86", L"Intel Skylake", L"AMD Zen 4"};
     static const wchar_t *const backends[] = {L"Native debugger", L"Emulator"};
-    static const wchar_t *const formats[] = {L"auto", L"com", L"mz", L"pe32", L"pe64", L"elf32", L"elf64", L"macho32", L"macho64", L"hunk", L"lx", L"ne"};
+    static const wchar_t *const formats[] = {L"auto", L"com", L"mz", L"pe32", L"pe64", L"elf32", L"elf64", L"macho32", L"macho64", L"hunk", L"lx", L"ne", L"dos-exe"};
     static const xxwidgets_shortcut shortcuts[] = {{"Escape", DIALOG_CANCEL}, {"Ctrl+O", PROJECT_BROWSE}};
     project_state state = {0};
     xxwidgets_debugger_project_settings selected = {0};

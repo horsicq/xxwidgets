@@ -132,21 +132,66 @@ static int arm64_frame(const xxwidgets_debugger_cpu_snapshot *cpu, uint64_t *out
     return 1;
 }
 
+static xxwidgets_status stack_word(size_t word_size, int big_endian, const unsigned char *bytes, size_t available, char value[17])
+{
+    size_t i;
+    char staged[17];
+    if (!value || !word_size || available > word_size || (!bytes && available)) return XXWIDGETS_INVALID_ARGUMENT;
+    for (i = 0; i < word_size; ++i) {
+        size_t offset = big_endian ? i : word_size - i - 1;
+        if (offset < available) {
+            staged[i * 2] = hex_digits[bytes[offset] >> 4];
+            staged[i * 2 + 1] = hex_digits[bytes[offset] & 15u];
+        } else {
+            staged[i * 2] = '?';
+            staged[i * 2 + 1] = '?';
+        }
+    }
+    staged[word_size * 2] = 0;
+    memcpy(value, staged, word_size * 2 + 1);
+    return XXWIDGETS_OK;
+}
+
+static xxwidgets_status stack_16(int big_endian, const unsigned char *bytes, size_t available, char value[17])
+{
+    return stack_word(2, big_endian, bytes, available, value);
+}
+
+static xxwidgets_status stack_32(int big_endian, const unsigned char *bytes, size_t available, char value[17])
+{
+    return stack_word(4, big_endian, bytes, available, value);
+}
+
+static xxwidgets_status stack_64(int big_endian, const unsigned char *bytes, size_t available, char value[17])
+{
+    return stack_word(8, big_endian, bytes, available, value);
+}
+
 const xxwidgets_debugger_view_profile *xxwidgets_debugger_view_for_arch(xxwidgets_debugger_arch arch)
 {
     static const xxwidgets_debugger_view_profile profiles[] = {
-        {XXWIDGETS_DEBUGGER_ARCH_X86_16, "x86 16-bit", "CS:IP", "SS:SP", "BP", 2, xxwidgets_debugger_format_x86, x86_frame},
-        {XXWIDGETS_DEBUGGER_ARCH_X86_32, "x86", "EIP", "ESP", "EBP", 4, xxwidgets_debugger_format_x86, x86_frame},
-        {XXWIDGETS_DEBUGGER_ARCH_X86_64, "x86-64", "RIP", "RSP", "RBP", 8, xxwidgets_debugger_format_x86, x86_frame},
-        {XXWIDGETS_DEBUGGER_ARCH_ARM32, "ARM32", "PC", "SP", NULL, 4, arm32_rows, NULL},
-        {XXWIDGETS_DEBUGGER_ARCH_ARM64, "AArch64", "PC", "SP", "X29", 8, arm64_rows, arm64_frame},
-        {XXWIDGETS_DEBUGGER_ARCH_MIPS32, "MIPS32 o32", "PC", "SP", "FP", 4, mips_rows, mips_frame},
-        {XXWIDGETS_DEBUGGER_ARCH_MIPS64, "MIPS64 n64", "PC", "SP", "FP", 8, mips_rows, mips_frame},
-        {XXWIDGETS_DEBUGGER_ARCH_M68K, "M68K", "PC", "A7", NULL, 4, m68k_rows, NULL}
+        {XXWIDGETS_DEBUGGER_ARCH_X86_16, "x86 16-bit", "CS:IP", "SS:SP", "BP", 2, xxwidgets_debugger_format_x86, x86_frame, "BP", 4, stack_16},
+        {XXWIDGETS_DEBUGGER_ARCH_X86_32, "x86", "EIP", "ESP", "EBP", 4, xxwidgets_debugger_format_x86, x86_frame, "BP", 4, stack_32},
+        {XXWIDGETS_DEBUGGER_ARCH_X86_64, "x86-64", "RIP", "RSP", "RBP", 8, xxwidgets_debugger_format_x86, x86_frame, "BP", 8, stack_64},
+        {XXWIDGETS_DEBUGGER_ARCH_ARM32, "ARM32", "PC", "SP", NULL, 4, arm32_rows, NULL, NULL, 4, stack_32},
+        {XXWIDGETS_DEBUGGER_ARCH_ARM64, "AArch64", "PC", "SP", "X29", 8, arm64_rows, arm64_frame, "FP", 8, stack_64},
+        {XXWIDGETS_DEBUGGER_ARCH_MIPS32, "MIPS32 o32", "PC", "SP", "FP", 4, mips_rows, mips_frame, "FP", 4, stack_32},
+        {XXWIDGETS_DEBUGGER_ARCH_MIPS64, "MIPS64 n64", "PC", "SP", "FP", 8, mips_rows, mips_frame, "FP", 8, stack_64},
+        {XXWIDGETS_DEBUGGER_ARCH_M68K, "M68K", "PC", "A7", NULL, 4, m68k_rows, NULL, NULL, 4, stack_32}
     };
     for (size_t i = 0; i < sizeof(profiles) / sizeof(*profiles); ++i)
         if (profiles[i].arch == arch) return &profiles[i];
     return NULL;
+}
+
+const xxwidgets_debugger_view_profile *xxwidgets_debugger_view_for_cpu(const xxwidgets_debugger_cpu_snapshot *cpu)
+{
+    static const xxwidgets_debugger_view_profile thumb = {
+        XXWIDGETS_DEBUGGER_ARCH_ARM32, "ARM32 Thumb", "PC", "SP", NULL, 4, arm32_rows, NULL, NULL, 4, stack_32
+    };
+    if (!cpu) return NULL;
+    if (cpu->arch == XXWIDGETS_DEBUGGER_ARCH_ARM32 && (cpu->regs.arm32.cpsr & 0x20u)) return &thumb;
+    return xxwidgets_debugger_view_for_arch(cpu->arch);
 }
 
 xxwidgets_status xxwidgets_debugger_format_registers(const xxwidgets_debugger_cpu_snapshot *cpu, xxwidgets_debugger_register_rows *output)
@@ -156,7 +201,7 @@ xxwidgets_status xxwidgets_debugger_format_registers(const xxwidgets_debugger_cp
     size_t i;
     if (!cpu || !output) return XXWIDGETS_INVALID_ARGUMENT;
     memset(&staged, 0, sizeof(staged));
-    const xxwidgets_debugger_view_profile *profile = xxwidgets_debugger_view_for_arch(cpu->arch);
+    const xxwidgets_debugger_view_profile *profile = xxwidgets_debugger_view_for_cpu(cpu);
     if (!profile) return XXWIDGETS_INVALID_ARGUMENT;
     status = profile->registers(cpu, &staged);
     if (status != XXWIDGETS_OK) return status;
@@ -191,7 +236,7 @@ xxwidgets_status xxwidgets_debugger_set_cpu_registers(xxwidgets_debugger *view, 
 int xxwidgets_debugger_frame_pointer(const xxwidgets_debugger_cpu_snapshot *cpu, uint64_t *out)
 {
     if (!cpu || !out) return 0;
-    const xxwidgets_debugger_view_profile *profile = xxwidgets_debugger_view_for_arch(cpu->arch);
+    const xxwidgets_debugger_view_profile *profile = xxwidgets_debugger_view_for_cpu(cpu);
     return profile && profile->frame_address && profile->frame_address(cpu, out);
 }
 
@@ -201,22 +246,20 @@ size_t xxwidgets_debugger_arch_word_size(xxwidgets_debugger_arch arch)
     return profile ? profile->word_size : 0;
 }
 
+size_t xxwidgets_debugger_stack_window(const xxwidgets_debugger_cpu_snapshot *cpu, uint64_t address, size_t count)
+{
+    if (!cpu || cpu->arch != XXWIDGETS_DEBUGGER_ARCH_M68K) return count;
+    uint64_t end = cpu->regs.m68k.memory_end;
+    if (address != cpu->regs.m68k.a[7] || end <= address) return count;
+    size_t width = xxwidgets_debugger_arch_word_size(cpu->arch);
+    uint64_t available = end - address;
+    if (available % width) return count;
+    uint64_t slots = available / width;
+    return slots < count ? (size_t)slots : count;
+}
+
 xxwidgets_status xxwidgets_debugger_format_stack_word(xxwidgets_debugger_arch arch, int big_endian, const unsigned char *bytes, size_t available, char value[17])
 {
-    size_t word_size = xxwidgets_debugger_arch_word_size(arch), i;
-    char staged[17];
-    if (!value || !word_size || available > word_size || (!bytes && available)) return XXWIDGETS_INVALID_ARGUMENT;
-    for (i = 0; i < word_size; ++i) {
-        size_t offset = big_endian ? i : word_size - i - 1;
-        if (offset < available) {
-            staged[i * 2] = hex_digits[bytes[offset] >> 4];
-            staged[i * 2 + 1] = hex_digits[bytes[offset] & 15u];
-        } else {
-            staged[i * 2] = '?';
-            staged[i * 2 + 1] = '?';
-        }
-    }
-    staged[word_size * 2] = 0;
-    memcpy(value, staged, word_size * 2 + 1);
-    return XXWIDGETS_OK;
+    const xxwidgets_debugger_view_profile *profile = xxwidgets_debugger_view_for_arch(arch);
+    return profile ? profile->stack_word(big_endian, bytes, available, value) : XXWIDGETS_INVALID_ARGUMENT;
 }

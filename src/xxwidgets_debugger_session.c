@@ -374,6 +374,8 @@ xxwidgets_status xxwidgets_debugger_session_poll(const xxwidgets_debugger_sessio
 }
 
 typedef struct debugger_snapshot {
+    const xxwidgets_debugger_view_profile *profile;
+    int big_endian;
     int enabled[4];
     xxwidgets_debugger_instruction instructions[XXWIDGETS_DEBUGGER_MAX_INSTRUCTIONS];
     char instruction_bytes[XXWIDGETS_DEBUGGER_MAX_INSTRUCTIONS][49];
@@ -506,7 +508,8 @@ static void stack_offset(char *out, size_t capacity, const char *name, uint64_t 
 static void read_stack(xxwidgets_widget *table, debugger_snapshot *snapshot, const xxwidgets_debugger_session *session, uint64_t address, const xxwidgets_debugger_target *target, size_t count,
                        xxwidgets_debugger_change_mode changes)
 {
-    size_t word_size = xxwidgets_debugger_arch_word_size(target->cpu.arch);
+    size_t word_size = snapshot->profile->word_size;
+    count = xxwidgets_debugger_stack_window(&target->cpu, address, count);
     size_t size = count * word_size, got = 0, i;
     xxwidgets_status status;
     int provider_failure;
@@ -530,7 +533,7 @@ static void read_stack(xxwidgets_widget *table, debugger_snapshot *snapshot, con
         row->comment = snapshot->stack_comments[i];
         if (row->address == target->sp) row->flags |= XXWIDGETS_DEBUGGER_CURRENT;
         if (available > word_size) available = word_size;
-        (void)xxwidgets_debugger_format_stack_word(target->cpu.arch, target->big_endian, snapshot->stack_bytes + offset, available, snapshot->stack_values[i]);
+        (void)snapshot->profile->stack_word(snapshot->big_endian, snapshot->stack_bytes + offset, available, snapshot->stack_values[i]);
         if (available < word_size) snprintf(snapshot->stack_comments[i], sizeof(snapshot->stack_comments[i]), "%s", got ? "partial read" : "unreadable");
         else {
             char *label = snapshot->stack_comments[i];
@@ -539,8 +542,7 @@ static void read_stack(xxwidgets_widget *table, debugger_snapshot *snapshot, con
             if (show_frame) {
                 size_t used = strlen(label);
                 label[used++] = ' ';
-                stack_offset(label + used, capacity - used, (target->cpu.arch == XXWIDGETS_DEBUGGER_ARCH_ARM64 || target->cpu.arch == XXWIDGETS_DEBUGGER_ARCH_MIPS32 ||
-                        target->cpu.arch == XXWIDGETS_DEBUGGER_ARCH_MIPS64) ? "FP" : "BP",
+                stack_offset(label + used, capacity - used, snapshot->profile->frame_alias,
                              row->address, frame);
             }
             xxwidgets_debugger_stack_entry first, old;
@@ -570,15 +572,27 @@ static xxwidgets_status apply_snapshot(xxwidgets_debugger *view, const debugger_
                     snapshot->instructions, snapshot->instruction_count, arch == XXWIDGETS_DEBUGGER_ARCH_ARM32 || arch == XXWIDGETS_DEBUGGER_ARCH_ARM64);
                 break;
             case XXWIDGETS_DEBUGGER_CONTROL_REGISTERS:
-                status = xxwidgets_registers_set_comments(xxwidgets_debugger_control(view, XXWIDGETS_DEBUGGER_CONTROL_REGISTERS),
-                                                          snapshot->registers.rows, snapshot->registers.count, snapshot->register_comments);
+                status = xxwidgets_debugger_set_profile_rows(xxwidgets_debugger_control(view, XXWIDGETS_DEBUGGER_CONTROL_REGISTERS),
+                    XXWIDGETS_DEBUGGER_REGISTERS, snapshot->registers.rows, snapshot->registers.count, snapshot->register_comments,
+                    snapshot->profile, snapshot->big_endian);
                 break;
             case XXWIDGETS_DEBUGGER_CONTROL_HEX: status = xxwidgets_debugger_set_memory(view, snapshot->memory_address, snapshot->memory, snapshot->memory_size); break;
-            default: status = xxwidgets_debugger_set_stack(view, snapshot->stack, snapshot->stack_count); break;
+            default:
+                status = xxwidgets_debugger_set_profile_rows(xxwidgets_debugger_control(view, XXWIDGETS_DEBUGGER_CONTROL_STACK),
+                    XXWIDGETS_DEBUGGER_STACK, snapshot->stack, snapshot->stack_count, NULL, snapshot->profile, snapshot->big_endian);
+                break;
         }
         if (status == XXWIDGETS_OK) status = xxwidgets_debugger_set_pane_status(view, (xxwidgets_debugger_control_id)pane, snapshot->pane_status[pane]);
     }
     return status;
+}
+
+/* A hidden pane may still hold rows from the preceding CPU or byte order. */
+static xxwidgets_debugger_change_mode pane_changes(xxwidgets_widget *table, const debugger_snapshot *snapshot, xxwidgets_debugger_change_mode changes)
+{
+    int order;
+    const xxwidgets_debugger_view_profile *previous = xxwidgets_debugger_table_profile(table, &order);
+    return previous == snapshot->profile && order == snapshot->big_endian ? changes : XXWIDGETS_DEBUGGER_RESET_CHANGES;
 }
 
 static xxwidgets_status refresh_panes(unsigned mask, xxwidgets_debugger_change_mode changes, xxwidgets_debugger *view, const xxwidgets_debugger_session *session, uint64_t tid,
@@ -634,6 +648,8 @@ static xxwidgets_status refresh_panes(unsigned mask, xxwidgets_debugger_change_m
     snapshot = (debugger_snapshot *)calloc(1, sizeof(*snapshot));
     if (!snapshot) return XXWIDGETS_OUT_OF_MEMORY;
     memcpy(snapshot->enabled, enabled, sizeof(enabled));
+    snapshot->profile = xxwidgets_debugger_view_for_cpu(&target.cpu);
+    snapshot->big_endian = target.big_endian;
     disassembly_address = options->has_disassembly_address ? options->disassembly_address : target.pc;
     memory_address = options->has_memory_address ? options->memory_address : target.pc;
     stack_address = options->has_stack_address ? options->stack_address : target.sp;
@@ -643,7 +659,8 @@ static xxwidgets_status refresh_panes(unsigned mask, xxwidgets_debugger_change_m
             free(snapshot);
             return status;
         }
-        if (changes != XXWIDGETS_DEBUGGER_RESET_CHANGES) mark_register_changes(view, snapshot, changes);
+        xxwidgets_widget *table = xxwidgets_debugger_control(view, XXWIDGETS_DEBUGGER_CONTROL_REGISTERS);
+        if (pane_changes(table, snapshot, changes) != XXWIDGETS_DEBUGGER_RESET_CHANGES) mark_register_changes(view, snapshot, changes);
     }
     if (enabled[XXWIDGETS_DEBUGGER_CONTROL_DISASM] && session->ops->list_breakpoints) {
         const xxwidgets_debugger_session *diagnostic_session = session;
@@ -672,7 +689,10 @@ static xxwidgets_status refresh_panes(unsigned mask, xxwidgets_debugger_change_m
     if (enabled[XXWIDGETS_DEBUGGER_CONTROL_DISASM])
         read_instructions(snapshot, session, tid, disassembly_address, target.pc, instruction_count, breakpoints, breakpoint_count);
     if (enabled[XXWIDGETS_DEBUGGER_CONTROL_HEX]) read_memory(snapshot, session, memory_address, memory_size);
-    if (enabled[XXWIDGETS_DEBUGGER_CONTROL_STACK]) read_stack(xxwidgets_debugger_control(view, XXWIDGETS_DEBUGGER_CONTROL_STACK), snapshot, session, stack_address, &target, stack_count, changes);
+    if (enabled[XXWIDGETS_DEBUGGER_CONTROL_STACK]) {
+        xxwidgets_widget *table = xxwidgets_debugger_control(view, XXWIDGETS_DEBUGGER_CONTROL_STACK);
+        read_stack(table, snapshot, session, stack_address, &target, stack_count, pane_changes(table, snapshot, changes));
+    }
     free(breakpoints);
     if (options->row_comment) {
         for (size_t i = 0; i < snapshot->instruction_count; ++i) {

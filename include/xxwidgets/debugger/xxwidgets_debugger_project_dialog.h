@@ -29,7 +29,8 @@ typedef enum xxwidgets_debugger_project_format {
     XXWIDGETS_DEBUGGER_FORMAT_AMIGA_HUNK,
     XXWIDGETS_DEBUGGER_FORMAT_OS2_LX,
     XXWIDGETS_DEBUGGER_FORMAT_WINDOWS_NE,
-    XXWIDGETS_DEBUGGER_FORMAT_LAST = XXWIDGETS_DEBUGGER_FORMAT_WINDOWS_NE
+    XXWIDGETS_DEBUGGER_FORMAT_DOS_EXE,
+    XXWIDGETS_DEBUGGER_FORMAT_LAST = XXWIDGETS_DEBUGGER_FORMAT_DOS_EXE
 } xxwidgets_debugger_project_format;
 
 typedef struct xxwidgets_debugger_project_settings {
@@ -56,6 +57,7 @@ typedef struct xxwidgets_debugger_project_info {
     char target[160];
     char message[192];
     xxwidgets_debugger_arch arch; /* Header hint only. Live views use the stopped CPU snapshot. */
+    int dos_exe_available; /* Optional real-mode entry in an MZ container. */
 } xxwidgets_debugger_project_info;
 
 /* Called outside input callbacks on initial display, after path changes, and

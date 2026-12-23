@@ -155,6 +155,8 @@ static xxwidgets_status get_target(void *context, uint64_t tid, xxwidgets_debugg
         regs->sr = native.sr;
         regs->usp = native.usp;
         regs->ssp = native.ssp;
+        if (!xxemul_get_region_address(adapter->emulator))
+            regs->memory_end = xxemul_get_region_size(adapter->emulator);
         value.sp = native.a[7];
         value.big_endian = 1;
     } else {

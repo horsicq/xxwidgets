@@ -65,6 +65,7 @@ typedef struct xxwidgets_debugger_arm64_state {
 typedef struct xxwidgets_debugger_m68k_state {
     uint32_t d[8], a[8], pc, usp, ssp;
     uint16_t sr;
+    uint64_t memory_end; /* Exclusive flat-map limit, zero if unknown. */
 } xxwidgets_debugger_m68k_state;
 
 /* Shared o32/n64 snapshot. o32 values are zero-extended. */
@@ -107,9 +108,18 @@ typedef struct xxwidgets_debugger_view_profile {
     size_t word_size;
     xxwidgets_status (*registers)(const xxwidgets_debugger_cpu_snapshot *cpu, xxwidgets_debugger_register_rows *rows);
     int (*frame_address)(const xxwidgets_debugger_cpu_snapshot *cpu, uint64_t *address);
+    const char *frame_alias; /* Stack expression token, independent of the physical register name. */
+    size_t address_size;      /* Linear address bytes, distinct from a stack slot. */
+    xxwidgets_status (*stack_word)(int big_endian, const unsigned char *bytes, size_t available, char value[17]);
 } xxwidgets_debugger_view_profile;
 
 XXWIDGETS_API const xxwidgets_debugger_view_profile *xxwidgets_debugger_view_for_arch(xxwidgets_debugger_arch arch);
+
+/* Mode-specific factory and current model identity. Profiles have static lifetime.
+ * A table populated with raw rows or cleared has no attached CPU profile.
+ * The native control stays alive when a session replaces its CPU-specific model. */
+XXWIDGETS_API const xxwidgets_debugger_view_profile *xxwidgets_debugger_view_for_cpu(const xxwidgets_debugger_cpu_snapshot *cpu);
+XXWIDGETS_API const xxwidgets_debugger_view_profile *xxwidgets_debugger_table_profile(const xxwidgets_widget *widget, int *big_endian);
 
 /* Pure formatting, with no UI/session/backend access. Values are uppercase,
  * fixed-width hexadecimal without a prefix (empty x87 slots show "empty"); row flags start at zero. Unknown
@@ -133,6 +143,11 @@ XXWIDGETS_API int xxwidgets_debugger_frame_pointer(const xxwidgets_debugger_cpu_
 
 /* Returns 2, 4 or 8 bytes, or zero for an unknown architecture. */
 XXWIDGETS_API size_t xxwidgets_debugger_arch_word_size(xxwidgets_debugger_arch arch);
+
+/* Bound an automatic stack preview at a known map end. Keep the original
+ * request for unknown limits, invalid addresses and partial last slots so
+ * providers can report actual faults and partial data. */
+XXWIDGETS_API size_t xxwidgets_debugger_stack_window(const xxwidgets_debugger_cpu_snapshot *cpu, uint64_t address, size_t count);
 
 /* Format one stack word in target byte order. bytes holds available bytes
  * starting at the word's lowest address; missing bytes display as "??".
