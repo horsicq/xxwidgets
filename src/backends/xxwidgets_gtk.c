@@ -83,6 +83,7 @@ typedef struct gtk_app_state {
     int base_cell_width; /* From the font; grid_fit widens at most to 1.5x. */
     int fitted;
     guint fit_source;
+    gboolean theme_changed;
     /* The theme font's cell (before grid_fit), line height and width of
      * CELL_SAMPLE: a Controls font's cell is measured against them
      * (gtk_cell_size). grid_fit widened the cell from fit_from to fit_to
@@ -3412,6 +3413,18 @@ static void screen_changed(GdkScreen *screen, gpointer data)
         }
 }
 
+/* Let GTK finish replacing the theme's CSS before measuring controls.
+ * The two settings often change together. Coalesce them with grid_fit. */
+static void grid_theme_changed(GtkSettings *settings, GParamSpec *property, gpointer data)
+{
+    xxwidgets_app *app = data;
+    gtk_app_state *state = app->platform;
+    (void)settings;
+    (void)property;
+    state->theme_changed = TRUE;
+    if (!state->fit_source) state->fit_source = g_idle_add_full(G_PRIORITY_HIGH_IDLE, grid_fit, app, NULL);
+}
+
 static xxwidgets_status gtk_init_backend(xxwidgets_app *app)
 {
     gtk_app_state *state;
@@ -3463,6 +3476,8 @@ static xxwidgets_status gtk_init_backend(xxwidgets_app *app)
         if (state->font_css[role]) font_css_load(state->font_css[role], NULL);
     }
     app->platform = state;
+    g_signal_connect(gtk_settings_get_default(), "notify::gtk-theme-name", G_CALLBACK(grid_theme_changed), app);
+    g_signal_connect(gtk_settings_get_default(), "notify::gtk-application-prefer-dark-theme", G_CALLBACK(grid_theme_changed), app);
     return XXWIDGETS_OK;
 }
 
@@ -3472,6 +3487,7 @@ static void gtk_shutdown_backend(xxwidgets_app *app)
     if (state && state->fit_source) g_source_remove(state->fit_source);
     if (state && state->resize_source) g_source_remove(state->resize_source);
     if (state) g_signal_handlers_disconnect_by_data(gdk_screen_get_default(), app);
+    if (state) g_signal_handlers_disconnect_by_data(gtk_settings_get_default(), app);
     if (state)
         for (size_t role = 0; role < XXWIDGETS_FONT_ROLE_COUNT; ++role) {
             if (state->fonts[role]) pango_font_description_free(state->fonts[role]);
@@ -4839,6 +4855,13 @@ static gboolean grid_fit(gpointer data)
     xxwidgets_app *app = data;
     gtk_app_state *state = app->platform;
     xxwidgets_widget *widget;
+    if (state->theme_changed) {
+        state->theme_changed = FALSE;
+        state->control_height = state->label_height = 0;
+        int minimum = measure_control_height() + GRID_ROW_GAP;
+        state->theme_cell_height = MAX(state->theme_line_height + 4, minimum);
+        cells_follow_font(app);
+    }
     int needed = state->cell_width, cap = state->base_cell_width * 3 / 2;
     /* A Controls font's cell stays within its work-area cap (gtk_cell_size). */
     if (state->cap_cell_width > 0 && cap > state->cap_cell_width) cap = state->cap_cell_width;

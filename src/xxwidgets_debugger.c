@@ -59,7 +59,7 @@ static int pane_id(xxwidgets_debugger_control_id pane)
 
 static int valid_bounds(xxwidgets_rect b)
 {
-    return b.x >= 0 && b.y >= 0 && b.width >= 65 && b.height >= 13 && b.width <= 32767 && b.height <= 32767 && b.x <= 32767 - b.width && b.y <= 32767 - b.height;
+    return b.x >= 0 && b.y >= 0 && b.width >= 65 && b.height >= 9 && b.width <= 32767 && b.height <= 32767 && b.x <= 32767 - b.width && b.y <= 32767 - b.height;
 }
 
 static int clamp(int value, int low, int high)
@@ -81,7 +81,10 @@ static void layout_rects(xxwidgets_rect b, unsigned left, unsigned top, const in
 {
     int upper = panes[0] || panes[1], lower = panes[2] || panes[3];
     int split_x = clamp((int)((unsigned)(b.width - 1) * left / 100), 36, b.width - 29);
-    int split_y = upper && lower ? clamp((int)((unsigned)(b.height - 1) * top / 100), 6, b.height - 7) : b.height;
+    /* Keep the normal six-row minimum when possible. Short views need
+     * one title and at least three content rows on each side. */
+    int min_rows = b.height < 13 ? (b.height - 1) / 2 : 6;
+    int split_y = upper && lower ? clamp((int)((unsigned)(b.height - 1) * top / 100), min_rows, b.height - 1 - min_rows) : b.height;
     int i;
     for (i = 0; i < XXWIDGETS_DEBUGGER_CONTROL_COUNT; ++i) {
         rects[i] = (xxwidgets_rect){b.x, b.y, 1, 1};

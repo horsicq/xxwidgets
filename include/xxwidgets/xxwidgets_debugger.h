@@ -46,7 +46,9 @@ XXWIDGETS_API void xxwidgets_debugger_set_shortcut_lookup(xxwidgets_debugger *vi
  *     Disassembly | Registers
  *     ------------+----------
  *     Hex         | Stack
- * Bounds are owner-window text cells, at least 65 x 13. Both splitters are
+ * Bounds are owner-window text cells, at least 65 x 9. Below 13 rows
+ * the split is constrained to keep both pane titles and content visible.
+ * Both splitters are
  * draggable; keyboard arrows resize a focused splitter in the TUI/native UI.
  * Forward events to handle_event; on owner RESIZE call set_rect explicitly.
  * All calls belong to the UI thread. Destroy before owner/app destruction.
