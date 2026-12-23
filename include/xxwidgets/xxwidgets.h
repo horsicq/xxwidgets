@@ -1346,6 +1346,14 @@ XXWIDGETS_API xxwidgets_status xxwidgets_window_get_client_size(const xxwidgets_
 XXWIDGETS_API xxwidgets_status xxwidgets_window_set_minimum_frame(xxwidgets_widget *window, int width, int height);
 XXWIDGETS_API xxwidgets_status xxwidgets_window_get_minimum_frame(const xxwidgets_widget *window, int *width, int *height);
 
+/* Toggle a top-level window between its normal framed state and borderless
+ * fullscreen covering the monitor it is on (its menu bar stays, so the client
+ * area is the monitor minus the menu). The window's own resize handling lays
+ * its contents out again. Returns UNAVAILABLE on backends without fullscreen
+ * (e.g. the terminal backend). Restoring returns the window to the exact size
+ * and place it had before. */
+XXWIDGETS_API xxwidgets_status xxwidgets_window_set_fullscreen(xxwidgets_widget *window, int fullscreen);
+
 /* 1 when the backend can create this kind. Every backend creates the kinds
  * up to XXWIDGETS_TABLE; VALUE and GROUP are optional, and widget_create
  * returns UNAVAILABLE for them on a backend without them (use a LABEL, or no

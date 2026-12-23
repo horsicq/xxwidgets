@@ -265,12 +265,32 @@ static xxwidgets_status project_apply_mode(project_state *state)
         if (status != XXWIDGETS_OK) return status;
         state->type_count = count;
     }
-    state->preferred_emulate = emulate;
+    /* A file with just one backend must not overwrite the user's choice
+     * when browsing back to a file with both backends. */
+    if (state->backend_count > 1) state->preferred_emulate = emulate;
+    int arm = state->info.arch == XXWIDGETS_DEBUGGER_ARCH_ARM32 || state->info.arch == XXWIDGETS_DEBUGGER_ARCH_ARM64;
+    xxwidgets_widget *x86_controls[] = {state->cpu_label, state->cpu, state->syntax_label, state->syntax};
+    for (size_t i = 0; i < sizeof(x86_controls) / sizeof(*x86_controls); ++i) {
+        status = xxwidgets_widget_set_visible(x86_controls[i], !arm);
+        if (status != XXWIDGETS_OK) return status;
+    }
+    if (state->probed) {
+        const char *profile = state->info.target;
+        char heading[224];
+        snprintf(heading, sizeof(heading), "%s%s%s", XXW_TR(state->modal.app, "Program"), *profile ? "   —   " : "", profile);
+        status = xxwidgets_widget_set_text(state->program_label, heading);
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->type, state->backend_count != 0);
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->breakpoint, state->backend_count != 0);
+        if (status != XXWIDGETS_OK) return status;
+    }
 #ifdef __linux__
-    status = xxwidgets_widget_set_enabled(state->capture, !emulate);
-    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->exitkill, !emulate);
-    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->auto_pages, !emulate);
-    if (status != XXWIDGETS_OK) return status;
+    xxwidgets_widget *linux_controls[] = {state->capture, state->exitkill, state->auto_pages};
+    int native = !state->probed || (state->info.backends & XXWIDGETS_DEBUGGER_PROJECT_NATIVE);
+    for (size_t i = 0; i < sizeof(linux_controls) / sizeof(*linux_controls); ++i) {
+        status = xxwidgets_widget_set_enabled(linux_controls[i], native && !emulate);
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_visible(linux_controls[i], native);
+        if (status != XXWIDGETS_OK) return status;
+    }
 #endif
     if (!emulate || detected) status = xxwidgets_widget_set_value(state->format, emulate ? state->info.format : XXWIDGETS_DEBUGGER_FORMAT_AUTO);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->format, state->backend_count && emulate && !detected);
@@ -290,6 +310,7 @@ static xxwidgets_status project_refresh(project_state *state, int *changed)
     char program[4096], hint[384];
     const wchar_t *labels[2];
     int selected = 0, old_mode = project_mode(state), old_format = 0, new_format = 0, reset_format;
+    int preferred = state->backend_count > 1 ? old_mode : state->preferred_emulate;
     xxwidgets_debugger_project_info info = {0};
     xxwidgets_status status;
     *changed = 0;
@@ -313,7 +334,7 @@ static xxwidgets_status project_refresh(project_state *state, int *changed)
         state->backend_values[state->backend_count++] = 1;
     }
     for (int i = 0; i < state->backend_count; ++i)
-        if (state->backend_values[i] == old_mode) selected = i;
+        if (state->backend_values[i] == preferred) selected = i;
     status = choices(state->backend, labels, (size_t)state->backend_count);
     if (status == XXWIDGETS_OK && state->backend_count) status = xxwidgets_widget_set_value(state->backend, selected);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->backend, state->backend_count != 0);
@@ -323,7 +344,11 @@ static xxwidgets_status project_refresh(project_state *state, int *changed)
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->format, &new_format);
     if (status != XXWIDGETS_OK) return status;
     *changed = old_mode != project_mode(state) || old_format != new_format;
-    snprintf(hint, sizeof(hint), "%s%s%s", info.target, info.target[0] && info.message[0] ? "\n" : "", info.message);
+    const xxwidgets_debugger_view_profile *view = xxwidgets_debugger_view_for_arch(info.arch);
+    if (view && info.backends && !info.message[0])
+        snprintf(hint, sizeof(hint), "%s   %s / %s%s%s   %u-bit stack", view->name, view->pc, view->sp,
+                 view->frame ? " / " : "", view->frame ? view->frame : "", (unsigned)view->word_size * 8);
+    else snprintf(hint, sizeof(hint), "%s", info.message);
     status = xxwidgets_widget_set_text(state->hint, hint);
     return status;
 }
@@ -352,6 +377,10 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->cpu, &selected->cpu_profile);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->syntax, &selected->att_syntax);
     emulate = project_mode(state);
+    if (state->info.arch == XXWIDGETS_DEBUGGER_ARCH_ARM32 || state->info.arch == XXWIDGETS_DEBUGGER_ARCH_ARM64) {
+        selected->cpu_profile = 0;
+        selected->att_syntax = 0;
+    }
     /* Native rows omit Hidden, which retains its public value of 2. */
     if (!emulate && selected->breakpoint_type >= 2) ++selected->breakpoint_type;
 #ifdef __linux__

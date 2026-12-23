@@ -34,6 +34,17 @@ xxwidgets_status xxwidgets_window_set_accept_file_drops(xxwidgets_widget *window
     return status;
 }
 
+xxwidgets_status xxwidgets_window_set_fullscreen(xxwidgets_widget *window, int fullscreen)
+{
+    xxwidgets_status status;
+    if (!window || window->kind != XXWIDGETS_WINDOW || (fullscreen != 0 && fullscreen != 1)) return XXWIDGETS_INVALID_ARGUMENT;
+    if (!window->app->ops->set_fullscreen) return XXWIDGETS_UNAVAILABLE;
+    ++window->app->syncing;
+    status = window->app->ops->set_fullscreen(window, fullscreen);
+    --window->app->syncing;
+    return status;
+}
+
 static xxwidgets_status sync_window(xxwidgets_widget *widget)
 {
     xxwidgets_status status;

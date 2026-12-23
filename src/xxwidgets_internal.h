@@ -119,6 +119,10 @@ typedef struct xxwidgets_backend_ops {
     /* Optional native popup menu (see xxwidgets_popup_menu); NULL: the core
      * shows a choice dialog. */
     xxwidgets_status (*popup_menu)(xxwidgets_widget *widget, int x, int y, const char *const *items, size_t count, int *selected);
+    /* Optional: toggle a top-level window to borderless fullscreen over its
+     * monitor and back. NULL (default): xxwidgets_window_set_fullscreen returns
+     * UNAVAILABLE. Kept last so positional backend tables zero-fill it. */
+    xxwidgets_status (*set_fullscreen)(xxwidgets_widget *window, int fullscreen);
 } xxwidgets_backend_ops;
 
 #define XXWIDGETS_ABOUT_ITEMS_MAX 64

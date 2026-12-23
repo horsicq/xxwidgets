@@ -72,8 +72,8 @@ xxwidgets_status xxwidgets_debugger_xxdebug_probe_project(const char *program, x
  * rows of the same name; clear the view when changing targets/threads if such
  * comparisons are not wanted. ARM64e register pointers follow xxdebug's API.
  * Registers and stack words use the base library's architecture formatters.
- * Live modes are x86 16/32/64 and ARM64/ARM64e. ARM32 snapshots are available
- * through xxwidgets_debugger_arch.h; xxdebug has no ARM32 register API yet.
+ * Live modes include x86 16/32/64, ARM32 (A32 and Thumb) and ARM64/ARM64e.
+ * ARM32 uses the scalar register API and does not synthesize VFP registers.
  *
  * Each pane update is transactional; the entire refresh is not. A display
  * update failure may leave earlier panes refreshed and later panes unchanged.

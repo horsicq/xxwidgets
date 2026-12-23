@@ -90,6 +90,19 @@ typedef struct xxwidgets_debugger_register_rows {
     char values[XXWIDGETS_DEBUGGER_REGISTER_ROW_CAPACITY][XXWIDGETS_DEBUGGER_REGISTER_VALUE_CAPACITY];
 } xxwidgets_debugger_register_rows;
 
+/* Immutable CPU-specific implementation shared by project preview, Registers
+ * and Stack. A running session always resolves its own snapshot architecture.
+ * NULL frame means that no unambiguous frame register is available. */
+typedef struct xxwidgets_debugger_view_profile {
+    xxwidgets_debugger_arch arch;
+    const char *name, *pc, *sp, *frame;
+    size_t word_size;
+    xxwidgets_status (*registers)(const xxwidgets_debugger_cpu_snapshot *cpu, xxwidgets_debugger_register_rows *rows);
+    int (*frame_address)(const xxwidgets_debugger_cpu_snapshot *cpu, uint64_t *address);
+} xxwidgets_debugger_view_profile;
+
+XXWIDGETS_API const xxwidgets_debugger_view_profile *xxwidgets_debugger_view_for_arch(xxwidgets_debugger_arch arch);
+
 /* Pure formatting, with no UI/session/backend access. Values are uppercase,
  * fixed-width hexadecimal without a prefix (empty x87 slots show "empty"); row flags start at zero. Unknown
  * architectures and NULL arguments return INVALID_ARGUMENT. Failure leaves

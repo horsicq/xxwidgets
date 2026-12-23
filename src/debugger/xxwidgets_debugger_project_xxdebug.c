@@ -74,13 +74,16 @@ static void probe_elf(const unsigned char *header, size_t got, int native_availa
     type = read16(header + 16, little);
     abi = header[7];
     x86 = (bits == 32 && machine == 3) || (bits == 64 && machine == 62);
+    if (x86) info->arch = bits == 64 ? XXWIDGETS_DEBUGGER_ARCH_X86_64 : XXWIDGETS_DEBUGGER_ARCH_X86_32;
+    else if (bits == 64 && machine == 183) info->arch = XXWIDGETS_DEBUGGER_ARCH_ARM64;
+    else if (bits == 32 && machine == 40) info->arch = XXWIDGETS_DEBUGGER_ARCH_ARM32;
     linux_abi = abi == 0 || abi == 3;
     info->format = bits == 64 ? XXWIDGETS_DEBUGGER_FORMAT_ELF64 : XXWIDGETS_DEBUGGER_FORMAT_ELF32;
     if (linux_abi)
         snprintf(info->target, sizeof(info->target), "ELF%d / %s / Linux%s", bits,
                  x86              ? (bits == 64 ? "x86-64" : "x86")
                  : machine == 183 ? "ARM64"
-                 : machine == 40  ? "ARM"
+                 : machine == 40  ? "ARM32"
                                   : "other CPU",
                  type == 3 ? " (PIE/shared image)" : "");
     else snprintf(info->target, sizeof(info->target), "ELF%d / OS ABI %u / machine %u", bits, abi, machine);
@@ -89,10 +92,12 @@ static void probe_elf(const unsigned char *header, size_t got, int native_availa
 #else
     (void)native_available;
 #endif
-    int arm64 = bits == 64 && machine == 183;
-    if (emulator_available && linux_abi && little && (x86 || arm64) && type == 2) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+    int arm32 = info->arch == XXWIDGETS_DEBUGGER_ARCH_ARM32;
+    int arm64 = info->arch == XXWIDGETS_DEBUGGER_ARCH_ARM64;
+    if (emulator_available && linux_abi && little && (x86 || arm32 || arm64) && type == 2) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
     if (!linux_abi) snprintf(info->message, sizeof(info->message), "This ELF OS ABI is not supported by the Linux debugging backends.");
-    else if (!little || (!x86 && !arm64)) snprintf(info->message, sizeof(info->message), "Choose a little-endian x86 or ARM64 ELF target.");
+    else if (!little || (!x86 && !arm32 && !arm64)) snprintf(info->message, sizeof(info->message), "Choose a little-endian x86, ARM32 or ARM64 ELF target.");
+    else if (arm32 && type == 3) snprintf(info->message, sizeof(info->message), "ARM32 ELF emulation requires ET_EXEC, not ET_DYN.");
     else if (arm64 && type == 3) snprintf(info->message, sizeof(info->message), "ARM64 ELF emulation requires ET_EXEC, not ET_DYN.");
     else if (arm64 && type == 2 && !emulator_available) snprintf(info->message, sizeof(info->message), "ARM64 ELF requires the emulator backend.");
     else if (type == 3) snprintf(info->message, sizeof(info->message), "ELF emulation requires ET_EXEC; PIE/shared images (ET_DYN) need real debugging.");
@@ -104,23 +109,35 @@ static void probe_mz(xx_io_device *device, int64_t size, const unsigned char *he
 {
     unsigned char pe[26];
     uint32_t offset = got >= 64 ? read32(header + 60, 1) : 0;
-    if (offset && (uint64_t)offset + sizeof(pe) <= (uint64_t)size && xx_io_read_at(device, offset, pe, sizeof(pe)) && !memcmp(pe, "PE\0\0", 4)) {
+    if (offset && (uint64_t)offset + 4 <= (uint64_t)size && xx_io_read_at(device, offset, pe, 4) && !memcmp(pe, "PE\0\0", 4)) {
+        wcscpy(info->emulator_label, L"Emulator (Windows)");
+        if ((uint64_t)offset + sizeof(pe) > (uint64_t)size || !xx_io_read_at(device, offset, pe, sizeof(pe))) {
+            snprintf(info->target, sizeof(info->target), "PE / Windows");
+            snprintf(info->message, sizeof(info->message), "The Windows PE header is incomplete.");
+            return;
+        }
         unsigned machine = read16(pe + 4, 1), magic = read16(pe + 24, 1);
         int bits = magic == 0x10b ? 32 : magic == 0x20b ? 64 : 0;
         int x86 = (bits == 32 && machine == 0x14c) || (bits == 64 && machine == 0x8664);
-        wcscpy(info->emulator_label, L"Emulator (Windows)");
-        snprintf(info->target, sizeof(info->target), "PE%d / %s / Windows", bits, x86 ? (bits == 64 ? "x86-64" : "x86") : machine == 0xaa64 ? "ARM64" : "other CPU");
+        int arm = machine == 0x1c0 || machine == 0x1c2 || machine == 0x1c4;
+        if (x86) info->arch = bits == 64 ? XXWIDGETS_DEBUGGER_ARCH_X86_64 : XXWIDGETS_DEBUGGER_ARCH_X86_32;
+        else if (bits == 64 && machine == 0xaa64) info->arch = XXWIDGETS_DEBUGGER_ARCH_ARM64;
+        else if (bits == 32 && arm) info->arch = XXWIDGETS_DEBUGGER_ARCH_ARM32;
+        snprintf(info->target, sizeof(info->target), "%s / %s / Windows", bits == 64 ? "PE64" : bits == 32 ? "PE32" : "PE",
+                 x86 ? (bits == 64 ? "x86-64" : "x86") : machine == 0xaa64 ? "ARM64" : arm ? "ARM32" : "other CPU");
         if (bits) info->format = bits == 64 ? XXWIDGETS_DEBUGGER_FORMAT_PE64 : XXWIDGETS_DEBUGGER_FORMAT_PE32;
 #if defined(_WIN32)
         if (native_available && x86 && native_x86(bits)) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_NATIVE;
 #else
         (void)native_available;
 #endif
-        if (emulator_available && x86) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
-        if (!x86) snprintf(info->message, sizeof(info->message), "This debugger supports x86 PE32 and PE64 targets only.");
+        if (emulator_available && info->arch != XXWIDGETS_DEBUGGER_ARCH_UNKNOWN) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+        if (info->arch == XXWIDGETS_DEBUGGER_ARCH_UNKNOWN)
+            snprintf(info->message, sizeof(info->message), "Unsupported PE machine or incompatible optional header.");
         return;
     }
     info->format = XXWIDGETS_DEBUGGER_FORMAT_MZ;
+    info->arch = XXWIDGETS_DEBUGGER_ARCH_X86_16;
     wcscpy(info->emulator_label, L"Emulator (DOS)");
     snprintf(info->target, sizeof(info->target), "MZ / x86 / DOS");
     if (got < 28) snprintf(info->message, sizeof(info->message), "The DOS executable header is incomplete.");
@@ -155,6 +172,7 @@ static void probe_macho(xx_io_device *device, int64_t size, const unsigned char 
             }
         }
     }
+    if (arm64) info->arch = XXWIDGETS_DEBUGGER_ARCH_ARM64;
     snprintf(info->target, sizeof(info->target), "%s / %s / macOS", fat ? "Universal Mach-O" : "Mach-O", arm64 ? "ARM64" : "other CPU");
 #if defined(__APPLE__) && (defined(__arm64__) || defined(__aarch64__))
     if (native_available && arm64) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_NATIVE;
@@ -201,6 +219,7 @@ xxwidgets_status xxwidgets_debugger_xxdebug_probe_project(const char *program, x
         probe_macho(device, size, header, got, native_available, info);
     else if (com_suffix(program)) {
         info->format = XXWIDGETS_DEBUGGER_FORMAT_COM;
+        info->arch = XXWIDGETS_DEBUGGER_ARCH_X86_16;
         wcscpy(info->emulator_label, L"Emulator (DOS)");
         snprintf(info->target, sizeof(info->target), "COM / x86 / DOS");
         if (emulator_available) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;

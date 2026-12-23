@@ -145,6 +145,10 @@ typedef struct xxwidgets_win32_widget {
     unsigned int tree_style_applied;
     /* LABEL: its alignment was set (xxwidgets_widget_set_alignment). */
     int label_aligned;
+    /* WINDOW: borderless-fullscreen state and the style/placement to restore. */
+    int fullscreen;
+    LONG_PTR saved_style;
+    WINDOWPLACEMENT saved_placement;
 } xxwidgets_win32_widget;
 
 static xxwidgets_status win32_sync(xxwidgets_widget *widget);
@@ -6834,6 +6838,49 @@ static xxwidgets_status win32_end_update(xxwidgets_widget *window)
     return win32_sync(window);
 }
 
+static xxwidgets_status win32_set_fullscreen(xxwidgets_widget *window, int fullscreen)
+{
+    HWND handle;
+    xxwidgets_win32_widget *native;
+    if (!window || window->kind != XXWIDGETS_WINDOW) return XXWIDGETS_INVALID_ARGUMENT;
+    handle = (HWND)window->native;
+    native = (xxwidgets_win32_widget *)window->platform;
+    if (!handle || !native) return XXWIDGETS_PLATFORM_ERROR;
+    fullscreen = fullscreen ? 1 : 0;
+    if (fullscreen == native->fullscreen) return XXWIDGETS_OK;
+    if (fullscreen) {
+        MONITORINFO monitor = {sizeof(monitor), {0, 0, 0, 0}, {0, 0, 0, 0}, 0};
+        LONG_PTR style = GetWindowLongPtrW(handle, GWL_STYLE);
+        native->saved_placement.length = sizeof(native->saved_placement);
+        if (!GetWindowPlacement(handle, &native->saved_placement) ||
+            !GetMonitorInfoW(MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST), &monitor))
+            return XXWIDGETS_PLATFORM_ERROR;
+        native->saved_style = style;
+        /* Drop the caption/border/resize frame, keep everything else (WS_VISIBLE,
+         * the menu bar). The borderless popup then covers the whole monitor. */
+        SetWindowLongPtrW(handle, GWL_STYLE, (style & ~(LONG_PTR)WS_OVERLAPPEDWINDOW) | WS_POPUP);
+        native->fullscreen = 1;
+        if (!SetWindowPos(handle, HWND_TOP, monitor.rcMonitor.left, monitor.rcMonitor.top,
+                          monitor.rcMonitor.right - monitor.rcMonitor.left,
+                          monitor.rcMonitor.bottom - monitor.rcMonitor.top,
+                          SWP_NOOWNERZORDER | SWP_FRAMECHANGED)) {
+            SetWindowLongPtrW(handle, GWL_STYLE, native->saved_style);
+            native->fullscreen = 0;
+            return XXWIDGETS_PLATFORM_ERROR;
+        }
+    } else {
+        SetWindowLongPtrW(handle, GWL_STYLE, native->saved_style);
+        native->fullscreen = 0;
+        SetWindowPlacement(handle, &native->saved_placement);
+        SetWindowPos(handle, NULL, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    }
+    /* Relayout the window's contents to the new client size, like any resize. */
+    win32_window_resized(window, handle, 0);
+    PostMessageW(handle, XXWIDGETS_WIN32_RESIZED, 0, 0);
+    return XXWIDGETS_OK;
+}
+
 const xxwidgets_backend_ops xxwidgets_native_ops = {"WinAPI",
                                                     win32_init,
                                                     win32_shutdown,
@@ -6873,4 +6920,5 @@ const xxwidgets_backend_ops xxwidgets_native_ops = {"WinAPI",
                                                     win32_end_update,
                                                     win32_display_capture,
                                                     1,
-                                                    NULL /* popup_menu: the core shows a choice dialog */};
+                                                    NULL, /* popup_menu: the core shows a choice dialog */
+                                                    win32_set_fullscreen};

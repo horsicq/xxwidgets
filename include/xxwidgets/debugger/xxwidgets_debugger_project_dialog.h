@@ -3,6 +3,7 @@
 #define XXWIDGETS_DEBUGGER_PROJECT_DIALOG_H
 
 #include "xxwidgets/xxwidgets.h"
+#include "xxwidgets/xxwidgets_debugger_arch.h"
 #include <wchar.h>
 
 #ifdef __cplusplus
@@ -48,6 +49,7 @@ typedef struct xxwidgets_debugger_project_info {
     wchar_t emulator_label[64];
     char target[160];
     char message[192];
+    xxwidgets_debugger_arch arch; /* Header hint only. Live views use the stopped CPU snapshot. */
 } xxwidgets_debugger_project_info;
 
 /* Called outside input callbacks on initial display, after path changes, and
