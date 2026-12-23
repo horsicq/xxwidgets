@@ -509,8 +509,11 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
         int manual = !strncmp(args, "--export=", 9);
         if (index) {
             char command[sizeof(selected->arguments)];
-            if (manual) args += strcspn(args, " \t");
-            int n = snprintf(command, sizeof(command), "--export=%s %s", state->info.elf_functions[index - 1], args);
+            if (manual) {
+                args += strcspn(args, " \t");
+                args += strspn(args, " \t");
+            }
+            int n = snprintf(command, sizeof(command), "--export=%s%s%s", state->info.elf_functions[index - 1], *args ? " " : "", args);
             if (n < 0 || (size_t)n >= sizeof(command)) {
                 snprintf(error, error_capacity, "Argument list is too long for the selected export.");
                 return XXWIDGETS_INVALID_ARGUMENT;
@@ -611,6 +614,20 @@ xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, x
     if (status == XXWIDGETS_OK) {
         int changed;
         status = project_refresh(&state, &changed);
+    }
+    /* Reopen a saved selection without passing it to the guest or leaving
+     * it in Arguments when switching back to initializers only. */
+    if (status == XXWIDGETS_OK && state.info.elf_function_count && !strncmp(settings->arguments, "--export=", 9)) {
+        const char *name = settings->arguments + 9;
+        size_t length = strcspn(name, " \t");
+        for (unsigned i = 0; i < state.info.elf_function_count; ++i) {
+            if (strlen(state.info.elf_functions[i]) == length && !strncmp(name, state.info.elf_functions[i], length)) {
+                const char *args = name + length;
+                status = xxwidgets_widget_set_value(state.function, (int)i + 1);
+                if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_text(state.arguments, args + strspn(args, " \t"));
+                break;
+            }
+        }
     }
     int row = settings->breakpoint_type;
     if (!project_mode(&state) && row >= 2) row = row == 2 ? 0 : row - 1;
