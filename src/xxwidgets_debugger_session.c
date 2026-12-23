@@ -539,7 +539,8 @@ static void read_stack(xxwidgets_widget *table, debugger_snapshot *snapshot, con
             if (show_frame) {
                 size_t used = strlen(label);
                 label[used++] = ' ';
-                stack_offset(label + used, capacity - used, target->cpu.arch == XXWIDGETS_DEBUGGER_ARCH_ARM64 ? "FP" : "BP",
+                stack_offset(label + used, capacity - used, (target->cpu.arch == XXWIDGETS_DEBUGGER_ARCH_ARM64 || target->cpu.arch == XXWIDGETS_DEBUGGER_ARCH_MIPS32 ||
+                        target->cpu.arch == XXWIDGETS_DEBUGGER_ARCH_MIPS64) ? "FP" : "BP",
                              row->address, frame);
             }
             xxwidgets_debugger_stack_entry first, old;

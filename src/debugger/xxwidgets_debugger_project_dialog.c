@@ -131,9 +131,9 @@ static xxwidgets_status place(xxwidgets_widget *widget, int x, int y, int width,
 
 static xxwidgets_status choices(xxwidgets_widget *widget, const wchar_t *const *names, size_t count)
 {
-    xx_meta_string records[7] = {0};
-    xx_str_w_s labels[7] = {0};
-    if (count > 7) return XXWIDGETS_INVALID_ARGUMENT;
+    xx_meta_string records[XXWIDGETS_DEBUGGER_FORMAT_LAST + 1] = {0};
+    xx_str_w_s labels[sizeof(records) / sizeof(records[0])] = {0};
+    if (count > sizeof(records) / sizeof(records[0])) return XXWIDGETS_INVALID_ARGUMENT;
     for (size_t i = 0; i < count; ++i) {
         labels[i].data = (wchar_t *)names[i];
         labels[i].length = wcslen(names[i]);
@@ -242,6 +242,12 @@ static int project_mode(project_state *state)
     return state->preferred_emulate;
 }
 
+static int project_x86_controls(xxwidgets_debugger_arch arch)
+{
+    return arch == XXWIDGETS_DEBUGGER_ARCH_UNKNOWN || arch == XXWIDGETS_DEBUGGER_ARCH_X86_16 ||
+           arch == XXWIDGETS_DEBUGGER_ARCH_X86_32 || arch == XXWIDGETS_DEBUGGER_ARCH_X86_64;
+}
+
 static xxwidgets_status project_apply_mode(project_state *state)
 {
     int emulate = project_mode(state);
@@ -268,10 +274,10 @@ static xxwidgets_status project_apply_mode(project_state *state)
     /* A file with just one backend must not overwrite the user's choice
      * when browsing back to a file with both backends. */
     if (state->backend_count > 1) state->preferred_emulate = emulate;
-    int arm = state->info.arch == XXWIDGETS_DEBUGGER_ARCH_ARM32 || state->info.arch == XXWIDGETS_DEBUGGER_ARCH_ARM64;
+    int show_x86 = project_x86_controls(state->info.arch);
     xxwidgets_widget *x86_controls[] = {state->cpu_label, state->cpu, state->syntax_label, state->syntax};
     for (size_t i = 0; i < sizeof(x86_controls) / sizeof(*x86_controls); ++i) {
-        status = xxwidgets_widget_set_visible(x86_controls[i], !arm);
+        status = xxwidgets_widget_set_visible(x86_controls[i], show_x86);
         if (status != XXWIDGETS_OK) return status;
     }
     if (state->probed) {
@@ -300,7 +306,7 @@ static xxwidgets_status project_apply_mode(project_state *state)
 static int valid_project_info(const xxwidgets_debugger_project_info *info)
 {
     return !(info->backends & ~(XXWIDGETS_DEBUGGER_PROJECT_NATIVE | XXWIDGETS_DEBUGGER_PROJECT_EMULATOR)) && info->format >= XXWIDGETS_DEBUGGER_FORMAT_AUTO &&
-           info->format <= XXWIDGETS_DEBUGGER_FORMAT_ELF64 && wmemchr(info->native_label, 0, 64) && wmemchr(info->emulator_label, 0, 64) &&
+           info->format <= XXWIDGETS_DEBUGGER_FORMAT_LAST && wmemchr(info->native_label, 0, 64) && wmemchr(info->emulator_label, 0, 64) &&
            memchr(info->target, 0, sizeof(info->target)) && memchr(info->message, 0, sizeof(info->message)) && xxwidgets_valid_utf8(info->target) &&
            xxwidgets_valid_utf8(info->message);
 }
@@ -362,7 +368,7 @@ static int valid_settings(const xxwidgets_debugger_project_settings *settings)
            xxwidgets_valid_utf8(settings->arguments) && xxwidgets_valid_utf8(settings->working_directory) &&
            settings->breakpoint >= XXWIDGETS_DEBUGGER_BREAK_ENTRY_POINT && settings->breakpoint <= XXWIDGETS_DEBUGGER_BREAK_PROCESS_CREATION &&
            (settings->emulate == 0 || settings->emulate == 1) && settings->format >= XXWIDGETS_DEBUGGER_FORMAT_AUTO &&
-           settings->format <= XXWIDGETS_DEBUGGER_FORMAT_ELF64;
+           settings->format <= XXWIDGETS_DEBUGGER_FORMAT_LAST;
 }
 
 static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_project_settings *selected, char *error, size_t error_capacity)
@@ -377,7 +383,7 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->cpu, &selected->cpu_profile);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->syntax, &selected->att_syntax);
     emulate = project_mode(state);
-    if (state->info.arch == XXWIDGETS_DEBUGGER_ARCH_ARM32 || state->info.arch == XXWIDGETS_DEBUGGER_ARCH_ARM64) {
+    if (!project_x86_controls(state->info.arch)) {
         selected->cpu_profile = 0;
         selected->att_syntax = 0;
     }
@@ -434,7 +440,7 @@ xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, x
     const wchar_t *const profiles[] = {host == 1 ? L"Auto (Generic Intel)" : host == 2 ? L"Auto (Generic AMD)" : L"Auto (Generic x86)",
                                       L"Generic Intel", L"Generic AMD", L"Generic x86", L"Intel Skylake", L"AMD Zen 4"};
     static const wchar_t *const backends[] = {L"Native debugger", L"Emulator"};
-    static const wchar_t *const formats[] = {L"auto", L"com", L"mz", L"pe32", L"pe64", L"elf32", L"elf64"};
+    static const wchar_t *const formats[] = {L"auto", L"com", L"mz", L"pe32", L"pe64", L"elf32", L"elf64", L"macho32", L"macho64", L"hunk", L"lx", L"ne"};
     static const xxwidgets_shortcut shortcuts[] = {{"Escape", DIALOG_CANCEL}, {"Ctrl+O", PROJECT_BROWSE}};
     project_state state = {0};
     xxwidgets_debugger_project_settings selected = {0};
@@ -497,7 +503,7 @@ xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, x
 #endif
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state.folder, xxwidgets_file_dialog_available(state.modal.app));
     if (status == XXWIDGETS_OK) status = choices(state.backend, backends, 2);
-    if (status == XXWIDGETS_OK) status = choices(state.format, formats, 7);
+    if (status == XXWIDGETS_OK) status = choices(state.format, formats, sizeof(formats) / sizeof(formats[0]));
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state.breakpoint, settings->breakpoint);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state.backend, settings->emulate);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state.format, settings->emulate ? settings->format : XXWIDGETS_DEBUGGER_FORMAT_AUTO);

@@ -15,7 +15,9 @@ typedef enum xxwidgets_debugger_arch {
     XXWIDGETS_DEBUGGER_ARCH_X86_64,
     XXWIDGETS_DEBUGGER_ARCH_ARM32,
     XXWIDGETS_DEBUGGER_ARCH_ARM64,
-    XXWIDGETS_DEBUGGER_ARCH_M68K
+    XXWIDGETS_DEBUGGER_ARCH_M68K,
+    XXWIDGETS_DEBUGGER_ARCH_MIPS32,
+    XXWIDGETS_DEBUGGER_ARCH_MIPS64
 } xxwidgets_debugger_arch;
 
 #define XXWIDGETS_DEBUGGER_X86_NO_DEBUG_REGISTERS 1u
@@ -65,6 +67,11 @@ typedef struct xxwidgets_debugger_m68k_state {
     uint16_t sr;
 } xxwidgets_debugger_m68k_state;
 
+/* Shared o32/n64 snapshot. o32 values are zero-extended. */
+typedef struct xxwidgets_debugger_mips_state {
+    uint64_t gpr[32], pc, hi, lo;
+} xxwidgets_debugger_mips_state;
+
 typedef struct xxwidgets_debugger_cpu_snapshot {
     xxwidgets_debugger_arch arch;
     union {
@@ -72,6 +79,7 @@ typedef struct xxwidgets_debugger_cpu_snapshot {
         xxwidgets_debugger_arm32_state arm32;
         xxwidgets_debugger_arm64_state arm64;
         xxwidgets_debugger_m68k_state m68k;
+        xxwidgets_debugger_mips_state mips;
     } regs;
 } xxwidgets_debugger_cpu_snapshot;
 
@@ -116,7 +124,10 @@ XXWIDGETS_API xxwidgets_status xxwidgets_debugger_format_registers(const xxwidge
 XXWIDGETS_API xxwidgets_status xxwidgets_debugger_registers_set_cpu(xxwidgets_widget *widget, const xxwidgets_debugger_cpu_snapshot *cpu);
 XXWIDGETS_API xxwidgets_status xxwidgets_debugger_set_cpu_registers(xxwidgets_debugger *view, const xxwidgets_debugger_cpu_snapshot *cpu);
 
-/* Return the linear SS:BP (x86) or X29 (ARM64) register address.
+/* ABI name for a MIPS register, or NULL for an invalid index or architecture. */
+XXWIDGETS_API const char *xxwidgets_debugger_mips_gpr_name(xxwidgets_debugger_arch arch, unsigned index);
+
+/* Return the linear SS:BP (x86), X29 (ARM64) or FP (MIPS) register address.
  * This does not imply a valid call frame. A zero return leaves out unchanged. */
 XXWIDGETS_API int xxwidgets_debugger_frame_pointer(const xxwidgets_debugger_cpu_snapshot *cpu, uint64_t *out);
 

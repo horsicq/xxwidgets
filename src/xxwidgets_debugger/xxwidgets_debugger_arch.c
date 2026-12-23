@@ -81,6 +81,38 @@ static xxwidgets_status m68k_rows(const xxwidgets_debugger_cpu_snapshot *cpu, xx
     return xxwidgets_debugger_format_m68k(&cpu->regs.m68k, rows);
 }
 
+const char *xxwidgets_debugger_mips_gpr_name(xxwidgets_debugger_arch arch, unsigned index)
+{
+    static const char *const names[] = {
+        "ZERO", "AT", "V0", "V1", "A0", "A1", "A2", "A3", "T0", "T1", "T2", "T3", "T4", "T5", "T6", "T7",
+        "S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "T8", "T9", "K0", "K1", "GP", "SP", "FP", "RA"
+    };
+    static const char *const n64[] = {"A4", "A5", "A6", "A7", "T0", "T1", "T2", "T3"};
+    if (index >= 32 || (arch != XXWIDGETS_DEBUGGER_ARCH_MIPS32 && arch != XXWIDGETS_DEBUGGER_ARCH_MIPS64)) return NULL;
+    return arch == XXWIDGETS_DEBUGGER_ARCH_MIPS64 && index >= 8 && index < 16 ? n64[index - 8] : names[index];
+}
+
+static xxwidgets_status mips_rows(const xxwidgets_debugger_cpu_snapshot *cpu, xxwidgets_debugger_register_rows *rows)
+{
+    const xxwidgets_debugger_mips_state *regs = &cpu->regs.mips;
+    unsigned digits = cpu->arch == XXWIDGETS_DEBUGGER_ARCH_MIPS64 ? 16 : 8;
+    xxwidgets_status status = XXWIDGETS_OK;
+    for (unsigned i = 0; i < 32 && status == XXWIDGETS_OK; ++i) {
+        const char *name = xxwidgets_debugger_mips_gpr_name(cpu->arch, i);
+        status = xxwidgets_debugger_add_scalar(rows, name, regs->gpr[i], digits);
+    }
+    if (status == XXWIDGETS_OK) status = xxwidgets_debugger_add_scalar(rows, "PC", regs->pc, digits);
+    if (status == XXWIDGETS_OK) status = xxwidgets_debugger_add_scalar(rows, "HI", regs->hi, digits);
+    if (status == XXWIDGETS_OK) status = xxwidgets_debugger_add_scalar(rows, "LO", regs->lo, digits);
+    return status;
+}
+
+static int mips_frame(const xxwidgets_debugger_cpu_snapshot *cpu, uint64_t *out)
+{
+    *out = cpu->regs.mips.gpr[30];
+    return 1;
+}
+
 static int x86_frame(const xxwidgets_debugger_cpu_snapshot *cpu, uint64_t *out)
 {
     uint64_t bp = cpu->regs.x86.gpr[5];
@@ -103,11 +135,13 @@ static int arm64_frame(const xxwidgets_debugger_cpu_snapshot *cpu, uint64_t *out
 const xxwidgets_debugger_view_profile *xxwidgets_debugger_view_for_arch(xxwidgets_debugger_arch arch)
 {
     static const xxwidgets_debugger_view_profile profiles[] = {
-        {XXWIDGETS_DEBUGGER_ARCH_X86_16, "DOS real mode", "CS:IP", "SS:SP", "BP", 2, xxwidgets_debugger_format_x86, x86_frame},
+        {XXWIDGETS_DEBUGGER_ARCH_X86_16, "x86 16-bit", "CS:IP", "SS:SP", "BP", 2, xxwidgets_debugger_format_x86, x86_frame},
         {XXWIDGETS_DEBUGGER_ARCH_X86_32, "x86", "EIP", "ESP", "EBP", 4, xxwidgets_debugger_format_x86, x86_frame},
         {XXWIDGETS_DEBUGGER_ARCH_X86_64, "x86-64", "RIP", "RSP", "RBP", 8, xxwidgets_debugger_format_x86, x86_frame},
         {XXWIDGETS_DEBUGGER_ARCH_ARM32, "ARM32", "PC", "SP", NULL, 4, arm32_rows, NULL},
         {XXWIDGETS_DEBUGGER_ARCH_ARM64, "AArch64", "PC", "SP", "X29", 8, arm64_rows, arm64_frame},
+        {XXWIDGETS_DEBUGGER_ARCH_MIPS32, "MIPS32 o32", "PC", "SP", "FP", 4, mips_rows, mips_frame},
+        {XXWIDGETS_DEBUGGER_ARCH_MIPS64, "MIPS64 n64", "PC", "SP", "FP", 8, mips_rows, mips_frame},
         {XXWIDGETS_DEBUGGER_ARCH_M68K, "M68K", "PC", "A7", NULL, 4, m68k_rows, NULL}
     };
     for (size_t i = 0; i < sizeof(profiles) / sizeof(*profiles); ++i)

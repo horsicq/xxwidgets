@@ -63,7 +63,20 @@ static xxwidgets_status native_get_target(void *context, uint64_t tid, xxwidgets
     if (xxdebug_is_running(adapter->debugger) || xxdebug_has_exited(adapter->debugger) || !xxdebug_pid(adapter->debugger)) return native_result(adapter, XXDEBUG_E_STATE);
     status = xxdebug_get_mode(adapter->debugger, tid, &mode);
     if (status != XXDEBUG_OK) return native_result(adapter, status);
-    if (mode == XXDEBUG_MODE_ARM_A32 || mode == XXDEBUG_MODE_ARM_T32) {
+    if (mode == XXDEBUG_MODE_M68K) {
+        xxdebug_m68k_regs regs;
+        status = xxdebug_get_m68k_regs(adapter->debugger, tid, &regs);
+        if (status != XXDEBUG_OK) return native_result(adapter, status);
+        result.cpu.arch = XXWIDGETS_DEBUGGER_ARCH_M68K;
+        memcpy(result.cpu.regs.m68k.d, regs.d, sizeof(regs.d));
+        memcpy(result.cpu.regs.m68k.a, regs.a, sizeof(regs.a));
+        result.cpu.regs.m68k.pc = result.pc = regs.pc;
+        result.cpu.regs.m68k.sr = regs.sr;
+        result.cpu.regs.m68k.usp = regs.usp;
+        result.cpu.regs.m68k.ssp = regs.ssp;
+        result.sp = regs.a[7];
+        result.big_endian = 1;
+    } else if (mode == XXDEBUG_MODE_ARM_A32 || mode == XXDEBUG_MODE_ARM_T32) {
         xxdebug_arm32_regs regs;
         status = xxdebug_get_arm32_regs(adapter->debugger, tid, &regs);
         if (status != XXDEBUG_OK) return native_result(adapter, status);
@@ -85,6 +98,28 @@ static xxwidgets_status native_get_target(void *context, uint64_t tid, xxwidgets
         result.cpu.regs.arm64.fpcr = regs.fpcr;
         result.cpu.regs.arm64.has_simd = 1;
         memcpy(result.cpu.regs.arm64.v, regs.v, sizeof(regs.v));
+    } else if (mode == XXDEBUG_MODE_MIPS32 || mode == XXDEBUG_MODE_MIPS32_BE) {
+        xxdebug_mips_regs regs;
+        status = xxdebug_get_mips_regs(adapter->debugger, tid, &regs);
+        if (status != XXDEBUG_OK) return native_result(adapter, status);
+        result.cpu.arch = XXWIDGETS_DEBUGGER_ARCH_MIPS32;
+        for (unsigned i = 0; i < 32; ++i) result.cpu.regs.mips.gpr[i] = regs.gpr[i];
+        result.cpu.regs.mips.hi = regs.hi;
+        result.cpu.regs.mips.lo = regs.lo;
+        result.cpu.regs.mips.pc = result.pc = regs.pc;
+        result.sp = regs.gpr[29];
+        result.big_endian = mode == XXDEBUG_MODE_MIPS32_BE;
+    } else if (mode == XXDEBUG_MODE_MIPS64 || mode == XXDEBUG_MODE_MIPS64_BE) {
+        xxdebug_mips64_regs regs;
+        status = xxdebug_get_mips64_regs(adapter->debugger, tid, &regs);
+        if (status != XXDEBUG_OK) return native_result(adapter, status);
+        result.cpu.arch = XXWIDGETS_DEBUGGER_ARCH_MIPS64;
+        memcpy(result.cpu.regs.mips.gpr, regs.gpr, sizeof(regs.gpr));
+        result.cpu.regs.mips.hi = regs.hi;
+        result.cpu.regs.mips.lo = regs.lo;
+        result.cpu.regs.mips.pc = result.pc = regs.pc;
+        result.sp = regs.gpr[29];
+        result.big_endian = mode == XXDEBUG_MODE_MIPS64_BE;
     } else if (mode == XXDEBUG_MODE_X86_16 || mode == XXDEBUG_MODE_X86_32 || mode == XXDEBUG_MODE_X86_64) {
         xxdebug_x86_regs regs;
         const xxdebug_backend *backend = xxdebug_get_backend(adapter->debugger);
@@ -109,8 +144,6 @@ static xxwidgets_status native_get_target(void *context, uint64_t tid, xxwidgets
         memcpy(result.cpu.regs.x86.dr, regs.dr, sizeof(regs.dr));
         if (!backend || !(backend->caps & XXDEBUG_CAP_DEBUG_REGS)) result.cpu.regs.x86.unavailable |= XXWIDGETS_DEBUGGER_X86_NO_DEBUG_REGISTERS;
     } else return native_result(adapter, XXDEBUG_E_UNSUPPORTED);
-    /* Current xxdebug x86 and macOS ARM64 providers use little-endian memory. */
-    result.big_endian = 0;
     *target = result;
     return native_result(adapter, XXDEBUG_OK);
 }
@@ -156,7 +189,7 @@ static xxwidgets_status native_disassemble(void *context, uint64_t tid, uint64_t
     if (!length || !text || !text_size) return native_result(adapter, XXDEBUG_E_INVALID_ARGUMENT);
     status = xxdebug_get_mode(adapter->debugger, tid, &mode);
     if (status != XXDEBUG_OK) return native_result(adapter, status);
-    window = mode == XXDEBUG_MODE_ARM64 || mode == XXDEBUG_MODE_ARM64E || mode == XXDEBUG_MODE_ARM_A32 || mode == XXDEBUG_MODE_ARM_T32 ? 4u : 16u;
+    window = mode == XXDEBUG_MODE_X86_16 || mode == XXDEBUG_MODE_X86_32 || mode == XXDEBUG_MODE_X86_64 ? 16u : 4u;
     if (!native_range_valid(address, window)) return native_result(adapter, XXDEBUG_E_ACCESS);
     status = xxdebug_disassemble(adapter->debugger, address, mode, text, text_size, length);
     text[text_size - 1u] = '\0';
