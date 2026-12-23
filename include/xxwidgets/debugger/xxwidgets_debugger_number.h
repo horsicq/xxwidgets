@@ -1,11 +1,53 @@
 /* SPDX-License-Identifier: MIT */
 #ifndef XXWIDGETS_DEBUGGER_NUMBER_H
 #define XXWIDGETS_DEBUGGER_NUMBER_H
+#include <float.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
-enum { XXNUM_HEX, XXNUM_SIGNED, XXNUM_UNSIGNED, XXNUM_BINARY, XXNUM_COUNT };
+enum { XXNUM_HEX, XXNUM_SIGNED, XXNUM_UNSIGNED, XXNUM_BINARY, XXNUM_HEX8, XXNUM_HEX16, XXNUM_HEX32, XXNUM_HEX64, XXNUM_FLOAT32, XXNUM_FLOAT64, XXNUM_COUNT };
 #define XXNUM_TEXT_SIZE 129
+
+/* The integer is already in host byte order. Inspect special values before
+ * loading a float so even signaling NaNs can be displayed safely. */
+static inline int xxwidgets_debug_float(uint64_t bits, size_t width, char *out, size_t capacity)
+{
+#if FLT_RADIX == 2 && FLT_MANT_DIG == 24 && FLT_MAX_EXP == 128 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024
+    if (!out || !capacity || sizeof(float) != 4 || sizeof(double) != 8 || (width != 4 && width != 8)) return 0;
+    uint64_t exponent = width == 4 ? UINT64_C(0x7f800000) : UINT64_C(0x7ff0000000000000);
+    uint64_t fraction = width == 4 ? UINT64_C(0x007fffff) : UINT64_C(0x000fffffffffffff);
+    if ((bits & exponent) == exponent) {
+        const char *text = (bits & fraction) ? "NaN" : ((bits >> (width * 8 - 1)) & 1) ? "-Inf" : "+Inf";
+        int n = snprintf(out, capacity, "%s", text);
+        return n > 0 && (size_t)n < capacity;
+    }
+    double value;
+    if (width == 4) {
+        uint32_t raw = (uint32_t)bits;
+        float single;
+        memcpy(&single, &raw, sizeof(single));
+        value = single;
+    } else memcpy(&value, &bits, sizeof(value));
+    int n = snprintf(out, capacity, width == 4 ? "%.9g" : "%.17g", value);
+    if (n <= 0 || (size_t)n >= capacity) return 0;
+    /* Keep a dot in copied numbers without changing the process locale. */
+    char *point = out + strspn(out, "-0123456789");
+    if (*point && *point != 'e' && *point != '.') {
+        char *digits = point + strcspn(point, "0123456789");
+        *point = '.';
+        memmove(point + 1, digits, strlen(digits) + 1);
+    }
+    return 1;
+#else
+    (void)bits;
+    (void)width;
+    (void)out;
+    (void)capacity;
+    return 0;
+#endif
+}
 
 /* Render the complete width supplied by the register/stack provider, including
  * XMM and 80-bit payloads. Missing bytes and non-numeric rows stay verbatim. */
@@ -23,6 +65,44 @@ static inline const char *xxwidgets_debug_number(const char *raw, unsigned forma
         else if (c >= 'a' && c <= 'f') nibbles[i] = c - 'a' + 10;
         else if (c >= 'A' && c <= 'F') nibbles[i] = c - 'A' + 10;
         else return raw;
+    }
+    if (format == XXNUM_FLOAT32 || format == XXNUM_FLOAT64) {
+        size_t group = format == XXNUM_FLOAT32 ? 8 : 16;
+        if ((width != 8 && width != 16 && width != 32) || width < group) return raw;
+        /* SIMD lane zero occupies the low bits, at the right of the input. */
+        size_t used = 0;
+        if (width > group) out[used++] = '[';
+        for (size_t end = width; end; end -= group) {
+            uint64_t bits = 0;
+            for (size_t i = end - group; i < end; ++i) bits = (bits << 4) | nibbles[i];
+            if (end != width) {
+                out[used++] = ',';
+                out[used++] = ' ';
+            }
+            if (!xxwidgets_debug_float(bits, group / 2, out + used, XXNUM_TEXT_SIZE - used)) return raw;
+            used += strlen(out + used);
+            if (used > XXNUM_TEXT_SIZE - 3) return raw;
+        }
+        if (width > group) out[used++] = ']';
+        out[used] = 0;
+        return out;
+    }
+    if (format >= XXNUM_HEX8) {
+        /* Split the displayed value, not memory. Keep the high bits on the
+         * left regardless of target byte order, without padding short rows. */
+        size_t group = (size_t)2 << (format - XXNUM_HEX8);
+        if (width <= group || width % group) return raw;
+        char *at = out;
+        if (raw != digits) {
+            *at++ = raw[0];
+            *at++ = raw[1];
+        }
+        for (size_t i = 0; i < width; ++i) {
+            if (i && i % group == 0) *at++ = ' ';
+            *at++ = digits[i];
+        }
+        *at = 0;
+        return out;
     }
     if (format == XXNUM_BINARY) {
         for (size_t i = 0; i < width * 4; ++i)

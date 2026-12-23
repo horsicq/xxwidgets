@@ -111,6 +111,29 @@ xxwidgets_status xxwidgets_debugger_set_cpu_registers(xxwidgets_debugger *view, 
     return xxwidgets_debugger_set_registers(view, rows.rows, rows.count);
 }
 
+int xxwidgets_debugger_frame_pointer(const xxwidgets_debugger_cpu_snapshot *cpu, uint64_t *out)
+{
+    if (!cpu || !out) return 0;
+    switch (cpu->arch) {
+        case XXWIDGETS_DEBUGGER_ARCH_X86_16:
+        case XXWIDGETS_DEBUGGER_ARCH_X86_32: {
+            uint64_t mask = cpu->arch == XXWIDGETS_DEBUGGER_ARCH_X86_16 ? UINT16_MAX : UINT32_MAX;
+            uint64_t bp = cpu->regs.x86.gpr[5] & mask;
+            uint64_t base = cpu->regs.x86.seg_base[2];
+            if (base > UINT64_MAX - bp) return 0;
+            *out = base + bp;
+            return 1;
+        }
+        case XXWIDGETS_DEBUGGER_ARCH_X86_64:
+            *out = cpu->regs.x86.gpr[5];
+            return 1;
+        case XXWIDGETS_DEBUGGER_ARCH_ARM64:
+            *out = cpu->regs.arm64.x[29];
+            return 1;
+        default: return 0;
+    }
+}
+
 size_t xxwidgets_debugger_arch_word_size(xxwidgets_debugger_arch arch)
 {
     switch (arch) {

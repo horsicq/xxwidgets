@@ -33,6 +33,11 @@ typedef const char *(*xxwidgets_debugger_shortcut_fn)(void *context, const char 
  * A nonzero result enables actions on this row. Revalidate the row on dispatch. */
 typedef int (*xxwidgets_debugger_row_query_fn)(void *context, xxwidgets_widget *widget, int index);
 XXWIDGETS_API void xxwidgets_debugger_set_row_query(xxwidgets_debugger *view, xxwidgets_debugger_row_query_fn query, void *context);
+/* Supply the quoted string for GTK Copy string independently of the visible
+ * register comment. Return NULL when the row has no string. The callback
+ * and context are borrowed, and the result is copied immediately. */
+typedef const char *(*xxwidgets_debugger_register_string_fn)(void *context, int index);
+XXWIDGETS_API void xxwidgets_debugger_set_register_string_query(xxwidgets_debugger *view, xxwidgets_debugger_register_string_fn query, void *context);
 /* Optional GTK bookmark action. index is a row, or the selected byte offset in Hex. */
 XXWIDGETS_API void xxwidgets_debugger_set_bookmark_query(xxwidgets_debugger *view, xxwidgets_debugger_row_query_fn query, void *context);
 XXWIDGETS_API void xxwidgets_debugger_set_shortcut_lookup(xxwidgets_debugger *view, xxwidgets_debugger_shortcut_fn lookup, void *context);

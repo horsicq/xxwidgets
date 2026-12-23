@@ -3,6 +3,7 @@
 #include "xxwidgets/xxwidgets_disasm.h"
 #include "xxwidgets_debugger_columns.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -423,7 +424,7 @@ static void debugger_error(debugger_snapshot *snapshot, unsigned pane, const xxw
     else snprintf(snapshot->pane_status[pane], sizeof(snapshot->pane_status[pane]), "%s", error.message);
 }
 
-static void mark_register_changes(xxwidgets_debugger *view, debugger_snapshot *snapshot)
+static void mark_register_changes(xxwidgets_debugger *view, debugger_snapshot *snapshot, xxwidgets_debugger_change_mode changes)
 {
     xxwidgets_widget *table = xxwidgets_debugger_control(view, XXWIDGETS_DEBUGGER_CONTROL_REGISTERS);
     size_t old_count = xxwidgets_debugger_registers_count(table), i, j;
@@ -433,7 +434,9 @@ static void mark_register_changes(xxwidgets_debugger *view, debugger_snapshot *s
             xxwidgets_debugger_register previous;
             if (xxwidgets_debugger_registers_get_row(table, j, &previous) != XXWIDGETS_OK) break;
             if (previous.name && !strcmp(previous.name, snapshot->registers.rows[i].name)) {
-                if (!previous.value || strcmp(previous.value, snapshot->registers.rows[i].value)) snapshot->registers.rows[i].flags |= XXWIDGETS_DEBUGGER_CHANGED;
+                if (!previous.value || strcmp(previous.value, snapshot->registers.rows[i].value) ||
+                    (changes == XXWIDGETS_DEBUGGER_PRESERVE_CHANGES && (previous.flags & XXWIDGETS_DEBUGGER_CHANGED)))
+                    snapshot->registers.rows[i].flags |= XXWIDGETS_DEBUGGER_CHANGED;
                 break;
             }
         }
@@ -493,7 +496,15 @@ static void read_memory(debugger_snapshot *snapshot, const xxwidgets_debugger_se
         debugger_error(snapshot, XXWIDGETS_DEBUGGER_CONTROL_HEX, provider_failure ? session : NULL, status, snapshot->memory_size, size);
 }
 
-static void read_stack(xxwidgets_widget *table, debugger_snapshot *snapshot, const xxwidgets_debugger_session *session, uint64_t address, const xxwidgets_debugger_target *target, size_t count)
+static void stack_offset(char *out, size_t capacity, const char *name, uint64_t address, uint64_t origin)
+{
+    if (address == origin) snprintf(out, capacity, "%s", name);
+    else snprintf(out, capacity, "%s%c0x%" PRIX64, name, address < origin ? '-' : '+',
+                  address < origin ? origin - address : address - origin);
+}
+
+static void read_stack(xxwidgets_widget *table, debugger_snapshot *snapshot, const xxwidgets_debugger_session *session, uint64_t address, const xxwidgets_debugger_target *target, size_t count,
+                       xxwidgets_debugger_change_mode changes)
 {
     size_t word_size = xxwidgets_debugger_arch_word_size(target->cpu.arch);
     size_t size = count * word_size, got = 0, i;
@@ -505,6 +516,11 @@ static void read_stack(xxwidgets_widget *table, debugger_snapshot *snapshot, con
     }
     status = session_read_impl(session, address, snapshot->stack_bytes, size, &got, &provider_failure);
     if (status != XXWIDGETS_OK || got != size) debugger_error(snapshot, XXWIDGETS_DEBUGGER_CONTROL_STACK, provider_failure ? session : NULL, status, got, size);
+    /* Only annotate a frame register that points at a complete displayed
+     * word. Optimized code may use it as an ordinary general register. */
+    uint64_t frame = 0;
+    int show_frame = xxwidgets_debugger_frame_pointer(&target->cpu, &frame) && frame && frame >= address &&
+                     got >= word_size && frame - address <= got - word_size && (frame - address) % word_size == 0;
     snapshot->stack_count = got ? (got + word_size - 1u) / word_size : 1u;
     for (i = 0; i < snapshot->stack_count; ++i) {
         xxwidgets_debugger_stack_entry *row = &snapshot->stack[i];
@@ -517,15 +533,24 @@ static void read_stack(xxwidgets_widget *table, debugger_snapshot *snapshot, con
         (void)xxwidgets_debugger_format_stack_word(target->cpu.arch, target->big_endian, snapshot->stack_bytes + offset, available, snapshot->stack_values[i]);
         if (available < word_size) snprintf(snapshot->stack_comments[i], sizeof(snapshot->stack_comments[i]), "%s", got ? "partial read" : "unreadable");
         else {
-            if (row->address == target->sp) snprintf(snapshot->stack_comments[i], sizeof(snapshot->stack_comments[i]), "SP");
-            else if (address == target->sp) snprintf(snapshot->stack_comments[i], sizeof(snapshot->stack_comments[i]), "SP+0x%zX", offset);
+            char *label = snapshot->stack_comments[i];
+            size_t capacity = sizeof(snapshot->stack_comments[i]);
+            stack_offset(label, capacity, "SP", row->address, target->sp);
+            if (show_frame) {
+                size_t used = strlen(label);
+                label[used++] = ' ';
+                stack_offset(label + used, capacity - used, target->cpu.arch == XXWIDGETS_DEBUGGER_ARCH_ARM64 ? "FP" : "BP",
+                             row->address, frame);
+            }
             xxwidgets_debugger_stack_entry first, old;
-            if (xxwidgets_debugger_stack_count(table) &&
+            if (changes != XXWIDGETS_DEBUGGER_RESET_CHANGES && xxwidgets_debugger_stack_count(table) &&
                 xxwidgets_debugger_stack_get_row(table, 0, &first) == XXWIDGETS_OK && row->address >= first.address) {
                 uint64_t index = (row->address - first.address) / word_size;
                 if (index < xxwidgets_debugger_stack_count(table) &&
                     xxwidgets_debugger_stack_get_row(table, (size_t)index, &old) == XXWIDGETS_OK &&
-                    old.address == row->address && old.value && strcmp(old.value, row->value))
+                    old.address == row->address && old.value &&
+                    (strcmp(old.value, row->value) ||
+                     (changes == XXWIDGETS_DEBUGGER_PRESERVE_CHANGES && (old.flags & XXWIDGETS_DEBUGGER_CHANGED))))
                     row->flags |= XXWIDGETS_DEBUGGER_CHANGED;
             }
         }
@@ -555,7 +580,7 @@ static xxwidgets_status apply_snapshot(xxwidgets_debugger *view, const debugger_
     return status;
 }
 
-static xxwidgets_status refresh_panes(unsigned mask, xxwidgets_debugger *view, const xxwidgets_debugger_session *session, uint64_t tid,
+static xxwidgets_status refresh_panes(unsigned mask, xxwidgets_debugger_change_mode changes, xxwidgets_debugger *view, const xxwidgets_debugger_session *session, uint64_t tid,
                                                     const xxwidgets_debugger_refresh_options *options, xxwidgets_debugger_session_error *error)
 {
     xxwidgets_debugger_refresh_options defaults = {0};
@@ -617,7 +642,7 @@ static xxwidgets_status refresh_panes(unsigned mask, xxwidgets_debugger *view, c
             free(snapshot);
             return status;
         }
-        mark_register_changes(view, snapshot);
+        if (changes != XXWIDGETS_DEBUGGER_RESET_CHANGES) mark_register_changes(view, snapshot, changes);
     }
     if (enabled[XXWIDGETS_DEBUGGER_CONTROL_DISASM] && session->ops->list_breakpoints) {
         const xxwidgets_debugger_session *diagnostic_session = session;
@@ -646,7 +671,7 @@ static xxwidgets_status refresh_panes(unsigned mask, xxwidgets_debugger *view, c
     if (enabled[XXWIDGETS_DEBUGGER_CONTROL_DISASM])
         read_instructions(snapshot, session, tid, disassembly_address, target.pc, instruction_count, breakpoints, breakpoint_count);
     if (enabled[XXWIDGETS_DEBUGGER_CONTROL_HEX]) read_memory(snapshot, session, memory_address, memory_size);
-    if (enabled[XXWIDGETS_DEBUGGER_CONTROL_STACK]) read_stack(xxwidgets_debugger_control(view, XXWIDGETS_DEBUGGER_CONTROL_STACK), snapshot, session, stack_address, &target, stack_count);
+    if (enabled[XXWIDGETS_DEBUGGER_CONTROL_STACK]) read_stack(xxwidgets_debugger_control(view, XXWIDGETS_DEBUGGER_CONTROL_STACK), snapshot, session, stack_address, &target, stack_count, changes);
     free(breakpoints);
     if (options->row_comment) {
         for (size_t i = 0; i < snapshot->instruction_count; ++i) {
@@ -672,15 +697,31 @@ static xxwidgets_status refresh_panes(unsigned mask, xxwidgets_debugger *view, c
     return display_status;
 }
 
+xxwidgets_status xxwidgets_debugger_refresh_session_ex(xxwidgets_debugger *view, const xxwidgets_debugger_session *session, uint64_t tid,
+                                                       const xxwidgets_debugger_refresh_options *options, xxwidgets_debugger_change_mode changes,
+                                                       xxwidgets_debugger_session_error *error)
+{
+    if ((unsigned)changes > XXWIDGETS_DEBUGGER_PRESERVE_CHANGES) return XXWIDGETS_INVALID_ARGUMENT;
+    return refresh_panes(15u, changes, view, session, tid, options, error);
+}
+
 xxwidgets_status xxwidgets_debugger_refresh_session(xxwidgets_debugger *view, const xxwidgets_debugger_session *session, uint64_t tid,
                                                     const xxwidgets_debugger_refresh_options *options, xxwidgets_debugger_session_error *error)
 {
-    return refresh_panes(15u, view, session, tid, options, error);
+    return refresh_panes(15u, XXWIDGETS_DEBUGGER_COMPARE_CHANGES, view, session, tid, options, error);
+}
+
+xxwidgets_status xxwidgets_debugger_refresh_pane_ex(xxwidgets_debugger *view, xxwidgets_debugger_control_id pane, const xxwidgets_debugger_session *session,
+                                                    uint64_t tid, const xxwidgets_debugger_refresh_options *options, xxwidgets_debugger_change_mode changes,
+                                                    xxwidgets_debugger_session_error *error)
+{
+    if ((unsigned)pane > XXWIDGETS_DEBUGGER_CONTROL_STACK || (unsigned)changes > XXWIDGETS_DEBUGGER_PRESERVE_CHANGES)
+        return XXWIDGETS_INVALID_ARGUMENT;
+    return refresh_panes(1u << pane, changes, view, session, tid, options, error);
 }
 
 xxwidgets_status xxwidgets_debugger_refresh_pane(xxwidgets_debugger *view, xxwidgets_debugger_control_id pane, const xxwidgets_debugger_session *session,
                                                  uint64_t tid, const xxwidgets_debugger_refresh_options *options, xxwidgets_debugger_session_error *error)
 {
-    if ((unsigned)pane > XXWIDGETS_DEBUGGER_CONTROL_STACK) return XXWIDGETS_INVALID_ARGUMENT;
-    return refresh_panes(1u << pane, view, session, tid, options, error);
+    return xxwidgets_debugger_refresh_pane_ex(view, pane, session, tid, options, XXWIDGETS_DEBUGGER_COMPARE_CHANGES, error);
 }

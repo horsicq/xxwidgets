@@ -103,6 +103,10 @@ XXWIDGETS_API xxwidgets_status xxwidgets_debugger_format_registers(const xxwidge
 XXWIDGETS_API xxwidgets_status xxwidgets_debugger_registers_set_cpu(xxwidgets_widget *widget, const xxwidgets_debugger_cpu_snapshot *cpu);
 XXWIDGETS_API xxwidgets_status xxwidgets_debugger_set_cpu_registers(xxwidgets_debugger *view, const xxwidgets_debugger_cpu_snapshot *cpu);
 
+/* Return the linear SS:BP (x86) or X29 (ARM64) register address.
+ * This does not imply a valid call frame. A zero return leaves out unchanged. */
+XXWIDGETS_API int xxwidgets_debugger_frame_pointer(const xxwidgets_debugger_cpu_snapshot *cpu, uint64_t *out);
+
 /* Returns 2, 4 or 8 bytes, or zero for an unknown architecture. */
 XXWIDGETS_API size_t xxwidgets_debugger_arch_word_size(xxwidgets_debugger_arch arch);
 

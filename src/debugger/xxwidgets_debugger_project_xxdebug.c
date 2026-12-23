@@ -89,9 +89,12 @@ static void probe_elf(const unsigned char *header, size_t got, int native_availa
 #else
     (void)native_available;
 #endif
-    if (emulator_available && linux_abi && little && x86 && type == 2) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+    int arm64 = bits == 64 && machine == 183;
+    if (emulator_available && linux_abi && little && (x86 || arm64) && type == 2) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
     if (!linux_abi) snprintf(info->message, sizeof(info->message), "This ELF OS ABI is not supported by the Linux debugging backends.");
-    else if (!little || !x86) snprintf(info->message, sizeof(info->message), "This debugger supports little-endian x86 ELF targets only.");
+    else if (!little || (!x86 && !arm64)) snprintf(info->message, sizeof(info->message), "Choose a little-endian x86 or ARM64 ELF target.");
+    else if (arm64 && type == 3) snprintf(info->message, sizeof(info->message), "ARM64 ELF emulation requires ET_EXEC, not ET_DYN.");
+    else if (arm64 && type == 2 && !emulator_available) snprintf(info->message, sizeof(info->message), "ARM64 ELF requires the emulator backend.");
     else if (type == 3) snprintf(info->message, sizeof(info->message), "ELF emulation requires ET_EXEC; PIE/shared images (ET_DYN) need real debugging.");
     else if (type != 2) snprintf(info->message, sizeof(info->message), "Choose an ELF executable; relocatable objects cannot be launched.");
 }

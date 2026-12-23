@@ -231,6 +231,22 @@ XXWIDGETS_API xxwidgets_status xxwidgets_debugger_session_poll(const xxwidgets_d
  */
 XXWIDGETS_API xxwidgets_status xxwidgets_debugger_refresh_pane(xxwidgets_debugger *, xxwidgets_debugger_control_id, const xxwidgets_debugger_session *, uint64_t tid,
                                                                const xxwidgets_debugger_refresh_options *, xxwidgets_debugger_session_error *error);
+/* The original entry points compare with the previous rows. Use RESET
+ * for a new target and PRESERVE for annotation updates or navigation at
+ * the same stop. Only overlapping rows retain their change markers. */
+typedef enum xxwidgets_debugger_change_mode {
+    XXWIDGETS_DEBUGGER_COMPARE_CHANGES,
+    XXWIDGETS_DEBUGGER_RESET_CHANGES,
+    XXWIDGETS_DEBUGGER_PRESERVE_CHANGES
+} xxwidgets_debugger_change_mode;
+
+XXWIDGETS_API xxwidgets_status xxwidgets_debugger_refresh_pane_ex(xxwidgets_debugger *, xxwidgets_debugger_control_id,
+                                                                  const xxwidgets_debugger_session *, uint64_t tid,
+                                                                  const xxwidgets_debugger_refresh_options *, xxwidgets_debugger_change_mode,
+                                                                  xxwidgets_debugger_session_error *error);
+XXWIDGETS_API xxwidgets_status xxwidgets_debugger_refresh_session_ex(xxwidgets_debugger *, const xxwidgets_debugger_session *, uint64_t tid,
+                                                                     const xxwidgets_debugger_refresh_options *, xxwidgets_debugger_change_mode,
+                                                                     xxwidgets_debugger_session_error *error);
 XXWIDGETS_API xxwidgets_status xxwidgets_debugger_refresh_session(xxwidgets_debugger *, const xxwidgets_debugger_session *, uint64_t tid,
                                                                   const xxwidgets_debugger_refresh_options *, xxwidgets_debugger_session_error *error);
 
