@@ -9,6 +9,7 @@ static void free_items(xxwidgets_menu_entry *items, size_t count)
         free(items[i].menu);
         free(items[i].label);
         free(items[i].submenu);
+        free(items[i].tooltip);
     }
     free(items);
 }
@@ -35,6 +36,12 @@ xxwidgets_status xxwidgets_window_set_menu(xxwidgets_widget *window, const xxwid
 
 xxwidgets_status xxwidgets_window_set_menu_ex(xxwidgets_widget *window, const xxwidgets_menu_item *items, size_t count, const char *const *submenus)
 {
+    return xxwidgets_window_set_menu_with_tooltips(window, items, count, submenus, NULL);
+}
+
+xxwidgets_status xxwidgets_window_set_menu_with_tooltips(xxwidgets_widget *window, const xxwidgets_menu_item *items, size_t count,
+                                                        const char *const *submenus, const char *const *tooltips)
+{
     xxwidgets_menu_entry *copy = NULL, *previous;
     size_t previous_count;
     xxwidgets_status status;
@@ -45,6 +52,7 @@ xxwidgets_status xxwidgets_window_set_menu_ex(xxwidgets_widget *window, const xx
         if (!items[i].menu || !*items[i].menu || !xxwidgets_valid_utf8(items[i].menu) || (items[i].label && !xxwidgets_valid_utf8(items[i].label)))
             return XXWIDGETS_INVALID_ARGUMENT;
         if (submenus && submenus[i] && (!*submenus[i] || !xxwidgets_valid_utf8(submenus[i]))) return XXWIDGETS_INVALID_ARGUMENT;
+        if (tooltips && tooltips[i] && !xxwidgets_valid_utf8(tooltips[i])) return XXWIDGETS_INVALID_ARGUMENT;
         if (items[i].label && *items[i].label) {
             if (!items[i].action || (items[i].enabled != 0 && items[i].enabled != 1)) return XXWIDGETS_INVALID_ARGUMENT;
             for (size_t j = 0; j < i; ++j)
@@ -64,7 +72,9 @@ xxwidgets_status xxwidgets_window_set_menu_ex(xxwidgets_widget *window, const xx
             if (submenus && submenus[i]) copy[i].submenu = copy_text(submenus[i]);
             copy[i].menu = copy_text(items[i].menu);
             copy[i].label = copy_text(items[i].label ? items[i].label : "");
-            if (!copy[i].menu || !copy[i].label || (submenus && submenus[i] && !copy[i].submenu)) {
+            const char *hint = tooltips ? tooltips[i] : NULL;
+            if (hint && *hint) copy[i].tooltip = copy_text(hint);
+            if (!copy[i].menu || !copy[i].label || (submenus && submenus[i] && !copy[i].submenu) || (hint && *hint && !copy[i].tooltip)) {
                 free_items(copy, i + 1);
                 return XXWIDGETS_OUT_OF_MEMORY;
             }

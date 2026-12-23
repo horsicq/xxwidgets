@@ -24,6 +24,7 @@
 #include "../codeview/xxwidgets_codeview_internal.h"
 
 #include <gtk/gtk.h>
+#include <xxwidgets/xxwidgets_gtk_shortcut.h>
 #include <math.h>
 #include <limits.h>
 #include <stdint.h>
@@ -1205,6 +1206,16 @@ static int gtk_key_input(GdkEventKey *event, unsigned int *out_key, unsigned int
     return 1;
 }
 
+/* Only translate shortcut events. Keep text input, the IM context and
+ * forwarded keyboard events in the active layout. */
+static int gtk_shortcut_input(GdkEventKey *event, unsigned int *key, unsigned int *mods)
+{
+    if (!(event->state & GDK_CONTROL_MASK) || event->keyval < 128) return gtk_key_input(event, key, mods);
+    GdkEventKey binding = *event;
+    binding.keyval = xxwidgets_gtk_shortcut_key(event);
+    return gtk_key_input(&binding, key, mods);
+}
+
 static void edit_activated(GtkEntry *native, gpointer data)
 {
     xxwidgets_widget *widget = data;
@@ -1241,7 +1252,7 @@ static gboolean debug_match(xxwidgets_widget *widget, GdkEventKey *event, const 
 {
     const char *value = debug_binding(widget, name);
     unsigned int key, mods, expected, mask;
-    if (!*value || !gtk_key_input(event, &key, &mods) || xxwidgets_shortcut_parse(value, &expected, &mask) != XXWIDGETS_OK) return FALSE;
+    if (!*value || !gtk_shortcut_input(event, &key, &mods) || xxwidgets_shortcut_parse(value, &expected, &mask) != XXWIDGETS_OK) return FALSE;
     if (key >= 'a' && key <= 'z') key -= 'a' - 'A';
     return key == expected && mods == mask;
 }
@@ -1288,6 +1299,7 @@ static gboolean debug_navigation_key(xxwidgets_widget *w, GdkEventKey *event)
     else if (!regs && debug_match(w, event, "Back")) xxwidgets_emit(w, XXWIDGETS_EVENT_NAVIGATE_BACK, 0);
     else if ((code || hex) && debug_match(w, event, "Go to PC")) xxwidgets_emit(w, XXWIDGETS_EVENT_GOTO_PC, 0);
     else if ((stack || hex) && debug_match(w, event, "Go to SP")) xxwidgets_emit(w, XXWIDGETS_EVENT_GOTO_SP, 0);
+    else if ((stack || hex) && w->debugger_frame_navigation > 0 && debug_match(w, event, "Go to FP")) xxwidgets_emit(w, XXWIDGETS_EVENT_GOTO_FP, 0);
     else if (hex && debug_match(w, event, "Find in Hex...")) xxwidgets_emit(w, XXWIDGETS_EVENT_HEX_FIND, 0);
     else if (hex && debug_match(w, event, "Next match")) xxwidgets_emit(w, XXWIDGETS_EVENT_HEX_FIND_NEXT, 0);
     else if (hex && debug_match(w, event, "Previous match")) xxwidgets_emit(w, XXWIDGETS_EVENT_HEX_FIND_PREVIOUS, 0);
@@ -1496,6 +1508,7 @@ static void debug_follow_item(GtkWidget *menu, xxwidgets_widget *widget, xxwidge
             title = widget->kind == XXWIDGETS_DEBUGGER_REGISTERS ? XXW_N_("Find register...") : XXW_N_("Go to address...");
             break;
         case XXWIDGETS_EVENT_GOTO_PC: title = XXW_N_("Go to PC"); break;
+        case XXWIDGETS_EVENT_GOTO_FP: title = XXW_N_("Go to FP"); break;
         case XXWIDGETS_EVENT_GOTO_SP: title = XXW_N_("Go to SP"); break;
         case XXWIDGETS_EVENT_NAVIGATE_FORWARD: title = XXW_N_("Forward"); break;
         case XXWIDGETS_EVENT_NAVIGATE_BACK: title = XXW_N_("Back"); break;
@@ -1525,6 +1538,13 @@ static void debug_follow_item(GtkWidget *menu, xxwidgets_widget *widget, xxwidge
     g_object_set_data_full(G_OBJECT(item), "debug-follow", request, g_free);
     g_signal_connect(item, "activate", G_CALLBACK(debug_table_follow), request);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+}
+
+static void debug_stack_pointers(GtkWidget *menu, xxwidgets_widget *widget)
+{
+    debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_SP, 0);
+    if (widget->debugger_frame_navigation)
+        debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_FP, widget->debugger_frame_navigation > 0 ? 0 : -1);
 }
 
 static void debug_address_items(GtkWidget *menu, xxwidgets_widget *widget, int index)
@@ -1609,7 +1629,7 @@ static void gtk_hex_menu(xxwidgets_widget *widget, unsigned int column, guint bu
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_FOLLOW_STACK, offset);
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_ADDRESS, 0);
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_PC, 0);
-        debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_SP, 0);
+        debug_stack_pointers(menu, widget);
         debug_history_items(menu, widget);
         if (widget->debugger_shortcut && widget->debugger_shortcut(widget->debugger_shortcut_data, "Find in Hex...")) {
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_HEX_FIND, widget->hex_size ? 0 : -1);
@@ -2315,7 +2335,7 @@ static gboolean debug_table_popup(GtkWidget *native, gpointer data)
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_FOLLOW_STACK, valid ? widget->value : -1);
             if (widget->kind == XXWIDGETS_DEBUGGER_STACK) {
                 debug_follow_item(menu, widget, XXWIDGETS_EVENT_STACK_SLOT_HEX, widget->value);
-                debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_SP, 0);
+                debug_stack_pointers(menu, widget);
                 debug_history_items(menu, widget);
             }
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_GOTO_ADDRESS, 0);
@@ -3237,7 +3257,7 @@ static gboolean window_shortcut(GtkWidget *native, GdkEventKey *event, gpointer 
         if (xxwidgets_codeview_kind(candidate) && gtk_die_key(focused, event, candidate)) return TRUE;
         if (gtk_canvas_display_key(focused, event, candidate)) return TRUE;
     }
-    if (!gtk_key_input(event, &key, &modifiers)) return FALSE;
+    if (!gtk_shortcut_input(event, &key, &modifiers)) return FALSE;
     return xxwidgets_shortcut_dispatch(data, key, modifiers);
 }
 
@@ -4925,6 +4945,50 @@ static gboolean grid_fit(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
+/* GTK collapses an entry selection when a modal window disables its
+ * owner. Restore it only if the same field and text are still present. */
+typedef struct gtk_entry_selection {
+    GWeakRef entry;
+    gint anchor, cursor;
+    char *text;
+} gtk_entry_selection;
+
+static void free_entry_selection(gpointer data)
+{
+    gtk_entry_selection *saved = data;
+    g_weak_ref_clear(&saved->entry);
+    g_free(saved->text);
+    g_free(saved);
+}
+
+static void remember_entry_selection(GtkWidget *window)
+{
+    GtkWidget *entry = gtk_window_get_focus(GTK_WINDOW(window));
+    gint start, end;
+    if (!GTK_IS_ENTRY(entry) || !gtk_entry_get_visibility(GTK_ENTRY(entry)) ||
+        !gtk_editable_get_selection_bounds(GTK_EDITABLE(entry), &start, &end)) return;
+    gtk_entry_selection *saved = g_new0(gtk_entry_selection, 1);
+    g_weak_ref_init(&saved->entry, G_OBJECT(entry));
+    saved->cursor = gtk_editable_get_position(GTK_EDITABLE(entry));
+    saved->anchor = saved->cursor == start ? end : start;
+    saved->text = g_strdup(gtk_entry_get_text(GTK_ENTRY(entry)));
+    g_object_set_data_full(G_OBJECT(window), "xxwidgets-modal-selection", saved, free_entry_selection);
+}
+
+static void restore_entry_selection(GtkWidget *window)
+{
+    gtk_entry_selection *saved = g_object_steal_data(G_OBJECT(window), "xxwidgets-modal-selection");
+    if (!saved) return;
+    GtkWidget *entry = g_weak_ref_get(&saved->entry);
+    if (entry) {
+        if (gtk_widget_get_toplevel(entry) == window && gtk_widget_is_sensitive(entry) && gtk_widget_get_mapped(entry) &&
+            !strcmp(saved->text, gtk_entry_get_text(GTK_ENTRY(entry))))
+            gtk_editable_select_region(GTK_EDITABLE(entry), saved->anchor, saved->cursor);
+        g_object_unref(entry);
+    }
+    free_entry_selection(saved);
+}
+
 static xxwidgets_status gtk_sync_backend(xxwidgets_widget *widget)
 {
     GtkWidget *native = widget->native;
@@ -5187,7 +5251,10 @@ static xxwidgets_status gtk_sync_backend(xxwidgets_widget *widget)
         state->hex_overview_dragging = 0;
         gtk_grab_remove(state->hex_overview);
     }
+    if (widget->kind == XXWIDGETS_WINDOW && !widget->enabled && widget->app->modal_window && gtk_widget_get_sensitive(state->root))
+        remember_entry_selection(native);
     gtk_widget_set_sensitive(state->root, widget->enabled != 0);
+    if (widget->kind == XXWIDGETS_WINDOW && widget->enabled) restore_entry_selection(native);
     if (widget->kind == XXWIDGETS_WINDOW && (!widget->enabled || !widget->visible)) {
         xxwidgets_widget *child;
         for (child = widget->app->widgets; child; child = child->next)
@@ -5579,6 +5646,10 @@ static xxwidgets_status gtk_window_menu(xxwidgets_widget *window)
             GtkWidget *item = *entry->label ? gtk_menu_item_new_with_label(entry->label) : gtk_separator_menu_item_new();
             if (*entry->label) {
                 gtk_widget_set_sensitive(item, entry->enabled);
+                if (entry->tooltip) {
+                    gtk_widget_set_tooltip_text(item, entry->tooltip);
+                    atk_object_set_description(gtk_widget_get_accessible(item), entry->tooltip);
+                }
                 g_object_set_data(G_OBJECT(item), "xxwidgets-menu-index", GSIZE_TO_POINTER(i));
                 g_signal_connect(item, "activate", G_CALLBACK(gtk_menu_activate), window);
             }

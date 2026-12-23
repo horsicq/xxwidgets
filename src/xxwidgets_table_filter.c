@@ -10,6 +10,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef XXWIDGETS_FILTER_GLIB
+#include <glib.h>
+
+/* A search for a composed character must also find its decomposed form.
+ * Fold before composing to handle expansions such as German sharp s. */
+static char *fold_filter_text(const char *text)
+{
+    char *folded, *normalized;
+    if (!g_utf8_validate(text, -1, NULL)) return NULL;
+    folded = g_utf8_casefold(text, -1);
+    normalized = g_utf8_normalize(folded, -1, G_NORMALIZE_DEFAULT_COMPOSE);
+    g_free(folded);
+    return normalized;
+}
+#endif
+
 int xxwidgets_table_filterable(const xxwidgets_widget *widget)
 {
     return widget && (xxwidgets_binaryviewer_kind(widget) || widget->kind == XXWIDGETS_MEMORY_MAP || widget->kind == XXWIDGETS_TABLE ||
@@ -70,14 +86,43 @@ static void ensure_rows(const xxwidgets_widget *constant)
         return;
     }
     columns = xxwidgets_tabular_column_count(widget);
+#ifdef XXWIDGETS_FILTER_GLIB
+    char **folded = g_new0(char *, widget->table_filter_count);
+    for (column = 0; column < widget->table_filter_count; ++column) {
+        const char *filter = widget->table_filters[column];
+        if (filter && *filter) folded[column] = fold_filter_text(filter);
+    }
+#endif
     for (row = 0; row < widget->item_count; ++row) {
         int keep = 1;
         for (column = 0; keep && column < widget->table_filter_count && column < columns; ++column) {
             const char *filter = widget->table_filters[column];
-            if (filter && filter[0]) keep = contains(xxwidgets_tabular_model_cell(widget, row, column), filter);
+            const char *cell;
+            if (!filter || !*filter) continue;
+            cell = xxwidgets_tabular_model_cell(widget, row, column);
+#ifdef XXWIDGETS_FILTER_GLIB
+            /* Keep the allocation-free comparison for addresses and numbers. */
+            if (folded[column]) {
+                if (g_str_is_ascii(cell)) {
+                    keep = contains(cell, folded[column]);
+                    continue;
+                }
+                char *value = fold_filter_text(cell);
+                if (value) {
+                    keep = strstr(value, folded[column]) != NULL;
+                    g_free(value);
+                    continue;
+                }
+            }
+#endif
+            keep = contains(cell, filter);
         }
         if (keep) widget->table_rows[shown++] = row;
     }
+#ifdef XXWIDGETS_FILTER_GLIB
+    for (column = 0; column < widget->table_filter_count; ++column) g_free(folded[column]);
+    g_free(folded);
+#endif
     widget->table_row_count = shown;
 }
 

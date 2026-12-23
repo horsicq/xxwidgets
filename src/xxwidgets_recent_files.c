@@ -60,7 +60,7 @@ static int recent_same(const char *a, const char *b)
 
 static int recent_valid(const char *path)
 {
-    return path && *path && !strchr(path, '\n') && !strchr(path, '\r');
+    return path && *path && !strchr(path, '\n') && !strchr(path, '\r') && xxwidgets_valid_utf8(path);
 }
 
 static char *recent_copy(const char *text)
@@ -301,7 +301,13 @@ xxwidgets_status xxwidgets_recent_files_load(xxwidgets_recent_files *recent, con
     while (*p && count < recent->limit) {
         char *end = p + strcspn(p, "\r\n"), next = *end;
         *end = 0;
-        if (*p && xxwidgets_valid_utf8(p)) lines[count++] = p;
+        /* Count distinct entries, just as set_all does. Repeated paths at
+         * the top of an older history must not crowd out later files. */
+        if (recent_valid(p)) {
+            size_t i = 0;
+            while (i < count && !recent_same(lines[i], p)) ++i;
+            if (i == count) lines[count++] = p;
+        }
         p = next ? end + 1 : end;
     }
     status = xxwidgets_recent_files_set_all(recent, (const char *const *)lines, count);
@@ -431,18 +437,33 @@ xxwidgets_status xxwidgets_recent_files_default_path(const char *application, ch
  * UTF-8 boundary, the end (the file name) kept. */
 static size_t recent_label(char *out, size_t size, size_t number, const char *path)
 {
-    size_t length = strlen(path), head, tail;
+    size_t length = strlen(path), head = 0, tail = length, chars = 0, basename = 0;
     int prefix = snprintf(out, size, "%zu ", number);
     if (prefix < 0 || (size_t)prefix >= size) return 0;
-    if (length <= 60) {
+    /* Paths have already been validated. Count code points, not bytes,
+     * so non-ASCII names get the same 60-character budget as ASCII. */
+    for (size_t i = 0; i < length; ++i) {
+        if (((unsigned char)path[i] & 0xC0) == 0x80) continue;
+        ++chars;
+        if (path[i] == '/' || path[i] == '\\') basename = chars;
+    }
+    if (chars <= 60) {
         if ((size_t)prefix + length + 1 > size) return 0;
         memcpy(out + prefix, path, length + 1);
         return (size_t)prefix + length + 1;
     }
-    head = 16;
-    while (head && ((unsigned char)path[head] & 0xC0) == 0x80) --head;
-    tail = length - 43;
-    while (tail < length && ((unsigned char)path[tail] & 0xC0) == 0x80) ++tail;
+    /* Leave more room for the file name if it would otherwise be cut. */
+    size_t keep = chars - basename;
+    if (keep < 43) keep = 43;
+    if (keep > 59) keep = 59;
+    for (size_t i = 0; i < 59 - keep; ++i) {
+        ++head;
+        while (((unsigned char)path[head] & 0xC0) == 0x80) ++head;
+    }
+    for (size_t i = 0; i < keep; ++i) {
+        --tail;
+        while (((unsigned char)path[tail] & 0xC0) == 0x80) --tail;
+    }
     if ((size_t)prefix + head + 3 + (length - tail) + 1 > size) return 0;
     memcpy(out + prefix, path, head);
     memcpy(out + prefix + head, "\xE2\x80\xA6", 3); /* … */

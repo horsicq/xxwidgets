@@ -104,8 +104,8 @@ typedef struct trace_state {
     xxwidgets_widget *count_label, *count, *limit_hint, *write_file;
     xxwidgets_widget *path_label, *path, *browse, *format_label, *format;
     xxwidgets_widget *examples, *hint, *error, *start, *cancel;
-    int done, pending, accepted, output_dirty;
-    xxwidgets_status layout_status;
+    int done, pending, accepted;
+    xxwidgets_status event_status;
 } trace_state;
 
 enum {
@@ -144,23 +144,6 @@ static xxwidgets_status trace_layout(trace_state *state)
     return XXWIDGETS_OK;
 }
 
-static void trace_event(xxwidgets_app *app, const xxwidgets_event *event, void *user)
-{
-    trace_state *state = user;
-    (void)app;
-    if (event->widget == state->modal.window && event->type == XXWIDGETS_EVENT_CLOSE) state->done = 1;
-    else if (event->widget == state->modal.window && event->type == XXWIDGETS_EVENT_RESIZE) state->layout_status = trace_layout(state);
-    else if (event->type == XXWIDGETS_EVENT_SHORTCUT) {
-        if (event->value == TRACE_CANCEL) state->done = 1;
-        else state->pending = event->value;
-    } else if (event->type == XXWIDGETS_EVENT_CLICK) {
-        if (event->widget == state->cancel) state->done = 1;
-        else if (event->widget == state->start) state->pending = TRACE_ACCEPT;
-        else if (event->widget == state->browse) state->pending = TRACE_BROWSE;
-        else if (event->widget == state->write_file) state->output_dirty = 1;
-    } else if (event->type == XXWIDGETS_EVENT_CHANGE && event->widget == state->write_file) state->output_dirty = 1;
-}
-
 static xxwidgets_status trace_apply_output(trace_state *state)
 {
     int enabled = 0;
@@ -169,6 +152,29 @@ static xxwidgets_status trace_apply_output(trace_state *state)
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->browse, enabled && xxwidgets_file_dialog_available(state->modal.app));
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->format, enabled);
     return status;
+}
+
+static void trace_event(xxwidgets_app *app, const xxwidgets_event *event, void *user)
+{
+    trace_state *state = user;
+    (void)app;
+    if (state->event_status != XXWIDGETS_OK || state->done) return;
+    if (event->widget == state->modal.window && event->type == XXWIDGETS_EVENT_CLOSE) state->done = 1;
+    else if (event->widget == state->modal.window && event->type == XXWIDGETS_EVENT_RESIZE) state->event_status = trace_layout(state);
+    else if (event->type == XXWIDGETS_EVENT_SHORTCUT) {
+        if (event->value == TRACE_CANCEL) state->done = 1;
+        else state->pending = event->value;
+    } else if ((event->type == XXWIDGETS_EVENT_CHANGE || event->type == XXWIDGETS_EVENT_CLICK) &&
+               event->widget == state->write_file && state->cancel) {
+        /* A Tab already in the same event batch must see the new focus
+         * order before it moves to the output path or skips disabled fields. */
+        state->event_status = trace_apply_output(state);
+        if (state->event_status == XXWIDGETS_OK) state->event_status = xxwidgets_widget_set_text(state->error, "");
+    } else if (event->type == XXWIDGETS_EVENT_CLICK) {
+        if (event->widget == state->cancel) state->done = 1;
+        else if (event->widget == state->start) state->pending = TRACE_ACCEPT;
+        else if (event->widget == state->browse) state->pending = TRACE_BROWSE;
+    }
 }
 
 static int valid_settings(const xxwidgets_debugger_trace_settings *settings)
@@ -275,16 +281,10 @@ xxwidgets_status xxwidgets_debugger_trace_dialog(xxwidgets_widget *owner, xxwidg
     if (status == XXWIDGETS_OK) status = modal_show(&state.modal, state.count, state.start);
     while (status == XXWIDGETS_OK && !state.done && !state.modal.app->quit) {
         status = xxwidgets_app_poll(state.modal.app, 30);
-        if (status == XXWIDGETS_OK) status = state.layout_status;
+        if (status == XXWIDGETS_OK) status = state.event_status;
         if (status != XXWIDGETS_OK || state.done || state.modal.app->quit) break;
         int pending = state.pending;
         state.pending = 0;
-        if (state.output_dirty) {
-            state.output_dirty = 0;
-            status = trace_apply_output(&state);
-            if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_text(state.error, "");
-        }
-        if (status != XXWIDGETS_OK) break;
         if (pending == TRACE_BROWSE && xxwidgets_file_dialog_available(state.modal.app)) {
             char initial[4096], *path = NULL;
             int picked = 0, enabled = 0;

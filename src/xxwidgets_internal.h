@@ -178,7 +178,7 @@ struct xxwidgets_hex_pending_action {
 };
 
 typedef struct xxwidgets_menu_entry {
-    char *menu, *label, *submenu;
+    char *menu, *label, *submenu, *tooltip;
     int action, enabled;
 } xxwidgets_menu_entry;
 
@@ -281,6 +281,7 @@ struct xxwidgets_widget {
     int (*debugger_bookmark_query)(void *, xxwidgets_widget *, int);
     void *debugger_bookmark_data;
     int debugger_target_actions_disabled;
+    int debugger_frame_navigation; /* 0 hidden, -1 unavailable, 1 available. */
     int debugger_navigation; /* Embedded Hex and Disasm context actions. */
     int process_selection; /* Transactional replacement selection hint. */
     char **scan_cells;     /* Escaped cells, row * 4 + column. */

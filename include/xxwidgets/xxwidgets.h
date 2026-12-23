@@ -161,7 +161,8 @@ typedef enum xxwidgets_event_type {
     XXWIDGETS_EVENT_HEX_FIND_NEXT,
     XXWIDGETS_EVENT_HEX_FIND_PREVIOUS,
     XXWIDGETS_EVENT_OPERAND_HEX,
-    XXWIDGETS_EVENT_OPERAND_DISASM
+    XXWIDGETS_EVENT_OPERAND_DISASM,
+    XXWIDGETS_EVENT_GOTO_FP
 } xxwidgets_event_type;
 
 /* Logical text-cell units: native controls scale these to font-sized pixels.
@@ -300,6 +301,11 @@ XXWIDGETS_API xxwidgets_status xxwidgets_window_set_menu(xxwidgets_widget *windo
  * group share a submenu. All titles are copied. */
 XXWIDGETS_API xxwidgets_status xxwidgets_window_set_menu_ex(xxwidgets_widget *window, const xxwidgets_menu_item *items, size_t count,
                                                            const char *const *submenus);
+/* Like set_menu_ex, with an optional parallel array of copied UTF-8
+ * descriptions. NULL and empty strings omit the hint. GTK exposes the
+ * hint as a tooltip and accessible description. Other backends may ignore it. */
+XXWIDGETS_API xxwidgets_status xxwidgets_window_set_menu_with_tooltips(xxwidgets_widget *window, const xxwidgets_menu_item *items, size_t count,
+                                                                     const char *const *submenus, const char *const *tooltips);
 XXWIDGETS_API xxwidgets_status xxwidgets_window_set_menu_item_enabled(xxwidgets_widget *window, int action, int enabled);
 
 /* Opt in to file drops anywhere in the window, including over its controls.
@@ -546,7 +552,8 @@ XXWIDGETS_API const char *xxwidgets_table_cell(const xxwidgets_widget *table, si
 /* Filters of a table: XXWIDGETS_TABLE, the Resources, Imports, Exports,
  * Symbols and Strings viewers, Memory Map, data structures, entropy regions,
  * scan results and processes (other widgets return INVALID_ARGUMENT). Each
- * column has one, a case-insensitive substring entered in a filter row under
+ * column has one, a case-insensitive substring (Unicode case folding and
+ * canonical equivalence in GTK builds, ASCII elsewhere) entered in a row under
  * its title; a row stays when it matches every non-empty filter. Values, events
  * and record getters keep the indexes of all rows; a selection the filters hide
  * is cleared. Typing in a filter emits CHANGE with the column as the value

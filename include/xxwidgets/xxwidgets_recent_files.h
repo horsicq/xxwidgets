@@ -97,7 +97,8 @@ XXWIDGETS_API xxwidgets_status xxwidgets_recent_files_default_path(const char *a
  * is always enough); the entries point into it and into `menu`, so keep both
  * until the menu is set (it copies them). Returns the number of entries:
  * count + 2, or 1 when empty; 0 when items or labels are too small. */
-#define XXWIDGETS_RECENT_FILES_LABELS_SIZE (XXWIDGETS_RECENT_FILES_MAX_LIMIT * 96u + 64u)
+/* Two digits, space, up to 60 UTF-8 code points and the terminating NUL. */
+#define XXWIDGETS_RECENT_FILES_LABELS_SIZE (XXWIDGETS_RECENT_FILES_MAX_LIMIT * (4u + 60u * 4u))
 XXWIDGETS_API size_t xxwidgets_recent_files_menu_items(const xxwidgets_recent_files *recent, const char *menu, int first_action, int clear_action,
                                                        xxwidgets_menu_item *items, size_t capacity, char *labels, size_t labels_size);
 /* The index of a menu action from xxwidgets_recent_files_menu_items, or

@@ -32,6 +32,13 @@ void xxwidgets_debugger_set_target_actions_enabled(xxwidgets_debugger *view, int
     for (size_t i = 0; i < 4; ++i) view->controls[i]->debugger_target_actions_disabled = !enabled;
 }
 
+void xxwidgets_debugger_set_frame_navigation(xxwidgets_debugger *view, int available)
+{
+    if (!view) return;
+    view->controls[XXWIDGETS_DEBUGGER_CONTROL_HEX]->debugger_frame_navigation = available ? 1 : -1;
+    view->controls[XXWIDGETS_DEBUGGER_CONTROL_STACK]->debugger_frame_navigation = available ? 1 : -1;
+}
+
 void xxwidgets_debugger_set_row_query(xxwidgets_debugger *view, xxwidgets_debugger_row_query_fn query, void *context)
 {
     if (!view) return;
