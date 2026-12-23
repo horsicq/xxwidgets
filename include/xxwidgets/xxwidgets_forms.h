@@ -63,6 +63,15 @@ XXWIDGETS_API xxwidgets_status xxwidgets_command_palette(xxwidgets_widget *owner
 XXWIDGETS_API xxwidgets_status xxwidgets_searchable_list(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *, size_t count, int *action,
                                                         int *accepted);
 
+/* Zero-initialize before the first call. On OK, remember the filter and
+ * original item index for reopening the same list. Cancel preserves both. */
+typedef struct xxwidgets_search_state {
+    char filter[1024];
+    size_t index;
+} xxwidgets_search_state;
+XXWIDGETS_API xxwidgets_status xxwidgets_searchable_list_ex(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *, size_t count,
+                                                           int *action, int *accepted, xxwidgets_search_state *state);
+
 /* Graph/image preview with a selectable pixel or a region list. Regions and
  * labels are copied for the modal lifetime. A selection with no regions is a
  * pixel index; with regions it is a region index. Cancel preserves selection. */

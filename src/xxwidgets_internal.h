@@ -162,6 +162,9 @@ struct xxwidgets_app {
     xxwidgets_modal_poll_fn modal_poll;
     void *modal_poll_user;
     int modal_polling;
+    unsigned int modal_cancel_key, modal_cancel_modifiers;
+    xxwidgets_modal_cancel_fn modal_cancel;
+    void *modal_cancel_user;
     xxwidgets_widget *display_capture_widget;
     xxwidgets_font_options font_options;
     xxwidgets_disasm_options disasm_options;
@@ -277,6 +280,7 @@ struct xxwidgets_widget {
     void *debugger_register_data;
     int (*debugger_bookmark_query)(void *, xxwidgets_widget *, int);
     void *debugger_bookmark_data;
+    int debugger_target_actions_disabled;
     int debugger_navigation; /* Embedded Hex and Disasm context actions. */
     int process_selection; /* Transactional replacement selection hint. */
     char **scan_cells;     /* Escaped cells, row * 4 + column. */

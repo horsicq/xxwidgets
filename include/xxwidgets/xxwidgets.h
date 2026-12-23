@@ -257,6 +257,14 @@ typedef struct xxwidgets_shortcut {
 /* Parse a sequence without installing it. Empty bindings have key 0. */
 XXWIDGETS_API xxwidgets_status xxwidgets_shortcut_parse(const char *sequence, unsigned int *key, unsigned int *modifiers);
 
+/* Optional fallback shortcut for library modal windows. Local bindings win.
+ * The callback should only record the request. The active dialog receives
+ * CLOSE (Cancel) and its owner can act after the modal call returns.
+ * A NULL callback removes the binding. Native OS dialogs are excluded. */
+typedef void (*xxwidgets_modal_cancel_fn)(void *user);
+XXWIDGETS_API xxwidgets_status xxwidgets_app_set_modal_cancel_shortcut(xxwidgets_app *app, const char *sequence,
+                                                                     xxwidgets_modal_cancel_fn notify, void *user);
+
 /* Replace a window's shortcuts from a list. Sequences are parsed; empty
  * sequences disable an entry, NULL/count 0 clears the list. Invalid/duplicate
  * combinations leave the previous list intact. Input emits SHORTCUT on the

@@ -1270,6 +1270,17 @@ static gboolean debug_navigation_key(xxwidgets_widget *w, GdkEventKey *event)
     if (!w->debugger_navigation || !xxwidgets_focusable(w)) return FALSE;
     gboolean regs = w->kind == XXWIDGETS_DEBUGGER_REGISTERS, code = w->kind == XXWIDGETS_DEBUGGER_DISASM;
     gboolean hex = w->kind == XXWIDGETS_HEXVIEW, stack = w->kind == XXWIDGETS_DEBUGGER_STACK;
+    if (hex) {
+        for (unsigned int i = 0; i < G_N_ELEMENTS(debug_hex_copy_names); ++i) {
+            if (!debug_match(w, event, debug_hex_copy_names[i])) continue;
+            char *text = debug_hex_copy_text(w, i);
+            if (!text) return FALSE;
+            gtk_clipboard_set_text(gtk_widget_get_clipboard(w->native, GDK_SELECTION_CLIPBOARD), text, -1);
+            g_free(text);
+            return TRUE;
+        }
+    }
+    if (w->debugger_target_actions_disabled) return FALSE;
     int index = w->value;
     if (hex) index = w->hex_selection_length && w->hex_selection <= G_MAXINT ? (int)w->hex_selection : -1;
     if (debug_match(w, event, regs ? "Find register..." : "Go to address...")) xxwidgets_emit(w, XXWIDGETS_EVENT_GOTO_ADDRESS, 0);
@@ -1301,17 +1312,7 @@ static gboolean debug_navigation_key(xxwidgets_widget *w, GdkEventKey *event)
     else if (!code && debug_match(w, event, "Follow in Disasm")) xxwidgets_emit(w, XXWIDGETS_EVENT_FOLLOW_DISASM, index);
     else if (!code && debug_match(w, event, "Follow in Stack")) xxwidgets_emit(w, XXWIDGETS_EVENT_FOLLOW_STACK, index);
     else if (stack && debug_match(w, event, "Show stack slot in Hex")) xxwidgets_emit(w, XXWIDGETS_EVENT_STACK_SLOT_HEX, index);
-    else if (hex) {
-        for (unsigned int i = 0; i < G_N_ELEMENTS(debug_hex_copy_names); ++i) {
-            if (!debug_match(w, event, debug_hex_copy_names[i])) continue;
-            char *text = debug_hex_copy_text(w, i);
-            if (!text) return FALSE;
-            gtk_clipboard_set_text(gtk_widget_get_clipboard(w->native, GDK_SELECTION_CLIPBOARD), text, -1);
-            g_free(text);
-            return TRUE;
-        }
-        return FALSE;
-    } else return FALSE;
+    else return FALSE;
     return TRUE;
 }
 
@@ -1479,7 +1480,7 @@ static void debug_table_follow(GtkMenuItem *item, gpointer data)
     debug_follow_request *request = data;
     xxwidgets_widget *widget = request->widget;
     (void)item;
-    if (xxwidgets_row_revision(widget) == request->revision && xxwidgets_focusable(widget))
+    if (!widget->debugger_target_actions_disabled && xxwidgets_row_revision(widget) == request->revision && xxwidgets_focusable(widget))
         xxwidgets_emit(widget, request->type, request->index);
 }
 
@@ -1520,7 +1521,7 @@ static void debug_follow_item(GtkWidget *menu, xxwidgets_widget *widget, xxwidge
     GtkWidget *item = debug_menu_item(widget, title);
     debug_follow_request *request = g_new(debug_follow_request, 1);
     *request = (debug_follow_request){widget, xxwidgets_row_revision(widget), index, type};
-    gtk_widget_set_sensitive(item, index >= 0);
+    gtk_widget_set_sensitive(item, index >= 0 && !widget->debugger_target_actions_disabled);
     g_object_set_data_full(G_OBJECT(item), "debug-follow", request, g_free);
     g_signal_connect(item, "activate", G_CALLBACK(debug_table_follow), request);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
@@ -2245,6 +2246,21 @@ static char *debug_value_block(xxwidgets_widget *widget, gboolean changed_only)
     return g_string_free(all, FALSE);
 }
 
+static gboolean debug_scalar_value(const char *value)
+{
+    const char *digits = value && g_ascii_strncasecmp(value, "0x", 2) == 0 ? value + 2 : value;
+    return digits && *digits && strlen(digits) <= 16 && strspn(digits, "0123456789abcdefABCDEF") == strlen(digits);
+}
+
+/* Both entry points must consult the controller about the current stop and
+ * the selected word. The event opens the editor, including for +/- previews. */
+static int debug_edit_row(xxwidgets_widget *widget, const char *value)
+{
+    int row = widget->value;
+    if (widget->debugger_target_actions_disabled || row < 0 || !widget->debugger_row_query || !debug_scalar_value(value)) return -1;
+    return widget->debugger_row_query(widget->debugger_row_data, widget, row) ? row : -1;
+}
+
 static gboolean debug_table_popup(GtkWidget *native, gpointer data)
 {
     xxwidgets_widget *widget = data;
@@ -2278,13 +2294,12 @@ static gboolean debug_table_popup(GtkWidget *native, gpointer data)
         }
     } else {
         char *value = debug_table_text(GTK_TREE_VIEW(native), 2, FALSE);
-        const char *digits = value && g_ascii_strncasecmp(value, "0x", 2) == 0 ? value + 2 : value;
-        gboolean valid = digits && *digits && strlen(digits) <= 16 && strspn(digits, "0123456789abcdefABCDEF") == strlen(digits);
+        gboolean valid = debug_scalar_value(value);
         if (widget->debugger_navigation) {
             char *key = debug_table_text(GTK_TREE_VIEW(native), 1, FALSE);
             debug_number_menu(widget, menu, key, value);
             if (widget->debugger_row_query) {
-                int row = valid && widget->debugger_row_query(widget->debugger_row_data, widget, widget->value) ? widget->value : -1;
+                int row = debug_edit_row(widget, value);
                 debug_follow_item(menu, widget, XXWIDGETS_EVENT_EDIT_VALUE, row);
                 debug_follow_item(menu, widget, XXWIDGETS_EVENT_INCREMENT_VALUE, row);
                 debug_follow_item(menu, widget, XXWIDGETS_EVENT_DECREMENT_VALUE, row);
@@ -2364,6 +2379,22 @@ static gboolean debug_table_key(GtkWidget *native, GdkEventKey *event, gpointer 
     if (debug_navigation_key(data, event)) return TRUE;
     if (event->keyval == GDK_KEY_Menu || debug_match(data, event, "Context menu")) return debug_table_popup(native, data);
     xxwidgets_widget *widget = data;
+    if ((widget->kind == XXWIDGETS_DEBUGGER_REGISTERS || widget->kind == XXWIDGETS_DEBUGGER_STACK) &&
+        widget->debugger_navigation && widget->debugger_row_query && xxwidgets_focusable(widget)) {
+        static const struct {
+            const char *name;
+            xxwidgets_event_type type;
+        } edits[] = {{"Edit value...", XXWIDGETS_EVENT_EDIT_VALUE}, {"Increment", XXWIDGETS_EVENT_INCREMENT_VALUE},
+                     {"Decrement", XXWIDGETS_EVENT_DECREMENT_VALUE}};
+        for (size_t i = 0; i < G_N_ELEMENTS(edits); ++i) {
+            if (!debug_match(widget, event, edits[i].name)) continue;
+            char *raw = debug_table_text(GTK_TREE_VIEW(native), 2, FALSE);
+            int row = debug_edit_row(widget, raw);
+            g_free(raw);
+            if (row >= 0) xxwidgets_emit(widget, edits[i].type, row);
+            return TRUE;
+        }
+    }
     if (widget->kind == XXWIDGETS_DEBUGGER_DISASM) {
         for (unsigned int i = 0; i < G_N_ELEMENTS(debug_code_copy_names); ++i) {
             if (!debug_match(widget, event, debug_code_copy_names[i])) continue;

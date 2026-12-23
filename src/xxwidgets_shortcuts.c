@@ -192,6 +192,19 @@ xxwidgets_status xxwidgets_window_set_shortcut_filter(xxwidgets_widget *window, 
     return XXWIDGETS_OK;
 }
 
+xxwidgets_status xxwidgets_app_set_modal_cancel_shortcut(xxwidgets_app *app, const char *sequence, xxwidgets_modal_cancel_fn notify, void *user)
+{
+    unsigned int key = 0, modifiers = 0;
+    if (!app) return XXWIDGETS_INVALID_ARGUMENT;
+    if (notify && (!sequence || xxwidgets_shortcut_parse(sequence, &key, &modifiers) != XXWIDGETS_OK || !key))
+        return XXWIDGETS_INVALID_ARGUMENT;
+    app->modal_cancel_key = key;
+    app->modal_cancel_modifiers = modifiers;
+    app->modal_cancel = notify;
+    app->modal_cancel_user = notify ? user : NULL;
+    return XXWIDGETS_OK;
+}
+
 int xxwidgets_shortcut_dispatch(xxwidgets_widget *window, unsigned int key, unsigned int modifiers)
 {
     if (!window || window->kind != XXWIDGETS_WINDOW || !window->visible || !window->enabled || window->app->quit || window->app->syncing ||
@@ -206,6 +219,12 @@ int xxwidgets_shortcut_dispatch(xxwidgets_widget *window, unsigned int key, unsi
             xxwidgets_emit(window, XXWIDGETS_EVENT_SHORTCUT, action);
             return 1;
         }
+    }
+    xxwidgets_app *app = window->app;
+    if (app->modal_window == window && app->modal_cancel && key == app->modal_cancel_key && modifiers == app->modal_cancel_modifiers) {
+        app->modal_cancel(app->modal_cancel_user);
+        if (app->modal_window == window) xxwidgets_emit(window, XXWIDGETS_EVENT_CLOSE, 0);
+        return 1;
     }
     return 0;
 }

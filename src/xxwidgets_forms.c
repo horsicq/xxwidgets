@@ -528,7 +528,8 @@ finish:
     return status;
 }
 
-static xxwidgets_status searchable_dialog(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *items, size_t count, int *action, int *accepted, int commands)
+static xxwidgets_status searchable_dialog(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *items, size_t count, int *action, int *accepted,
+                                            int commands, xxwidgets_search_state *state)
 {
     form_modal modal = {0};
     xxwidgets_status status;
@@ -536,9 +537,13 @@ static xxwidgets_status searchable_dialog(xxwidgets_widget *owner, const char *t
     xxwidgets_widget *summary = NULL;
     char(*labels)[512] = NULL;
     size_t *mapping = NULL, visible = 0;
+    char filter[1024] = "";
+    size_t selected_index = 0;
+    int restore = state != NULL;
     int selected_action = 0, commit = 0;
     if (accepted) *accepted = 0;
     if (!accepted || !action || (!items && count) || count > 4096 || !owner_valid(owner, title, 22)) return XXWIDGETS_INVALID_ARGUMENT;
+    if (state && (!memchr(state->filter, 0, sizeof(state->filter)) || !xxwidgets_valid_utf8(state->filter))) return XXWIDGETS_INVALID_ARGUMENT;
     for (size_t i = 0; i < count; ++i)
         if (!items[i].label || !xxwidgets_valid_utf8(items[i].label) || (items[i].detail && !xxwidgets_valid_utf8(items[i].detail)) ||
             (items[i].shortcut && !xxwidgets_valid_utf8(items[i].shortcut)))
@@ -552,7 +557,7 @@ static xxwidgets_status searchable_dialog(xxwidgets_widget *owner, const char *t
     }
     int width = form_width(owner);
     status = modal_begin(&modal, owner, title, width, 22);
-    if (status == XXWIDGETS_OK) status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_EDIT, "", (xxwidgets_rect){2, 1, width - 4, 1}, &modal.filter);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_EDIT, state ? state->filter : "", (xxwidgets_rect){2, 1, width - 4, 1}, &modal.filter);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_TREEVIEW, "", (xxwidgets_rect){2, 3, width - 4, 15}, &modal.list);
     if (status == XXWIDGETS_OK)
         status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_BUTTON, commands ? XXW_TR(modal.app, "Run") : XXW_TR(modal.app, "OK"), (xxwidgets_rect){width - 26, 20, 10, 1}, &modal.ok);
@@ -564,7 +569,7 @@ static xxwidgets_status searchable_dialog(xxwidgets_widget *owner, const char *t
     modal.filter_changed = 1;
     while (status == XXWIDGETS_OK && !modal.done && !modal.app->quit) {
         if (modal.filter_changed) {
-            char filter[1024];
+            int initial = 0;
             modal.filter_changed = 0;
             status = xxwidgets_widget_get_text(modal.filter, filter, sizeof(filter), NULL);
             if (status == XXWIDGETS_BUFFER_TOO_SMALL) {
@@ -581,10 +586,12 @@ static xxwidgets_status searchable_dialog(xxwidgets_widget *owner, const char *t
                         snprintf(labels[visible], sizeof(labels[visible]), "%s  |  %s", items[i].label, items[i].shortcut);
                         nodes[visible].text = labels[visible];
                     }
+                    if (restore && i == state->index) initial = (int)visible;
                     mapping[visible++] = i;
                 }
+            restore = 0;
             status = xxwidgets_treeview_set_nodes(modal.list, nodes, visible);
-            if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(modal.list, visible ? 0 : -1);
+            if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(modal.list, visible ? initial : -1);
             if (status == XXWIDGETS_OK && summary) {
                 char text[64];
                 snprintf(text, sizeof(text), "%zu / %zu", visible, count);
@@ -602,7 +609,8 @@ static xxwidgets_status searchable_dialog(xxwidgets_widget *owner, const char *t
             modal.pending = 0;
             status = xxwidgets_widget_get_value(modal.list, &value);
             if (status == XXWIDGETS_OK && value >= 0 && (size_t)value < visible) {
-                selected_action = items[mapping[value]].action;
+                selected_index = mapping[value];
+                selected_action = items[selected_index].action;
                 commit = 1;
                 modal.done = 1;
             }
@@ -614,6 +622,10 @@ finish:
     free(labels);
     free(mapping);
     if (status == XXWIDGETS_OK && commit) {
+        if (state) {
+            strcpy(state->filter, filter);
+            state->index = selected_index;
+        }
         *action = selected_action;
         *accepted = 1;
     }
@@ -622,12 +634,18 @@ finish:
 
 xxwidgets_status xxwidgets_command_palette(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *items, size_t count, int *action, int *accepted)
 {
-    return searchable_dialog(owner, title, items, count, action, accepted, 1);
+    return searchable_dialog(owner, title, items, count, action, accepted, 1, NULL);
 }
 
 xxwidgets_status xxwidgets_searchable_list(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *items, size_t count, int *action, int *accepted)
 {
-    return searchable_dialog(owner, title, items, count, action, accepted, 0);
+    return searchable_dialog(owner, title, items, count, action, accepted, 0, NULL);
+}
+
+xxwidgets_status xxwidgets_searchable_list_ex(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *items, size_t count,
+                                                int *action, int *accepted, xxwidgets_search_state *state)
+{
+    return searchable_dialog(owner, title, items, count, action, accepted, 0, state);
 }
 
 xxwidgets_status xxwidgets_canvas_dialog(xxwidgets_widget *owner, const char *title, const uint32_t *pixels, unsigned width, unsigned height,

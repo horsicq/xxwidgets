@@ -799,6 +799,45 @@ static long long tui_label_cells(const char *label)
     return cells;
 }
 
+/* At the left edge, prioritize instructions and values over auxiliary
+ * columns. Panning always operates on the original, full-width rows. */
+static int tui_compact_debugger(const xxwidgets_widget *widget)
+{
+    int width = widget->rect.width;
+    switch (widget->kind) {
+        case XXWIDGETS_DEBUGGER_DISASM: return width < 42 + (int)xxwidgets_tabular_column_width(widget, 2);
+        case XXWIDGETS_DEBUGGER_REGISTERS: return width < 32;
+        case XXWIDGETS_DEBUGGER_STACK: return width < 42;
+        default: return 0;
+    }
+}
+
+static void tui_debugger_line(tui_state *state, xxwidgets_widget *widget, tui_clip clip, long long x, long long y, size_t item, unsigned char style)
+{
+    int header = item == SIZE_MAX;
+    int disasm = widget->kind == XXWIDGETS_DEBUGGER_DISASM;
+    int registers = widget->kind == XXWIDGETS_DEBUGGER_REGISTERS;
+    int key_start = registers ? 3 : 4;
+    int width = widget->rect.width - key_start - 1 - (disasm ? 12 : 16);
+    int limit = registers ? 8 : disasm ? 19 : 18;
+    if (width > limit) width = limit;
+    if (width < 2) width = 2;
+    if (!header) tui_text(state, clip, x + 1, y, xxwidgets_tabular_cell(widget, item, 0), style, 0);
+    long long left = x + key_start;
+    tui_clip key = clip;
+    if (key.right > left + width) key.right = left + width;
+    const char *label = header ? xxwidgets_tabular_column_title(widget, 1) : xxwidgets_tabular_cell(widget, item, 1);
+    /* Addresses are ASCII. Mark omitted high digits explicitly. */
+    if (!header && !registers && strlen(label) > (size_t)width) {
+        tui_put(state, key, left++, y, 0x2026, style);
+        label += strlen(label) - (size_t)width + 1;
+    }
+    tui_text(state, key, left, y, label, style, TUI_TEXT_ELLIPSIS);
+    size_t column = disasm ? 3 : 2;
+    const char *value = header ? xxwidgets_tabular_column_title(widget, column) : xxwidgets_tabular_cell(widget, item, column);
+    tui_text(state, clip, x + key_start + 1 + width, y, value, style, TUI_TEXT_ELLIPSIS);
+}
+
 static void tui_control(tui_state *state, xxwidgets_widget *widget, tui_clip client)
 {
     long long x = client.left + widget->rect.x, y = client.top + widget->rect.y;
@@ -944,6 +983,7 @@ static void tui_control(tui_state *state, xxwidgets_widget *widget, tui_clip cli
             int header_rows = widget->kind == XXWIDGETS_ARCHIVEBROWSER ? 2 : (xxwidgets_tabular_kind(widget)) ? (tui_filter_row(widget) ? 2 : 1) : 0;
             int row_height = widget->rect.height - header_rows;
             tui_hexview *hexview = (tui_hexview *)widget->platform;
+            int compact_debugger = tui_compact_debugger(widget) && !tui_filter_row(widget) && (!hexview || !hexview->horizontal);
             if (widget->kind == XXWIDGETS_HEXVIEW) {
                 (void)xxwidgets_hexview_get_editable(widget, &hex_editable);
                 (void)xxwidgets_hexview_get_cursor(widget, &byte_cursor, &cursor_nibble);
@@ -983,6 +1023,10 @@ static void tui_control(tui_state *state, xxwidgets_widget *widget, tui_clip cli
                 header_clip.bottom = y + 1;
                 header_clip = tui_intersect(clip, header_clip);
                 tui_fill(state, header_clip, TUI_TITLE);
+                if (compact_debugger) {
+                    tui_debugger_line(state, widget, header_clip, x, y, SIZE_MAX, TUI_TITLE);
+                    column_count = 0;
+                }
                 for (column = 0; column < column_count; ++column) {
                     size_t width = xxwidgets_tabular_column_width(widget, column);
                     tui_clip cell_clip = header_clip;
@@ -1178,6 +1222,8 @@ static void tui_control(tui_state *state, xxwidgets_widget *widget, tui_clip cli
                         tui_put(state, clip, cell_x + (long long)width, row, '|', item_style);
                         cell_x += (long long)width + 1;
                     }
+                } else if (compact_debugger) {
+                    tui_debugger_line(state, widget, clip, x, row, item, item_style);
                 } else if (widget->kind == XXWIDGETS_MEMORY_MAP && widget->memory_map_compact) {
                     long long cell_x = x + 1 - (long long)(hexview ? hexview->horizontal : 0);
                     for (size_t column = 0; column < 4; ++column) {
