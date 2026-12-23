@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>. SPDX-License-Identifier: MIT */
 #include "xxwidgets/xxwidgets_debugger_session.h"
-#include "xxwidgets/xxwidgets_disasm.h"
 #include "xxwidgets_debugger_columns.h"
 
 #include <inttypes.h>
@@ -14,6 +13,13 @@
 static int session_valid(const xxwidgets_debugger_session *session)
 {
     return session && session->ops && session->ops->abi_version >= XXWIDGETS_DEBUGGER_SESSION_ABI_LEGACY && session->ops->abi_version <= XXWIDGETS_DEBUGGER_SESSION_ABI;
+}
+
+uint64_t xxwidgets_debugger_session_range_end(const xxwidgets_debugger_session *session, uint64_t address, int code)
+{
+    if (!session_valid(session) || session->ops->abi_version < 8 || !session->ops->range_end) return 0;
+    uint64_t end = session->ops->range_end(session->context, address, !!code);
+    return end > address ? end : 0;
 }
 
 static int range_valid(uint64_t address, size_t size)
@@ -445,7 +451,7 @@ static void mark_register_changes(xxwidgets_debugger *view, debugger_snapshot *s
     }
 }
 
-static void read_instructions(debugger_snapshot *snapshot, const xxwidgets_debugger_session *session, uint64_t tid, uint64_t address, uint64_t pc, size_t count,
+static void read_instructions(debugger_snapshot *snapshot, const xxwidgets_debugger_session *session, uint64_t tid, uint64_t address, uint64_t pc, uint64_t end, size_t count,
                               const xxwidgets_debugger_session_breakpoint *breakpoints, size_t breakpoint_count)
 {
     size_t i;
@@ -456,17 +462,22 @@ static void read_instructions(debugger_snapshot *snapshot, const xxwidgets_debug
         xxwidgets_status status;
         int provider_failure;
         xxwidgets_debugger_instruction *row = &snapshot->instructions[i];
+        if (end && address >= end) break;
         status = session_decode_impl(session, tid, address, snapshot->instruction_text[i], DEBUGGER_INSTRUCTION_TEXT, &length, &provider_failure);
         if (status != XXWIDGETS_OK) {
             debugger_error(snapshot, XXWIDGETS_DEBUGGER_CONTROL_DISASM, provider_failure ? session : NULL, status, i, count);
             break;
         }
-        status = session_read_impl(session, address, bytes, length, &got, &provider_failure);
-        if (status != XXWIDGETS_OK || got != length) debugger_error(snapshot, XXWIDGETS_DEBUGGER_CONTROL_DISASM, provider_failure ? session : NULL, status, got, length);
-        for (j = 0; j < length; ++j) {
+        /* IA-64 slots share a physical bundle. A logical IP delta is not a byte count. */
+        int bundle = snapshot->profile && snapshot->profile->arch == XXWIDGETS_DEBUGGER_ARCH_IA64;
+        size_t byte_count = bundle ? 16u : length;
+        uint64_t start = bundle ? address & ~UINT64_C(15) : address;
+        status = session_read_impl(session, start, bytes, byte_count, &got, &provider_failure);
+        if (status != XXWIDGETS_OK || got != byte_count) debugger_error(snapshot, XXWIDGETS_DEBUGGER_CONTROL_DISASM, provider_failure ? session : NULL, status, got, byte_count);
+        for (j = 0; j < byte_count; ++j) {
             char *at = snapshot->instruction_bytes[i] + j * 3u;
-            if (j < got) snprintf(at, 4u, "%02X%s", (unsigned)bytes[j], j + 1u < length ? " " : "");
-            else snprintf(at, 4u, "??%s", j + 1u < length ? " " : "");
+            if (j < got) snprintf(at, 4u, "%02X%s", (unsigned)bytes[j], j + 1u < byte_count ? " " : "");
+            else snprintf(at, 4u, "??%s", j + 1u < byte_count ? " " : "");
         }
         row->address = address;
         row->bytes = snapshot->instruction_bytes[i];
@@ -510,6 +521,9 @@ static void read_stack(xxwidgets_widget *table, debugger_snapshot *snapshot, con
 {
     size_t word_size = snapshot->profile->word_size;
     count = xxwidgets_debugger_stack_window(&target->cpu, address, count);
+    uint64_t end = xxwidgets_debugger_session_range_end(session, address, 0);
+    if (end && word_size && (end - address) / word_size < count) count = (size_t)((end - address) / word_size);
+    if (!count) return; /* Empty stack at the end of local store. */
     size_t size = count * word_size, got = 0, i;
     xxwidgets_status status;
     int provider_failure;
@@ -560,7 +574,7 @@ static void read_stack(xxwidgets_widget *table, debugger_snapshot *snapshot, con
     }
 }
 
-static xxwidgets_status apply_snapshot(xxwidgets_debugger *view, const debugger_snapshot *snapshot, xxwidgets_debugger_arch arch)
+static xxwidgets_status apply_snapshot(xxwidgets_debugger *view, const debugger_snapshot *snapshot)
 {
     xxwidgets_status status = XXWIDGETS_OK;
     unsigned pane;
@@ -568,8 +582,8 @@ static xxwidgets_status apply_snapshot(xxwidgets_debugger *view, const debugger_
         if (!snapshot->enabled[pane]) continue;
         switch (pane) {
             case XXWIDGETS_DEBUGGER_CONTROL_DISASM:
-                status = xxwidgets_disasm_set_instructions(xxwidgets_debugger_control(view, XXWIDGETS_DEBUGGER_CONTROL_DISASM),
-                    snapshot->instructions, snapshot->instruction_count, arch == XXWIDGETS_DEBUGGER_ARCH_ARM32 || arch == XXWIDGETS_DEBUGGER_ARCH_ARM64);
+                status = xxwidgets_debugger_set_profile_rows(xxwidgets_debugger_control(view, XXWIDGETS_DEBUGGER_CONTROL_DISASM),
+                    XXWIDGETS_DEBUGGER_DISASM, snapshot->instructions, snapshot->instruction_count, NULL, snapshot->profile, snapshot->big_endian);
                 break;
             case XXWIDGETS_DEBUGGER_CONTROL_REGISTERS:
                 status = xxwidgets_debugger_set_profile_rows(xxwidgets_debugger_control(view, XXWIDGETS_DEBUGGER_CONTROL_REGISTERS),
@@ -686,8 +700,14 @@ static xxwidgets_status refresh_panes(unsigned mask, xxwidgets_debugger_change_m
             if (status != XXWIDGETS_BUFFER_TOO_SMALL) breakpoint_count = 0;
         }
     }
+    /* A method or image can end before the last requested row. */
+    uint64_t code_end = enabled[XXWIDGETS_DEBUGGER_CONTROL_DISASM] ?
+        xxwidgets_debugger_session_range_end(session, disassembly_address, 1) : 0;
+    uint64_t memory_end = enabled[XXWIDGETS_DEBUGGER_CONTROL_HEX] ?
+        xxwidgets_debugger_session_range_end(session, memory_address, 0) : 0;
+    if (memory_end && memory_end - memory_address < memory_size) memory_size = (size_t)(memory_end - memory_address);
     if (enabled[XXWIDGETS_DEBUGGER_CONTROL_DISASM])
-        read_instructions(snapshot, session, tid, disassembly_address, target.pc, instruction_count, breakpoints, breakpoint_count);
+        read_instructions(snapshot, session, tid, disassembly_address, target.pc, code_end, instruction_count, breakpoints, breakpoint_count);
     if (enabled[XXWIDGETS_DEBUGGER_CONTROL_HEX]) read_memory(snapshot, session, memory_address, memory_size);
     if (enabled[XXWIDGETS_DEBUGGER_CONTROL_STACK]) {
         xxwidgets_widget *table = xxwidgets_debugger_control(view, XXWIDGETS_DEBUGGER_CONTROL_STACK);
@@ -712,7 +732,7 @@ static xxwidgets_status refresh_panes(unsigned mask, xxwidgets_debugger_change_m
         }
     }
     if (error) *error = snapshot->first_error;
-    display_status = apply_snapshot(view, snapshot, target.cpu.arch);
+    display_status = apply_snapshot(view, snapshot);
     if (display_status == XXWIDGETS_OK) display_status = snapshot->first_error.status;
     free(snapshot);
     return display_status;

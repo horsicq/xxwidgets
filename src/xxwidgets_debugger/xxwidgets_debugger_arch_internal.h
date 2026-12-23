@@ -14,7 +14,9 @@ typedef struct xxwidgets_debugger_field {
     unsigned shift, mask;
 } xxwidgets_debugger_field;
 xxwidgets_status xxwidgets_debugger_add_fields(xxwidgets_debugger_register_rows *rows, uint64_t value,
-                                              const xxwidgets_debugger_field *fields, size_t count);
+                                              xxwidgets_debugger_arch arch);
+const char *xxwidgets_debugger_x86_alias(unsigned index, unsigned bits, unsigned shift);
+int xxwidgets_debugger_x86_gpr(const char *name, xxwidgets_debugger_gpr *out);
 xxwidgets_status xxwidgets_debugger_format_x86(const xxwidgets_debugger_cpu_snapshot *cpu, xxwidgets_debugger_register_rows *rows);
 xxwidgets_status xxwidgets_debugger_format_m68k(const xxwidgets_debugger_m68k_state *state, xxwidgets_debugger_register_rows *rows);
 xxwidgets_status xxwidgets_debugger_format_arm32(const xxwidgets_debugger_arm32_state *state, xxwidgets_debugger_register_rows *rows);

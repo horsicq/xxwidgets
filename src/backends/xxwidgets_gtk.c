@@ -25,6 +25,7 @@
 
 #include <gtk/gtk.h>
 #include <xxwidgets/xxwidgets_gtk_shortcut.h>
+#include <xxwidgets/xxwidgets_debugger_arch.h>
 #include <math.h>
 #include <limits.h>
 #include <stdint.h>
@@ -2054,9 +2055,14 @@ static char *debug_flag_tip(xxwidgets_widget *widget, const char *name)
         {"EL", XXW_N_("Exception level")}, {"SPSel", XXW_N_("Stack pointer selection")}
     };
     if (!name) return NULL;
-    gboolean arm = !strcmp(name, "CPSR");
-    gboolean summary = arm || !strcmp(name, "RFLAGS") || !strcmp(name, "EFLAGS") || !strcmp(name, "FLAGS");
+    const xxwidgets_debugger_view_profile *profile = xxwidgets_debugger_table_profile(widget, NULL);
+    gboolean m68k = profile && profile->arch == XXWIDGETS_DEBUGGER_ARCH_M68K;
+    gboolean summary = (m68k && !strcmp(name, "SR")) || !strcmp(name, "CPSR") || !strcmp(name, "RFLAGS") || !strcmp(name, "EFLAGS") || !strcmp(name, "FLAGS");
     if (!summary) {
+        if (m68k && !strcmp(name, "T")) return g_strdup(XXW_TR(widget->app, "T — Trace"));
+        if (m68k && !strcmp(name, "S")) return g_strdup(XXW_TR(widget->app, "S — Supervisor"));
+        if (m68k && !strcmp(name, "IPL")) return g_strdup(XXW_TR(widget->app, "IPL — Interrupt priority mask"));
+        if (m68k && !strcmp(name, "X")) return g_strdup(XXW_TR(widget->app, "X — Extend"));
         for (size_t i = 0; i < G_N_ELEMENTS(fields); ++i)
             if (!strcmp(fields[i].name, name)) return g_strdup_printf("%s — %s", name, XXW_TR(widget->app, fields[i].description));
         return NULL;
@@ -2065,6 +2071,14 @@ static char *debug_flag_tip(xxwidgets_widget *widget, const char *name)
     unsigned count = 0;
     for (size_t row = 0; row < widget->item_count; ++row) {
         const char *key = xxwidgets_debugger_table_cell(widget, row, 1);
+        if (profile) {
+            xxwidgets_debugger_register_info info;
+            xxwidgets_debugger_register reg;
+            if (xxwidgets_debugger_registers_get_row(widget, row, &reg) == XXWIDGETS_OK &&
+                xxwidgets_debugger_describe_register(profile->arch, &reg, &info) && info.parent && !strcmp(info.parent, name))
+                g_string_append_printf(text, "%s%s=%s", count++ % 5 == 0 ? "\n" : "  ", key, reg.value);
+            continue;
+        }
         for (size_t i = 0; i < G_N_ELEMENTS(fields); ++i) {
             if (strcmp(fields[i].name, key)) continue;
             const char *value = xxwidgets_debugger_table_cell(widget, row, 2);
@@ -2092,6 +2106,13 @@ static char *debug_vector_tip(xxwidgets_widget *widget, const char *name, const 
                            XXW_TR(widget->app, "Hex high to low, floats low to high"), words, singles, doubles);
 }
 
+static gboolean debug_register_summary(xxwidgets_widget *widget, const char *name, const char *value, char summary[192])
+{
+    const xxwidgets_debugger_view_profile *profile = xxwidgets_debugger_table_profile(widget, NULL);
+    xxwidgets_debugger_register row = {name, value, 0};
+    return profile && xxwidgets_debugger_register_summary(profile->arch, &row, summary, 192) == XXWIDGETS_OK;
+}
+
 static char *debug_value_details(xxwidgets_widget *widget)
 {
     GtkTreeView *tree = GTK_TREE_VIEW(widget->native);
@@ -2105,6 +2126,8 @@ static char *debug_value_details(xxwidgets_widget *widget)
         g_string_append_printf(text, "%s\t%s", name, raw);
         if (comment && *comment) g_string_append_printf(text, "\n%s", comment);
         if (widget->kind == XXWIDGETS_DEBUGGER_REGISTERS) {
+            char summary[192];
+            if (debug_register_summary(widget, name, raw, summary)) g_string_append_printf(text, "\n%s", summary);
             char *flags = debug_flag_tip(widget, name);
             if (flags) {
                 const char *fields = strchr(flags, '\n');
@@ -2150,6 +2173,12 @@ static gboolean debug_row_tooltip(GtkWidget *native, gint x, gint y, gboolean ke
             g_free(comment);
             comment = debug_flag_tip(widget, name);
             if (!comment) comment = debug_vector_tip(widget, name, value);
+        }
+        char summary[192];
+        if (widget->kind == XXWIDGETS_DEBUGGER_REGISTERS && debug_register_summary(widget, name, value, summary)) {
+            char *combined = g_strjoin("\n", summary, comment && *comment ? comment : NULL, NULL);
+            g_free(comment);
+            comment = combined;
         }
         if (debug_display_value(tree, name, value, buf) == buf) {
             const char *prefix = g_ascii_strncasecmp(value, "0x", 2) == 0 ? "\n" : "\n0x";

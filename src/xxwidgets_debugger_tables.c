@@ -244,7 +244,7 @@ xxwidgets_status xxwidgets_debugger_set_profile_rows(xxwidgets_widget *widget, x
     memcpy(state->widths, d->widths, sizeof(state->widths));
     /* Start narrow on 16/32-bit targets. The cell scan below expands this
      * for wider registers, segment bases and vectors actually present. */
-    if (profile) state->widths[2] = 2 * profile->word_size + 2;
+    if (profile && kind != XXWIDGETS_DEBUGGER_DISASM) state->widths[2] = 2 * profile->word_size + 2;
     if (count) {
         state->records = calloc(count, d->record_size);
         state->cells = (char **)calloc(count * d->columns, sizeof(char *));
@@ -295,6 +295,11 @@ xxwidgets_status xxwidgets_debugger_set_profile_rows(xxwidgets_widget *widget, x
             if (status != XXWIDGETS_OK) goto failed;
             if (kind == XXWIDGETS_DEBUGGER_DISASM && (column == 2 || column == 3))
                 for (char *p = state->cells[row * d->columns + column]; *p; ++p) {
+                    /* Managed operands can contain case-sensitive selectors,
+                     * class descriptors and string literals. */
+                    if (column == 3 && profile && (*p == ' ' || *p == '\t') &&
+                        (profile->arch == XXWIDGETS_DEBUGGER_ARCH_DALVIK || profile->arch == XXWIDGETS_DEBUGGER_ARCH_CIL32 ||
+                         profile->arch == XXWIDGETS_DEBUGGER_ARCH_CIL64)) break;
                     if (widget->app->disasm_options.uppercase) {
                         if (*p >= 'a' && *p <= 'z') *p -= 'a' - 'A';
                     } else if (*p >= 'A' && *p <= 'Z') *p += 'a' - 'A';
@@ -309,6 +314,9 @@ xxwidgets_status xxwidgets_debugger_set_profile_rows(xxwidgets_widget *widget, x
         status = format_row(state, row, &rows[row]);
         if (status != XXWIDGETS_OK) goto failed;
     }
+    int previous_arm = widget->disasm_arm;
+    if (kind == XXWIDGETS_DEBUGGER_DISASM && profile)
+        widget->disasm_arm = profile->arch == XXWIDGETS_DEBUGGER_ARCH_ARM32 || profile->arch == XXWIDGETS_DEBUGGER_ARCH_ARM64;
     previous = widget->debugger_table;
     previous_rows = widget->items;
     previous_count = widget->item_count;
@@ -325,6 +333,7 @@ xxwidgets_status xxwidgets_debugger_set_profile_rows(xxwidgets_widget *widget, x
     status = widget->app->ops->sync(widget);
     --widget->app->syncing;
     if (status != XXWIDGETS_OK) {
+        widget->disasm_arm = previous_arm;
         widget->debugger_table = previous;
         widget->items = previous_rows;
         widget->item_count = previous_count;
@@ -364,7 +373,8 @@ xxwidgets_status xxwidgets_debugger_disasm_reformat(xxwidgets_widget *widget)
     if (!widget || widget->kind != XXWIDGETS_DEBUGGER_DISASM) return XXWIDGETS_INVALID_ARGUMENT;
     if (!widget->debugger_table) return XXWIDGETS_OK;
     selected = widget->value;
-    status = set_rows(widget, widget->kind, widget->debugger_table->records, widget->debugger_table->count, NULL);
+    status = xxwidgets_debugger_set_profile_rows(widget, widget->kind, widget->debugger_table->records, widget->debugger_table->count, NULL,
+                                                widget->debugger_table->profile, widget->debugger_table->big_endian);
     if (status == XXWIDGETS_OK && selected >= 0 && (size_t)selected < widget->item_count) status = xxwidgets_widget_set_value(widget, selected);
     return status;
 }

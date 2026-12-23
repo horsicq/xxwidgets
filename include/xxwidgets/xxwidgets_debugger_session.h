@@ -8,7 +8,10 @@
 extern "C" {
 #endif
 
-#define XXWIDGETS_DEBUGGER_SESSION_ABI 5u
+/* ABI 6 expands cpu_snapshot and register_rows. Rebuild consumers and providers. */
+/* ABI 7 adds 128 SPU vectors to cpu_snapshot. */
+/* ABI 8 adds optional instruction and memory range boundaries. */
+#define XXWIDGETS_DEBUGGER_SESSION_ABI 8u
 #define XXWIDGETS_DEBUGGER_SESSION_ABI_LEGACY 1u
 #define XXWIDGETS_DEBUGGER_MAX_INSTRUCTIONS 256u
 #define XXWIDGETS_DEBUGGER_MAX_MEMORY 65536u
@@ -153,6 +156,8 @@ typedef struct xxwidgets_debugger_session_ops {
     xxwidgets_status (*get_breakpoint_encoding)(void *, uint64_t id, xxwidgets_debugger_software_encoding *);
     xxwidgets_status (*set_breakpoint_ex)(void *, const xxwidgets_debugger_breakpoint_spec *, const xxwidgets_debugger_breakpoint_policy *,
                                           xxwidgets_debugger_software_encoding, uint64_t *id);
+    /* ABI 8. Zero means unknown. A known boundary is exclusive. */
+    uint64_t (*range_end)(void *, uint64_t address, int code);
 } xxwidgets_debugger_session_ops;
 
 /* Borrowed interface: neither this struct nor the widget owns context or ops.
@@ -187,6 +192,7 @@ typedef struct xxwidgets_debugger_refresh_options {
 } xxwidgets_debugger_refresh_options;
 
 XXWIDGETS_API xxwidgets_status xxwidgets_debugger_session_get_state(const xxwidgets_debugger_session *, xxwidgets_debugger_session_state *);
+XXWIDGETS_API uint64_t xxwidgets_debugger_session_range_end(const xxwidgets_debugger_session *, uint64_t address, int code);
 XXWIDGETS_API xxwidgets_status xxwidgets_debugger_session_get_target(const xxwidgets_debugger_session *, uint64_t tid, xxwidgets_debugger_target *);
 XXWIDGETS_API xxwidgets_status xxwidgets_debugger_session_read_memory(const xxwidgets_debugger_session *, uint64_t address, void *, size_t, size_t *done);
 XXWIDGETS_API xxwidgets_status xxwidgets_debugger_session_write_memory(const xxwidgets_debugger_session *, uint64_t address, const void *, size_t, size_t *done);

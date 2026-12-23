@@ -17,7 +17,19 @@ typedef enum xxwidgets_debugger_arch {
     XXWIDGETS_DEBUGGER_ARCH_ARM64,
     XXWIDGETS_DEBUGGER_ARCH_M68K,
     XXWIDGETS_DEBUGGER_ARCH_MIPS32,
-    XXWIDGETS_DEBUGGER_ARCH_MIPS64
+    XXWIDGETS_DEBUGGER_ARCH_MIPS64,
+    XXWIDGETS_DEBUGGER_ARCH_Z80,
+    XXWIDGETS_DEBUGGER_ARCH_8080,
+    XXWIDGETS_DEBUGGER_ARCH_PPC32,
+    XXWIDGETS_DEBUGGER_ARCH_PPC64,
+    XXWIDGETS_DEBUGGER_ARCH_IA64,
+    XXWIDGETS_DEBUGGER_ARCH_SPU,
+    XXWIDGETS_DEBUGGER_ARCH_MOS6502,
+    XXWIDGETS_DEBUGGER_ARCH_MC6800,
+    XXWIDGETS_DEBUGGER_ARCH_MC6809,
+    XXWIDGETS_DEBUGGER_ARCH_DALVIK,
+    XXWIDGETS_DEBUGGER_ARCH_CIL32,
+    XXWIDGETS_DEBUGGER_ARCH_CIL64
 } xxwidgets_debugger_arch;
 
 #define XXWIDGETS_DEBUGGER_X86_NO_DEBUG_REGISTERS 1u
@@ -73,6 +85,11 @@ typedef struct xxwidgets_debugger_mips_state {
     uint64_t gpr[32], pc, hi, lo;
 } xxwidgets_debugger_mips_state;
 
+typedef enum xxwidgets_debugger_cil_kind {
+    XXWIDGETS_CIL_UNINITIALIZED, XXWIDGETS_CIL_I4, XXWIDGETS_CIL_I8, XXWIDGETS_CIL_F64,
+    XXWIDGETS_CIL_OBJECT, XXWIDGETS_CIL_NATIVE, XXWIDGETS_CIL_BYREF
+} xxwidgets_debugger_cil_kind;
+
 typedef struct xxwidgets_debugger_cpu_snapshot {
     xxwidgets_debugger_arch arch;
     union {
@@ -81,12 +98,62 @@ typedef struct xxwidgets_debugger_cpu_snapshot {
         xxwidgets_debugger_arm64_state arm64;
         xxwidgets_debugger_m68k_state m68k;
         xxwidgets_debugger_mips_state mips;
+        struct {
+            uint64_t gr[128], br[8], ip, predicates, pfs;
+            uint8_t sof, sol; /* Only R32..R(31+sof) are active. */
+        } ia64;
+        struct {
+            uint8_t gpr[128][16]; /* Big-endian vectors, preferred word at byte zero. */
+            uint32_t pc, stop_code;
+        } spu;
+        struct {
+            uint16_t pc;
+            uint8_t a, x, y, s, p; /* S is the next free offset in page 1. */
+        } mos6502;
+        struct {
+            uint16_t pc, s, x, y, u;
+            uint8_t a, b, cc, dp;
+        } m680x;
+        struct {
+            uint32_t pc, sp, method_base, code_size, image_base, image_size, v[128];
+            uint16_t count, stack_words; /* Full count. Snapshot covers the first 128 words. */
+        } dalvik;
+        struct {
+            uint32_t pc, sp, method_base, token;
+            uint32_t counts[3], first[3], shown[3], stack_words;
+            uint64_t bits[128]; /* Arguments, locals and top evaluation slots. */
+            uint8_t kinds[128];
+        } cil;
+        struct {
+            uint64_t gpr[32], pc, lr, ctr;
+            uint32_t cr, xer;
+        } ppc;
+        struct {
+            uint16_t pair[7]; /* AF, BC, DE, HL, SP, IX, IY */
+            uint16_t pc;
+        } z80;
     } regs;
 } xxwidgets_debugger_cpu_snapshot;
 
-#define XXWIDGETS_DEBUGGER_REGISTER_ROW_CAPACITY 96u
+#define XXWIDGETS_DEBUGGER_REGISTER_ROW_CAPACITY 144u
 #define XXWIDGETS_DEBUGGER_REGISTER_NAME_CAPACITY 12u
 #define XXWIDGETS_DEBUGGER_REGISTER_VALUE_CAPACITY 33u
+
+/* General-purpose register names map to the row of the containing register.
+ * index follows the CPU snapshot arrays (A7 = 15 on M68K, SP = 31 on ARM64).
+ * SPU Rn is the preferred scalar Vn[127:96]. Use read_gpr for extraction.
+ * zero_extend describes a narrow write, not permission to change the target. */
+typedef struct xxwidgets_debugger_gpr {
+    char row_name[XXWIDGETS_DEBUGGER_REGISTER_NAME_CAPACITY];
+    unsigned index, bits, shift, parent_bits;
+    int zero_extend;
+} xxwidgets_debugger_gpr;
+
+/* ASCII names are case-insensitive. Unknown or unavailable aliases return
+ * zero and leave the output untouched. read_gpr returns the raw subfield,
+ * without address translation (e.g. SP on a segmented target). */
+XXWIDGETS_API int xxwidgets_debugger_describe_gpr(xxwidgets_debugger_arch arch, const char *name, xxwidgets_debugger_gpr *out);
+XXWIDGETS_API int xxwidgets_debugger_read_gpr(const xxwidgets_debugger_cpu_snapshot *cpu, const char *name, xxwidgets_debugger_gpr *out, uint64_t *value);
 
 /* Storage for formatted rows: every name/value pointer references this same
  * object's buffers. Do not shallow-copy or move a populated result; format
@@ -121,6 +188,30 @@ XXWIDGETS_API const xxwidgets_debugger_view_profile *xxwidgets_debugger_view_for
 XXWIDGETS_API const xxwidgets_debugger_view_profile *xxwidgets_debugger_view_for_cpu(const xxwidgets_debugger_cpu_snapshot *cpu);
 XXWIDGETS_API const xxwidgets_debugger_view_profile *xxwidgets_debugger_table_profile(const xxwidgets_widget *widget, int *big_endian);
 
+/* Metadata for a canonical register row emitted by format_registers.
+ * Bit fields point to the owning status register. Availability describes
+ * the snapshot value (empty x87 slots have no value), never edit rights. */
+typedef enum xxwidgets_debugger_register_class {
+    XXWIDGETS_REG_GENERAL, XXWIDGETS_REG_PC, XXWIDGETS_REG_SP, XXWIDGETS_REG_STATUS,
+    XXWIDGETS_REG_FIELD, XXWIDGETS_REG_SEGMENT, XXWIDGETS_REG_SEGMENT_BASE,
+    XXWIDGETS_REG_DEBUG, XXWIDGETS_REG_FLOAT, XXWIDGETS_REG_VECTOR, XXWIDGETS_REG_CONTROL,
+    XXWIDGETS_REG_ACCUMULATOR
+} xxwidgets_debugger_register_class;
+
+typedef struct xxwidgets_debugger_register_info {
+    xxwidgets_debugger_register_class kind;
+    unsigned bits, shift;
+    const char *parent; /* Static name for a bit field, NULL otherwise. */
+    int available;
+} xxwidgets_debugger_register_info;
+
+XXWIDGETS_API int xxwidgets_debugger_describe_register(xxwidgets_debugger_arch arch, const xxwidgets_debugger_register *row,
+                                                       xxwidgets_debugger_register_info *out);
+/* Compact bit ranges and subregister values for tooltips and text views.
+ * Input values use the unmodified hexadecimal representation from the CPU. */
+XXWIDGETS_API xxwidgets_status xxwidgets_debugger_register_summary(xxwidgets_debugger_arch arch, const xxwidgets_debugger_register *row,
+                                                                  char *text, size_t capacity);
+
 /* Pure formatting, with no UI/session/backend access. Values are uppercase,
  * fixed-width hexadecimal without a prefix (empty x87 slots show "empty"); row flags start at zero. Unknown
  * architectures and NULL arguments return INVALID_ARGUMENT. Failure leaves
@@ -141,7 +232,7 @@ XXWIDGETS_API const char *xxwidgets_debugger_mips_gpr_name(xxwidgets_debugger_ar
  * This does not imply a valid call frame. A zero return leaves out unchanged. */
 XXWIDGETS_API int xxwidgets_debugger_frame_pointer(const xxwidgets_debugger_cpu_snapshot *cpu, uint64_t *out);
 
-/* Returns 2, 4 or 8 bytes, or zero for an unknown architecture. */
+/* Returns 1, 2, 4 or 8 bytes, or zero for an unknown architecture. */
 XXWIDGETS_API size_t xxwidgets_debugger_arch_word_size(xxwidgets_debugger_arch arch);
 
 /* Bound an automatic stack preview at a known map end. Keep the original

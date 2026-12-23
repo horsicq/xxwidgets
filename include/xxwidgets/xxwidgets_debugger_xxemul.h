@@ -32,8 +32,11 @@ typedef struct xxwidgets_debugger_xxemul xxwidgets_debugger_xxemul;
  * backend_kind and the diagnostic accessors. A successful step/interrupt has
  * backend_kind XXEMUL_STATUS_OK. HALTED retains readable final CPU/memory.
  *
- * All six architecture views are supported, including ARM A32/T32 switches
- * and MC68000 registers with big-endian 32-bit stack words.
+ * Supports x86, ARM (including A32/T32 switches), MC68000, MOS 6502, MC6800,
+ * MC6809 and Cell SPU. MC6800 and MC6809 expose S and the effective pull address SP.
+ * MOS 6502 uses a byte stack. S is the free offset and SP points at the next pull.
+ * MC68000 and SPU use big-endian 32-bit stack words. SPU vectors retain
+ * all 128 bits, with the preferred words of V0/V1 shown as LR/SP.
  * x86 debug registers are not exposed by xxemul (marked unavailable), and
  * ARM32 VFP is unavailable. Memory/disassembly use xxemul's public memory view;
  * DOS protected-mode paging translation is not provided by that public API.

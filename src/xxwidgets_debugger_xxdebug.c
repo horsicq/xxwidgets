@@ -63,7 +63,140 @@ static xxwidgets_status native_get_target(void *context, uint64_t tid, xxwidgets
     if (xxdebug_is_running(adapter->debugger) || xxdebug_has_exited(adapter->debugger) || !xxdebug_pid(adapter->debugger)) return native_result(adapter, XXDEBUG_E_STATE);
     status = xxdebug_get_mode(adapter->debugger, tid, &mode);
     if (status != XXDEBUG_OK) return native_result(adapter, status);
-    if (mode == XXDEBUG_MODE_M68K) {
+    if (mode == XXDEBUG_MODE_CIL32 || mode == XXDEBUG_MODE_CIL64) {
+        xxdebug_cil_frame frame;
+        size_t used = 0, group, extra;
+        status = xxdebug_get_cil_frame(adapter->debugger, 0, &frame);
+        if (status != XXDEBUG_OK) return native_result(adapter, status);
+        result.cpu.arch = mode == XXDEBUG_MODE_CIL64 ? XXWIDGETS_DEBUGGER_ARCH_CIL64 : XXWIDGETS_DEBUGGER_ARCH_CIL32;
+        result.pc = result.cpu.regs.cil.pc = frame.pc;
+        result.sp = result.cpu.regs.cil.sp = frame.sp;
+        result.cpu.regs.cil.method_base = frame.method_base;
+        result.cpu.regs.cil.token = frame.token;
+        result.cpu.regs.cil.stack_words = frame.stack_words;
+        result.cpu.regs.cil.counts[0] = (uint32_t)frame.arguments;
+        result.cpu.regs.cil.counts[1] = (uint32_t)frame.locals;
+        result.cpu.regs.cil.counts[2] = (uint32_t)frame.values;
+        /* Reserve room in every group, then spend free slots on the stack first. */
+        extra = 128;
+        for (group = 0; group < 3; ++group) {
+            uint32_t count = result.cpu.regs.cil.counts[group];
+            result.cpu.regs.cil.shown[group] = count > 32 ? 32 : count;
+            extra -= result.cpu.regs.cil.shown[group];
+        }
+        for (group = 3; group-- > 0;) {
+            size_t left = result.cpu.regs.cil.counts[group] - result.cpu.regs.cil.shown[group];
+            if (left > extra) left = extra;
+            result.cpu.regs.cil.shown[group] += (uint32_t)left;
+            extra -= left;
+        }
+        result.cpu.regs.cil.first[2] = result.cpu.regs.cil.counts[2] - result.cpu.regs.cil.shown[2];
+        for (group = 0; group < 3; ++group) {
+            for (size_t j = 0; j < result.cpu.regs.cil.shown[group]; ++j) {
+                xxdebug_cil_value value;
+                status = xxdebug_read_cil_value(adapter->debugger, 0, (xxdebug_cil_slot)group, result.cpu.regs.cil.first[group] + j, &value);
+                if (status != XXDEBUG_OK) return native_result(adapter, status);
+                result.cpu.regs.cil.bits[used] = value.bits;
+                result.cpu.regs.cil.kinds[used++] = (uint8_t)value.kind;
+            }
+        }
+    } else if (mode == XXDEBUG_MODE_DALVIK) {
+        xxdebug_dex_frame frame;
+        status = xxdebug_get_dex_frame(adapter->debugger, 0, &frame, 0, result.cpu.regs.dalvik.v, 128);
+        if (status != XXDEBUG_OK) return native_result(adapter, status);
+        result.cpu.arch = XXWIDGETS_DEBUGGER_ARCH_DALVIK;
+        result.pc = result.cpu.regs.dalvik.pc = frame.pc;
+        result.sp = result.cpu.regs.dalvik.sp = frame.sp;
+        result.cpu.regs.dalvik.method_base = frame.method_base;
+        result.cpu.regs.dalvik.code_size = frame.code_size;
+        result.cpu.regs.dalvik.image_base = frame.image_base;
+        result.cpu.regs.dalvik.image_size = frame.image_size;
+        result.cpu.regs.dalvik.count = frame.register_count;
+        result.cpu.regs.dalvik.stack_words = frame.stack_words;
+    } else if (mode == XXDEBUG_MODE_MC6800 || mode == XXDEBUG_MODE_MC6809) {
+        xxdebug_m680x_regs regs;
+        status = xxdebug_get_m680x_regs(adapter->debugger, tid, &regs);
+        if (status != XXDEBUG_OK) return native_result(adapter, status);
+        result.cpu.arch = mode == XXDEBUG_MODE_MC6809 ? XXWIDGETS_DEBUGGER_ARCH_MC6809 : XXWIDGETS_DEBUGGER_ARCH_MC6800;
+        result.cpu.regs.m680x.pc = regs.pc;
+        result.cpu.regs.m680x.s = regs.s;
+        result.cpu.regs.m680x.x = regs.x;
+        result.cpu.regs.m680x.y = regs.y;
+        result.cpu.regs.m680x.u = regs.u;
+        result.cpu.regs.m680x.a = regs.a;
+        result.cpu.regs.m680x.b = regs.b;
+        result.cpu.regs.m680x.cc = regs.cc;
+        result.cpu.regs.m680x.dp = regs.dp;
+        result.pc = regs.pc;
+        result.sp = (uint16_t)(regs.s + (mode == XXDEBUG_MODE_MC6800));
+        result.big_endian = 1;
+    } else if (mode == XXDEBUG_MODE_MOS6502) {
+        xxdebug_mos6502_regs regs;
+        status = xxdebug_get_mos6502_regs(adapter->debugger, tid, &regs);
+        if (status != XXDEBUG_OK) return native_result(adapter, status);
+        result.cpu.arch = XXWIDGETS_DEBUGGER_ARCH_MOS6502;
+        result.cpu.regs.mos6502.pc = regs.pc;
+        result.pc = regs.pc;
+        result.cpu.regs.mos6502.a = regs.a;
+        result.cpu.regs.mos6502.x = regs.x;
+        result.cpu.regs.mos6502.y = regs.y;
+        result.cpu.regs.mos6502.s = regs.s;
+        result.cpu.regs.mos6502.p = regs.p;
+        /* The first byte a pull would read, not the next free byte. */
+        result.sp = 0x100u | (uint8_t)(regs.s + 1u);
+    } else if (mode == XXDEBUG_MODE_SPU) {
+        xxdebug_spu_regs regs;
+        status = xxdebug_get_spu_regs(adapter->debugger, tid, &regs);
+        if (status != XXDEBUG_OK) return native_result(adapter, status);
+        result.cpu.arch = XXWIDGETS_DEBUGGER_ARCH_SPU;
+        memcpy(result.cpu.regs.spu.gpr, regs.gpr, sizeof(regs.gpr));
+        result.cpu.regs.spu.pc = result.pc = regs.pc;
+        result.cpu.regs.spu.stop_code = regs.stop_code;
+        result.big_endian = 1;
+        xxwidgets_debugger_read_gpr(&result.cpu, "SP", NULL, &result.sp);
+    } else if (mode == XXDEBUG_MODE_IA64) {
+        xxdebug_ia64_regs regs;
+        status = xxdebug_get_ia64_regs(adapter->debugger, tid, &regs);
+        if (status != XXDEBUG_OK) return native_result(adapter, status);
+        result.cpu.arch = XXWIDGETS_DEBUGGER_ARCH_IA64;
+        memcpy(result.cpu.regs.ia64.gr, regs.gr, sizeof(regs.gr));
+        memcpy(result.cpu.regs.ia64.br, regs.br, sizeof(regs.br));
+        result.cpu.regs.ia64.ip = result.pc = regs.ip;
+        result.cpu.regs.ia64.predicates = regs.predicates;
+        result.cpu.regs.ia64.pfs = regs.pfs;
+        result.cpu.regs.ia64.sof = regs.sof;
+        result.cpu.regs.ia64.sol = regs.sol;
+        result.sp = regs.gr[12];
+    } else if (mode == XXDEBUG_MODE_PPC32_BE || mode == XXDEBUG_MODE_PPC32_LE || mode == XXDEBUG_MODE_PPC64_BE || mode == XXDEBUG_MODE_PPC64_LE) {
+        xxdebug_ppc_regs regs;
+        status = xxdebug_get_ppc_regs(adapter->debugger, tid, &regs);
+        if (status != XXDEBUG_OK) return native_result(adapter, status);
+        result.cpu.arch = mode == XXDEBUG_MODE_PPC64_BE || mode == XXDEBUG_MODE_PPC64_LE ? XXWIDGETS_DEBUGGER_ARCH_PPC64 : XXWIDGETS_DEBUGGER_ARCH_PPC32;
+        memcpy(result.cpu.regs.ppc.gpr, regs.gpr, sizeof(regs.gpr));
+        result.cpu.regs.ppc.pc = regs.pc;
+        result.cpu.regs.ppc.lr = regs.lr;
+        result.cpu.regs.ppc.ctr = regs.ctr;
+        result.cpu.regs.ppc.cr = regs.cr;
+        result.cpu.regs.ppc.xer = regs.xer;
+        result.pc = regs.pc;
+        result.sp = regs.gpr[1];
+        result.big_endian = mode == XXDEBUG_MODE_PPC32_BE || mode == XXDEBUG_MODE_PPC64_BE;
+    } else if (mode == XXDEBUG_MODE_Z80 || mode == XXDEBUG_MODE_8080) {
+        xxdebug_z80_regs regs;
+        status = xxdebug_get_z80_regs(adapter->debugger, tid, &regs);
+        if (status != XXDEBUG_OK) return native_result(adapter, status);
+        result.cpu.arch = mode == XXDEBUG_MODE_Z80 ? XXWIDGETS_DEBUGGER_ARCH_Z80 : XXWIDGETS_DEBUGGER_ARCH_8080;
+        result.cpu.regs.z80.pair[0] = (uint16_t)((regs.a << 8) | regs.f);
+        result.cpu.regs.z80.pair[1] = regs.bc;
+        result.cpu.regs.z80.pair[2] = regs.de;
+        result.cpu.regs.z80.pair[3] = regs.hl;
+        result.cpu.regs.z80.pair[4] = regs.sp;
+        result.cpu.regs.z80.pair[5] = regs.ix;
+        result.cpu.regs.z80.pair[6] = regs.iy;
+        result.cpu.regs.z80.pc = regs.pc;
+        result.pc = regs.pc;
+        result.sp = regs.sp;
+    } else if (mode == XXDEBUG_MODE_M68K) {
         xxdebug_m68k_regs regs;
         status = xxdebug_get_m68k_regs(adapter->debugger, tid, &regs);
         if (status != XXDEBUG_OK) return native_result(adapter, status);
@@ -518,6 +651,12 @@ static const char *native_error_message(void *context)
     return ((xxwidgets_debugger_xxdebug *)context)->error_text;
 }
 
+static uint64_t native_range_end(void *context, uint64_t address, int code)
+{
+    xxdebug *debugger = ((xxwidgets_debugger_xxdebug *)context)->debugger;
+    return xxdebug_emulated_range_end(debugger, address, code);
+}
+
 static const xxwidgets_debugger_session_ops native_ops = {XXWIDGETS_DEBUGGER_SESSION_ABI,
                                                           native_get_state,
                                                           native_get_target,
@@ -542,7 +681,8 @@ static const xxwidgets_debugger_session_ops native_ops = {XXWIDGETS_DEBUGGER_SES
                                                           native_set_breakpoint_with_policy,
                                                           native_get_software_breakpoint_encodings,
                                                           native_get_breakpoint_encoding,
-                                                          native_set_breakpoint_ex};
+                                                          native_set_breakpoint_ex,
+                                                          native_range_end};
 
 static void native_init(xxwidgets_debugger_xxdebug *adapter, xxdebug *debugger)
 {

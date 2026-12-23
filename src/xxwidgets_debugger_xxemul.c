@@ -143,6 +143,48 @@ static xxwidgets_status get_target(void *context, uint64_t tid, xxwidgets_debugg
         } else {
             return emul_result(adapter, XXEMUL_STATUS_INVALID_ARGUMENT);
         }
+#if USE_ARCH_M680X
+    } else if (xxemul_get_arch(adapter->emulator) == XXEMUL_ARCH_M680X) {
+        xxemul_m680x_state native;
+        int extended = xxemul_get_cpu(adapter->emulator) == CDISASM_M680X_CPU_6809;
+        code = xxemul_get_m680x_state(adapter->emulator, &native);
+        if (code != XXEMUL_STATUS_OK) return emul_result(adapter, code);
+        value.cpu.arch = extended ? XXWIDGETS_DEBUGGER_ARCH_MC6809 : XXWIDGETS_DEBUGGER_ARCH_MC6800;
+        value.cpu.regs.m680x.pc = native.pc;
+        value.cpu.regs.m680x.s = native.sp;
+        value.cpu.regs.m680x.a = native.a;
+        value.cpu.regs.m680x.b = native.b;
+        value.cpu.regs.m680x.cc = native.cc;
+        value.cpu.regs.m680x.x = native.x;
+        value.cpu.regs.m680x.y = native.y;
+        value.cpu.regs.m680x.u = native.u;
+        value.cpu.regs.m680x.dp = native.dp;
+        value.sp = (uint16_t)(native.sp + !extended);
+        value.big_endian = 1;
+#endif
+    } else if (xxemul_get_arch(adapter->emulator) == XXEMUL_ARCH_MOS65XX) {
+        xxemul_mos65xx_state native;
+        code = xxemul_get_mos65xx_state(adapter->emulator, &native);
+        if (code != XXEMUL_STATUS_OK) return emul_result(adapter, code);
+        value.cpu.arch = XXWIDGETS_DEBUGGER_ARCH_MOS6502;
+        value.cpu.regs.mos6502.pc = (uint16_t)native.pc;
+        value.cpu.regs.mos6502.a = (uint8_t)native.a;
+        value.cpu.regs.mos6502.x = (uint8_t)native.x;
+        value.cpu.regs.mos6502.y = (uint8_t)native.y;
+        value.cpu.regs.mos6502.s = (uint8_t)native.sp;
+        value.cpu.regs.mos6502.p = native.p;
+        value.sp = 0x100u | (uint8_t)(native.sp + 1u);
+    } else if (xxemul_get_arch(adapter->emulator) == XXEMUL_ARCH_SPU) {
+        xxemul_spu_state native;
+        code = xxemul_get_spu_state(adapter->emulator, &native);
+        if (code != XXEMUL_STATUS_OK) return emul_result(adapter, code);
+        value.cpu.arch = XXWIDGETS_DEBUGGER_ARCH_SPU;
+        memcpy(value.cpu.regs.spu.gpr, native.gpr, sizeof(native.gpr));
+        value.cpu.regs.spu.pc = native.pc;
+        value.cpu.regs.spu.stop_code = native.stop_code;
+        value.big_endian = 1;
+        code = xxemul_get_stack_address(adapter->emulator, &value.sp);
+        if (code != XXEMUL_STATUS_OK) return emul_result(adapter, code);
     } else if (xxemul_get_arch(adapter->emulator) == XXEMUL_ARCH_M68K) {
         xxemul_m68k_state native;
         xxwidgets_debugger_m68k_state *regs = &value.cpu.regs.m68k;
@@ -226,7 +268,7 @@ static xxwidgets_status disassemble(void *context, uint64_t tid, uint64_t addres
     uint8_t bytes[15];
     xxemul_mode mode = xxemul_get_mode(adapter->emulator);
     xxemul_arch arch = xxemul_get_arch(adapter->emulator);
-    size_t wanted = arch == XXEMUL_ARCH_X86 ? 15u : arch == XXEMUL_ARCH_M68K ? 10u : 4u, available, formatted;
+    size_t wanted = arch == XXEMUL_ARCH_X86 ? 15u : arch == XXEMUL_ARCH_M68K ? 10u : arch == XXEMUL_ARCH_M680X ? 5u : 4u, available, formatted;
     uint32_t decoded;
     xxemul_status code;
     if (text != NULL && capacity != 0) text[0] = '\0';
@@ -258,6 +300,30 @@ static xxwidgets_status disassemble(void *context, uint64_t tid, uint64_t addres
         decoded = cdisasm_arm_decode(CDISASM_ARM_CPU_ANY, decode_mode, bytes, available, address, NULL, &instruction);
         if (decoded == 0) return emul_result(adapter, XXEMUL_STATUS_DECODE_ERROR);
         formatted = cdisasm_arm_format(&instruction, CDISASM_FORMAT_SYNTAX_ARM_CANONICAL, text, capacity);
+#if USE_ARCH_M680X
+    } else if (arch == XXEMUL_ARCH_M680X) {
+        cdisasm_m680x_instruction instruction;
+        if (address > UINT16_MAX) return emul_result(adapter, XXEMUL_STATUS_INVALID_ARGUMENT);
+        decoded = cdisasm_m680x_decode(xxemul_get_cpu(adapter->emulator), CDISASM_M680X_MODE_16, bytes, available, address, NULL, &instruction);
+        if (!decoded) return emul_result(adapter, XXEMUL_STATUS_DECODE_ERROR);
+        formatted = cdisasm_m680x_format(&instruction, 0, text, capacity);
+#endif
+#if USE_ARCH_MOS65XX
+    } else if (arch == XXEMUL_ARCH_MOS65XX) {
+        cdisasm_mos65xx_instruction instruction;
+        if (address > UINT16_MAX) return emul_result(adapter, XXEMUL_STATUS_INVALID_ARGUMENT);
+        decoded = cdisasm_mos65xx_decode(CDISASM_MOS65XX_CPU_6502, CDISASM_MOS65XX_MODE_16, bytes, available, address, NULL, &instruction);
+        if (!decoded) return emul_result(adapter, XXEMUL_STATUS_DECODE_ERROR);
+        formatted = cdisasm_mos65xx_format(&instruction, 0, text, capacity);
+#endif
+#if USE_ARCH_SPU
+    } else if (arch == XXEMUL_ARCH_SPU) {
+        cdisasm_spu_instruction instruction;
+        if ((address & 3u) || address >= 0x40000u) return emul_result(adapter, XXEMUL_STATUS_INVALID_ARGUMENT);
+        decoded = cdisasm_spu_decode(xxemul_get_cpu(adapter->emulator), CDISASM_SPU_MODE_32, bytes, available, address, NULL, &instruction);
+        if (!decoded) return emul_result(adapter, XXEMUL_STATUS_DECODE_ERROR);
+        formatted = cdisasm_spu_format(&instruction, CDISASM_SPU_FORMAT_REGISTER_NAMES, text, capacity);
+#endif
     } else if (arch == XXEMUL_ARCH_M68K) {
         cdisasm_m68k_instruction instruction;
         if (mode != XXEMUL_MODE_M68K_68000 || (address & 1u) || address > UINT32_MAX) return emul_result(adapter, XXEMUL_STATUS_INVALID_ARGUMENT);
@@ -288,6 +354,12 @@ static xxwidgets_status set_breakpoint(void *context, uint64_t address, uint64_t
     xxwidgets_debugger_xxemul *adapter = context;
     size_t index;
     if (id == NULL) return emul_result(adapter, XXEMUL_STATUS_INVALID_ARGUMENT);
+    if (xxemul_get_arch(adapter->emulator) == XXEMUL_ARCH_M680X && address > UINT16_MAX)
+        return emul_result(adapter, XXEMUL_STATUS_INVALID_ARGUMENT);
+    if (xxemul_get_arch(adapter->emulator) == XXEMUL_ARCH_MOS65XX && address > UINT16_MAX)
+        return emul_result(adapter, XXEMUL_STATUS_INVALID_ARGUMENT);
+    if (xxemul_get_arch(adapter->emulator) == XXEMUL_ARCH_SPU && ((address & 3u) || address >= 0x40000u))
+        return emul_result(adapter, XXEMUL_STATUS_INVALID_ARGUMENT);
     if (xxemul_get_arch(adapter->emulator) == XXEMUL_ARCH_M68K && ((address & 1u) || address > UINT32_MAX)) return emul_result(adapter, XXEMUL_STATUS_INVALID_ARGUMENT);
     for (index = 0; index < adapter->breakpoint_count; ++index) {
         if (adapter->breakpoints[index].address == address) {
@@ -495,6 +567,7 @@ static const xxwidgets_debugger_session_ops emul_ops = {XXWIDGETS_DEBUGGER_SESSI
                                                         NULL,
                                                         NULL,
                                                         NULL,
+                                                        NULL,
                                                         NULL};
 
 xxwidgets_status xxwidgets_debugger_xxemul_create(xxemul *emulator, uint64_t instruction_quantum, xxwidgets_debugger_xxemul **adapter)
@@ -508,6 +581,16 @@ xxwidgets_status xxwidgets_debugger_xxemul_create(xxemul *emulator, uint64_t ins
     mode = xxemul_get_mode(emulator);
     if (!((arch == XXEMUL_ARCH_X86 && (mode == XXEMUL_MODE_X86_16 || mode == XXEMUL_MODE_X86_32 || mode == XXEMUL_MODE_X86_64)) ||
           (arch == XXEMUL_ARCH_ARM && (mode == XXEMUL_MODE_ARM_A32 || mode == XXEMUL_MODE_ARM_T32 || mode == XXEMUL_MODE_ARM_A64)) ||
+#if USE_ARCH_M680X
+          (arch == XXEMUL_ARCH_M680X && mode == XXEMUL_MODE_M680X_16 &&
+           (xxemul_get_cpu(emulator) == CDISASM_M680X_CPU_6800 || xxemul_get_cpu(emulator) == CDISASM_M680X_CPU_6809)) ||
+#endif
+#if USE_ARCH_MOS65XX
+          (arch == XXEMUL_ARCH_MOS65XX && mode == XXEMUL_MODE_MOS65XX_16 && xxemul_get_cpu(emulator) == CDISASM_MOS65XX_CPU_6502) ||
+#endif
+#if USE_ARCH_SPU
+          (arch == XXEMUL_ARCH_SPU && mode == XXEMUL_MODE_SPU_32) ||
+#endif
           (arch == XXEMUL_ARCH_M68K && mode == XXEMUL_MODE_M68K_68000)))
         return XXWIDGETS_UNAVAILABLE;
     result = calloc(1u, sizeof(*result));

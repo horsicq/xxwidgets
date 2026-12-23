@@ -30,7 +30,16 @@ typedef enum xxwidgets_debugger_project_format {
     XXWIDGETS_DEBUGGER_FORMAT_OS2_LX,
     XXWIDGETS_DEBUGGER_FORMAT_WINDOWS_NE,
     XXWIDGETS_DEBUGGER_FORMAT_DOS_EXE,
-    XXWIDGETS_DEBUGGER_FORMAT_LAST = XXWIDGETS_DEBUGGER_FORMAT_DOS_EXE
+    XXWIDGETS_DEBUGGER_FORMAT_ATARI_PRG,
+    XXWIDGETS_DEBUGGER_FORMAT_CPM_Z80,
+    XXWIDGETS_DEBUGGER_FORMAT_CPM_8080,
+    XXWIDGETS_DEBUGGER_FORMAT_CBM_PRG,
+    XXWIDGETS_DEBUGGER_FORMAT_S19_6800,
+    XXWIDGETS_DEBUGGER_FORMAT_S19_6809,
+    XXWIDGETS_DEBUGGER_FORMAT_DEX,
+    XXWIDGETS_DEBUGGER_FORMAT_APK,
+    XXWIDGETS_DEBUGGER_FORMAT_CIL,
+    XXWIDGETS_DEBUGGER_FORMAT_LAST = XXWIDGETS_DEBUGGER_FORMAT_CIL
 } xxwidgets_debugger_project_format;
 
 typedef struct xxwidgets_debugger_project_settings {
@@ -58,6 +67,10 @@ typedef struct xxwidgets_debugger_project_info {
     char message[192];
     xxwidgets_debugger_arch arch; /* Header hint only. Live views use the stopped CPU snapshot. */
     int dos_exe_available; /* Optional real-mode entry in an MZ container. */
+    int elf_initializer;
+    unsigned elf_function_count;
+    char elf_functions[16][96];
+    int cpm_available; /* Optional COM interpretations, DOS remains the default. */
 } xxwidgets_debugger_project_info;
 
 /* Called outside input callbacks on initial display, after path changes, and

@@ -151,6 +151,7 @@ typedef struct project_state {
     xxwidgets_widget *program_label, *program, *browse, *arguments_label, *arguments;
     xxwidgets_widget *directory_label, *directory, *backend_label, *backend, *format_label, *format;
     xxwidgets_widget *breakpoint_label, *breakpoint, *hint, *error, *start, *cancel;
+    xxwidgets_widget *function_label, *function;
     xxwidgets_widget *folder, *type_label, *type, *cpu_label, *cpu, *syntax_label, *syntax;
 #ifdef __linux__
     xxwidgets_widget *exitkill, *capture, *auto_pages;
@@ -158,7 +159,7 @@ typedef struct project_state {
     xxwidgets_debugger_project_options options;
     xxwidgets_debugger_project_info info;
     char probed_program[4096];
-    int backend_values[3], backend_count, preferred_emulate, type_count;
+    int backend_values[5], backend_count, preferred_emulate, type_count;
     int done, pending, accepted, program_dirty, backend_dirty, probed;
     xxwidgets_status layout_status;
 } project_state;
@@ -209,6 +210,8 @@ static xxwidgets_status project_layout(project_state *state)
     PLACE(exitkill, 2, 13, w - 4, 1);
     PLACE(auto_pages, 2, 14, w - 4, 1);
 #endif
+    PLACE(function_label, 2, 12, w - 4, 1);
+    PLACE(function, 2, 13, w - 4, 1);
     PLACE(hint, 2, 15, w - 4, 2);
     PLACE(error, 2, bottom - 2, w - 4, 1);
     PLACE(start, w - 36, bottom, 20, 1);
@@ -235,7 +238,7 @@ static void project_event(xxwidgets_app *app, const xxwidgets_event *event, void
     else if (event->type == XXWIDGETS_EVENT_CHANGE && event->widget == state->program) state->program_dirty = 1;
 }
 
-enum { BACKEND_NATIVE, BACKEND_EMULATOR, BACKEND_DOS_EXE };
+enum { BACKEND_NATIVE, BACKEND_EMULATOR, BACKEND_DOS_EXE, BACKEND_CPM_Z80, BACKEND_CPM_8080, BACKEND_S19_6809 };
 
 static int project_mode(project_state *state)
 {
@@ -267,6 +270,15 @@ static xxwidgets_status project_apply_mode(project_state *state)
     int dos = mode == BACKEND_DOS_EXE;
     xxwidgets_debugger_arch arch = dos ? XXWIDGETS_DEBUGGER_ARCH_X86_16 : state->info.arch;
     xxwidgets_debugger_project_format format = dos ? XXWIDGETS_DEBUGGER_FORMAT_DOS_EXE : state->info.format;
+    int cpm = mode == BACKEND_CPM_Z80 || mode == BACKEND_CPM_8080;
+    if (cpm) {
+        arch = mode == BACKEND_CPM_Z80 ? XXWIDGETS_DEBUGGER_ARCH_Z80 : XXWIDGETS_DEBUGGER_ARCH_8080;
+        format = mode == BACKEND_CPM_Z80 ? XXWIDGETS_DEBUGGER_FORMAT_CPM_Z80 : XXWIDGETS_DEBUGGER_FORMAT_CPM_8080;
+    }
+    if (mode == BACKEND_S19_6809) {
+        arch = XXWIDGETS_DEBUGGER_ARCH_MC6809;
+        format = XXWIDGETS_DEBUGGER_FORMAT_S19_6809;
+    }
     int detected = state->options.probe && state->info.format != XXWIDGETS_DEBUGGER_FORMAT_AUTO;
     xxwidgets_status status = XXWIDGETS_OK;
     static const wchar_t *const types[] = {L"Software", L"Hardware", L"Hidden"};
@@ -298,6 +310,7 @@ static xxwidgets_status project_apply_mode(project_state *state)
     }
     if (state->probed) {
         const char *profile = dos ? "DOS EXE / x86 / MS-DOS" : state->info.target;
+        if (cpm) profile = mode == BACKEND_CPM_Z80 ? "COM / Z80 / CP/M" : "COM / Intel 8080 / CP/M";
         status = project_hint(state, arch);
         if (status != XXWIDGETS_OK) return status;
         char heading[224];
@@ -316,6 +329,10 @@ static xxwidgets_status project_apply_mode(project_state *state)
         if (status != XXWIDGETS_OK) return status;
     }
 #endif
+    int functions = emulate && state->info.elf_function_count;
+    status = xxwidgets_widget_set_visible(state->function_label, functions);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_visible(state->function, functions);
+    if (status != XXWIDGETS_OK) return status;
     if (!emulate || detected) status = xxwidgets_widget_set_value(state->format, emulate ? format : XXWIDGETS_DEBUGGER_FORMAT_AUTO);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->format, state->backend_count && emulate && !detected);
     return status;
@@ -323,6 +340,12 @@ static xxwidgets_status project_apply_mode(project_state *state)
 
 static int valid_project_info(const xxwidgets_debugger_project_info *info)
 {
+    if (info->elf_function_count > sizeof(info->elf_functions) / sizeof(info->elf_functions[0])) return 0;
+    for (unsigned i = 0; i < info->elf_function_count; ++i) {
+        const char *name = info->elf_functions[i];
+        if (!*name || !memchr(name, 0, sizeof(info->elf_functions[0])) ||
+            name[strspn(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.$@")]) return 0;
+    }
     return !(info->backends & ~(XXWIDGETS_DEBUGGER_PROJECT_NATIVE | XXWIDGETS_DEBUGGER_PROJECT_EMULATOR)) && info->format >= XXWIDGETS_DEBUGGER_FORMAT_AUTO &&
            info->format <= XXWIDGETS_DEBUGGER_FORMAT_LAST && wmemchr(info->native_label, 0, 64) && wmemchr(info->emulator_label, 0, 64) &&
            memchr(info->target, 0, sizeof(info->target)) && memchr(info->message, 0, sizeof(info->message)) && xxwidgets_valid_utf8(info->target) &&
@@ -332,7 +355,7 @@ static int valid_project_info(const xxwidgets_debugger_project_info *info)
 static xxwidgets_status project_refresh(project_state *state, int *changed)
 {
     char program[4096];
-    const wchar_t *labels[3];
+    const wchar_t *labels[5];
     int selected = 0, old_mode = project_mode(state), old_format = 0, new_format = 0, reset_format;
     int preferred = state->preferred_emulate;
     xxwidgets_debugger_project_info info = {0};
@@ -350,6 +373,25 @@ static xxwidgets_status project_refresh(project_state *state, int *changed)
         ((!state->probed && old_mode == BACKEND_EMULATOR) ||
          (old_mode == BACKEND_DOS_EXE && !strcmp(program, state->probed_program))))
         preferred = BACKEND_DOS_EXE;
+    if (info.cpm_available && (!state->probed || !strcmp(program, state->probed_program))) {
+        if (old_format == XXWIDGETS_DEBUGGER_FORMAT_CPM_Z80) preferred = BACKEND_CPM_Z80;
+        if (old_format == XXWIDGETS_DEBUGGER_FORMAT_CPM_8080) preferred = BACKEND_CPM_8080;
+    }
+    if (info.format == XXWIDGETS_DEBUGGER_FORMAT_S19_6800 && old_format == XXWIDGETS_DEBUGGER_FORMAT_S19_6809 &&
+        (!state->probed || !strcmp(program, state->probed_program))) preferred = BACKEND_S19_6809;
+    if (info.elf_function_count && (!state->probed || strcmp(program, state->probed_program) ||
+        info.elf_initializer != state->info.elf_initializer || info.elf_function_count != state->info.elf_function_count ||
+        memcmp(info.elf_functions, state->info.elf_functions, sizeof(info.elf_functions)))) {
+        wchar_t names[16][96];
+        const wchar_t *items[17] = {info.elf_initializer ? L"Initializers only" : L"Choose a function..."};
+        for (unsigned i = 0; i < info.elf_function_count; ++i) {
+            for (size_t j = 0; j <= strlen(info.elf_functions[i]); ++j) names[i][j] = info.elf_functions[i][j];
+            items[i + 1] = names[i];
+        }
+        status = choices(state->function, items, info.elf_function_count + 1);
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state->function, 0);
+        if (status != XXWIDGETS_OK) return status;
+    }
     strcpy(state->probed_program, program);
     state->probed = 1;
     state->info = info;
@@ -361,6 +403,16 @@ static xxwidgets_status project_refresh(project_state *state, int *changed)
     if (info.backends & XXWIDGETS_DEBUGGER_PROJECT_EMULATOR) {
         labels[state->backend_count] = info.emulator_label[0] ? info.emulator_label : L"Emulator";
         state->backend_values[state->backend_count++] = BACKEND_EMULATOR;
+        if (info.format == XXWIDGETS_DEBUGGER_FORMAT_S19_6800) {
+            labels[state->backend_count] = L"Emulator (MC6809)";
+            state->backend_values[state->backend_count++] = BACKEND_S19_6809;
+        }
+        if (info.cpm_available && info.format == XXWIDGETS_DEBUGGER_FORMAT_COM) {
+            labels[state->backend_count] = L"Emulator (CP/M Z80)";
+            state->backend_values[state->backend_count++] = BACKEND_CPM_Z80;
+            labels[state->backend_count] = L"Emulator (CP/M 8080)";
+            state->backend_values[state->backend_count++] = BACKEND_CPM_8080;
+        }
         if (info.dos_exe_available) {
             labels[state->backend_count] = L"Emulator (MS-DOS EXE)";
             state->backend_values[state->backend_count++] = BACKEND_DOS_EXE;
@@ -405,7 +457,8 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->syntax, &selected->att_syntax);
     int mode = project_mode(state);
     emulate = mode != BACKEND_NATIVE;
-    if (mode != BACKEND_DOS_EXE && !project_x86_controls(state->info.arch)) {
+    if (mode == BACKEND_CPM_Z80 || mode == BACKEND_CPM_8080 ||
+        (mode != BACKEND_DOS_EXE && !project_x86_controls(state->info.arch))) {
         selected->cpu_profile = 0;
         selected->att_syntax = 0;
     }
@@ -448,6 +501,26 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
         snprintf(error, error_capacity, "Choose a valid backend, format, and debug breakpoint.");
         return XXWIDGETS_INVALID_ARGUMENT;
     }
+    if (emulate && state->info.elf_function_count) {
+        int index = 0;
+        status = xxwidgets_widget_get_value(state->function, &index);
+        if (status != XXWIDGETS_OK || index < 0 || (unsigned)index > state->info.elf_function_count) return XXWIDGETS_INVALID_ARGUMENT;
+        const char *args = selected->arguments + strspn(selected->arguments, " \t");
+        int manual = !strncmp(args, "--export=", 9);
+        if (index) {
+            char command[sizeof(selected->arguments)];
+            if (manual) args += strcspn(args, " \t");
+            int n = snprintf(command, sizeof(command), "--export=%s %s", state->info.elf_functions[index - 1], args);
+            if (n < 0 || (size_t)n >= sizeof(command)) {
+                snprintf(error, error_capacity, "Argument list is too long for the selected export.");
+                return XXWIDGETS_INVALID_ARGUMENT;
+            }
+            strcpy(selected->arguments, command);
+        } else if ((!manual && !state->info.elf_initializer) || (manual && !strcspn(args + 9, " \t"))) {
+            snprintf(error, error_capacity, "Choose an exported ELF function.");
+            return XXWIDGETS_INVALID_ARGUMENT;
+        }
+    }
     status = xxwidgets_debugger_arguments_parse(selected->program, selected->arguments, &argc, &argv, error, error_capacity);
     xxwidgets_debugger_arguments_free(argc, argv);
     return status;
@@ -462,7 +535,7 @@ xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, x
     const wchar_t *const profiles[] = {host == 1 ? L"Auto (Generic Intel)" : host == 2 ? L"Auto (Generic AMD)" : L"Auto (Generic x86)",
                                       L"Generic Intel", L"Generic AMD", L"Generic x86", L"Intel Skylake", L"AMD Zen 4"};
     static const wchar_t *const backends[] = {L"Native debugger", L"Emulator"};
-    static const wchar_t *const formats[] = {L"auto", L"com", L"mz", L"pe32", L"pe64", L"elf32", L"elf64", L"macho32", L"macho64", L"hunk", L"lx", L"ne", L"dos-exe"};
+    static const wchar_t *const formats[] = {L"auto", L"com", L"mz", L"pe32", L"pe64", L"elf32", L"elf64", L"macho32", L"macho64", L"hunk", L"lx", L"ne", L"dos-exe", L"prg", L"cpm-z80", L"cpm-8080", L"cbm-prg", L"s19-6800", L"s19-6809", L"dex", L"apk", L"cil"};
     static const xxwidgets_shortcut shortcuts[] = {{"Escape", DIALOG_CANCEL}, {"Ctrl+O", PROJECT_BROWSE}};
     project_state state = {0};
     xxwidgets_debugger_project_settings selected = {0};
@@ -506,6 +579,8 @@ xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, x
     CONTROL(exitkill, XXWIDGETS_CHECKBOX, "Kill target if tracer exits (PTRACE_O_EXITKILL)");
     CONTROL(auto_pages, XXWIDGETS_CHECKBOX, "Use mprotect for ELF data, heap and stack");
 #endif
+    CONTROL(function_label, XXWIDGETS_LABEL, "After ELF initialization");
+    CONTROL(function, XXWIDGETS_COMBOBOX, "");
     CONTROL(hint, XXWIDGETS_LABEL, "Use quotes around arguments with spaces; no shell expansion.\nEntry Point: stop at entry. None: run immediately.");
     CONTROL(error, XXWIDGETS_LABEL, "");
     CONTROL(start, XXWIDGETS_BUTTON, "Start debugging");

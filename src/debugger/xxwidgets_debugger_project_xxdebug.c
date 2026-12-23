@@ -2,6 +2,7 @@
 #include "xxwidgets/xxwidgets_debugger_xxdebug.h"
 #include "xxfclib/fs/xx_fs.h"
 #include "xxfclib/io/xx_io.h"
+#include "xxfclib/formats/firmware/srec/xx_srec.h"
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
@@ -20,6 +21,14 @@ static uint32_t read32(const unsigned char *p, int little)
 static uint64_t read64(const unsigned char *p, int little)
 {
     return little ? (uint64_t)read32(p, 1) | (uint64_t)read32(p + 4, 1) << 32 : (uint64_t)read32(p, 0) << 32 | read32(p + 4, 0);
+}
+
+static int prg_suffix(const char *path)
+{
+    size_t length = strlen(path);
+    if (length < 4) return 0;
+    path += length - 4;
+    return path[0] == '.' && (path[1] == 'p' || path[1] == 'P') && (path[2] == 'r' || path[2] == 'R') && (path[3] == 'g' || path[3] == 'G');
 }
 
 static int com_suffix(const char *path)
@@ -58,26 +67,71 @@ static void native_label(xxwidgets_debugger_project_info *info)
     wcscpy(info->emulator_label, L"Emulator");
 }
 
-/* FreeBSD/i386 and MIPS sessions require static process images. */
-static int static_elf_programs(xx_io_device *device, int64_t size, const unsigned char *header, int bits, int little)
+enum elf_segment_flags { ELF_HAS_LOAD = 1, ELF_HAS_DYNAMIC = 2, ELF_HAS_INTERP = 4 };
+
+static int elf_program_flags(xx_io_device *device, int64_t size, const unsigned char *header, int bits, int little)
 {
     uint64_t offset = bits == 64 ? read64(header + 32, little) : read32(header + 28, little);
     unsigned count = read16(header + (bits == 64 ? 56 : 44), little);
     unsigned stride = bits == 64 ? 56 : 32;
     unsigned char type[4];
-    int load = 0;
+    int flags = 0;
     if (!count || count > 256 || read16(header + (bits == 64 ? 54 : 42), little) != stride ||
         offset > (uint64_t)size || count * stride > (uint64_t)size - offset) return 0;
     for (unsigned i = 0; i < count; ++i) {
         if (!xx_io_read_at(device, (int64_t)offset + stride * i, type, sizeof(type))) return 0;
         unsigned kind = read32(type, little);
-        if (kind == 2 || kind == 3) return 0; /* PT_DYNAMIC or PT_INTERP */
-        if (kind == 1) load = 1;
+        if (kind == 1) flags |= ELF_HAS_LOAD;
+        if (kind == 2) flags |= ELF_HAS_DYNAMIC;
+        if (kind == 3) flags |= ELF_HAS_INTERP;
     }
-    return load;
+    return flags;
 }
 
-static void probe_elf(xx_io_device *device, int64_t size, const unsigned char *header, size_t got, int native_available,
+static int static_elf_programs(xx_io_device *device, int64_t size, const unsigned char *header, int bits, int little)
+{
+    return elf_program_flags(device, size, header, bits, little) == ELF_HAS_LOAD;
+}
+
+/* Inspect only the bounded program table. The image loader performs
+ * final validation when the user starts a session. */
+static int spu_programs(xx_io_device *device, uint64_t size, const unsigned char *header)
+{
+    uint64_t offset = read32(header + 28, 0);
+    uint32_t entry = read32(header + 24, 0), starts[128], ends[128];
+    unsigned count = read16(header + 44, 0), used = 0;
+    int mapped = 0;
+    if ((entry & 3u) || !count || count > 128 || offset < 52 || offset > size || count * 32u > size - offset ||
+        read16(header + 42, 0) != 32 || read32(header + 36, 0)) return 0;
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned char ph[32];
+        if (!xx_io_read_at(device, (int64_t)offset + 32 * i, ph, sizeof(ph))) return 0;
+        uint32_t type = read32(ph, 0);
+        if (type == 2 || type == 3) return 0;
+        if (type != 1) continue;
+        uint32_t off = read32(ph + 4, 0), start = read32(ph + 8, 0);
+        uint32_t bytes = read32(ph + 16, 0), mem = read32(ph + 20, 0);
+        if (off > size || bytes > size - off || bytes > mem || start > 0x40000u || mem > 0x40000u - start) return 0;
+        if (!mem) continue;
+        for (unsigned j = 0; j < used; ++j) if (start < ends[j] && starts[j] < start + mem) return 0;
+        starts[used] = start;
+        ends[used++] = start + mem;
+        if ((read32(ph + 24, 0) & 1u) && bytes >= 4 && entry >= start && entry - start <= bytes - 4) mapped = 1;
+    }
+    return mapped;
+}
+
+static int collect_elf_function(void *context, const char *name, uint64_t address)
+{
+    xxwidgets_debugger_project_info *info = context;
+    (void)address;
+    if (!name || !*name || strlen(name) >= sizeof(info->elf_functions[0])) return 1;
+    if (name[strspn(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.$@")]) return 1;
+    strcpy(info->elf_functions[info->elf_function_count++], name);
+    return info->elf_function_count < sizeof(info->elf_functions) / sizeof(info->elf_functions[0]);
+}
+
+static void probe_elf(const char *program, xx_io_device *device, int64_t size, const unsigned char *header, size_t got, int native_available,
                       int emulator_available, xxwidgets_debugger_project_info *info)
 {
     int bits = got > 4 && header[4] == 1 ? 32 : got > 4 && header[4] == 2 ? 64 : 0;
@@ -99,15 +153,74 @@ static void probe_elf(xx_io_device *device, int64_t size, const unsigned char *h
     else if (bits == 32 && machine == 40) info->arch = XXWIDGETS_DEBUGGER_ARCH_ARM32;
     linux_abi = abi == 0 || abi == 3 || (abi == 97 && info->arch == XXWIDGETS_DEBUGGER_ARCH_ARM32);
     info->format = bits == 64 ? XXWIDGETS_DEBUGGER_FORMAT_ELF64 : XXWIDGETS_DEBUGGER_FORMAT_ELF32;
+    if (machine == 23) {
+        info->arch = XXWIDGETS_DEBUGGER_ARCH_SPU;
+        wcscpy(info->emulator_label, L"Emulator (Cell SPU)");
+        snprintf(info->target, sizeof(info->target), "ELF%d / Cell SPU / %s", bits, little ? "LE" : "BE");
+        if (bits != 32 || little || type != 2 || abi || !spu_programs(device, (uint64_t)size, header))
+            snprintf(info->message, sizeof(info->message), "Choose a big-endian static SPU ELF32 image fitting 256 KiB of local store.");
+        else if (emulator_available && (xxdebug_backend_emul()->caps & XXDEBUG_CAP_SPU_ELF))
+            info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+        else snprintf(info->message, sizeof(info->message), "SPU emulation is unavailable in this build.");
+        return;
+    }
     if (abi == 9 || (abi == 0 && !memcmp(header + 8, "FreeBSD", 7))) {
         wcscpy(info->emulator_label, L"Emulator (FreeBSD)");
         snprintf(info->target, sizeof(info->target), "ELF%d / FreeBSD / OS ABI %u / machine %u", bits, abi, machine);
-        if (abi == 9 && little && bits == 32 && x86 && type == 2 && static_elf_programs(device, size, header, bits, little)) {
-            snprintf(info->target, sizeof(info->target), "ELF32 / x86 / FreeBSD");
+        int arm64 = bits == 64 && machine == 183;
+        int arm32 = bits == 32 && machine == 40 && header[39] == 5;
+        if (abi == 9 && little && (x86 || arm64 || arm32) && type == 2 && static_elf_programs(device, size, header, bits, little)) {
+            snprintf(info->target, sizeof(info->target), "ELF%d / %s / FreeBSD", bits, arm64 ? "ARM64" : arm32 ? (header[24] & 1 ? "Thumb" : "ARM32") :
+                     bits == 64 ? "amd64" : "x86");
             if (emulator_available) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
         } else {
-            snprintf(info->message, sizeof(info->message), "FreeBSD requires a static i386 executable with ELF OS ABI 9.");
+            snprintf(info->message, sizeof(info->message), "FreeBSD requires a static i386, amd64, ARM EABI5 or ARM64 executable with ELF OS ABI 9.");
         }
+        return;
+    }
+    /* Let the primary loader distinguish standalone libraries from PIE.
+     * A library has no native process entry. Stop at its first initializer. */
+    if (type == 3 && linux_abi && (x86 || machine == 40 || machine == 183 || machine == 8)) {
+        int flags = elf_program_flags(device, size, header, bits, little);
+        uint64_t original_entry = bits == 64 ? read64(header + 24, little) : read32(header + 24, little);
+        uint64_t entry = 0;
+        xxdebug_status probe = XXDEBUG_E_UNSUPPORTED;
+        /* Avoid loading ordinary PIE executables into a temporary emulator
+         * when opening the project dialog. A library with dependencies can
+         * fail the standalone loader without becoming a native executable. */
+        if (emulator_available && flags == (ELF_HAS_LOAD | ELF_HAS_DYNAMIC))
+            probe = xxdebug_probe_elf_functions(program, bits == 64 ? XXDEBUG_FORMAT_ELF64 : XXDEBUG_FORMAT_ELF32,
+                                                &entry, collect_elf_function, info);
+        if (probe == XXDEBUG_OK || probe == XXDEBUG_E_NOT_FOUND || (!original_entry && (flags & ELF_HAS_DYNAMIC))) {
+            const char *cpu = x86 ? (bits == 64 ? "x86-64" : "x86") : machine == 183 ? "ARM64" :
+                              machine == 40 ? ((entry & 1) ? "Thumb" : "ARM32") : (bits == 64 ? "MIPS64" : "MIPS32");
+            if (machine == 8) info->arch = bits == 64 ? XXWIDGETS_DEBUGGER_ARCH_MIPS64 : XXWIDGETS_DEBUGGER_ARCH_MIPS32;
+            snprintf(info->target, sizeof(info->target), "ELF%d / %s%s / Linux shared library", bits, cpu, machine == 8 ? (little ? " LE" : " BE") : "");
+            wcscpy(info->emulator_label, L"Emulator (ELF initializer)");
+            info->elf_initializer = probe == XXDEBUG_OK;
+            if (info->elf_initializer || info->elf_function_count) {
+                info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+                if (!info->elf_initializer) wcscpy(info->emulator_label, L"Emulator (ELF function)");
+                if (info->elf_function_count)
+                    snprintf(info->message, sizeof(info->message), "Select a function compatible with (argc, argv, envp).\nFor other exports, put --export=NAME first in Arguments.");
+            }
+            else if (probe == XXDEBUG_E_NOT_FOUND)
+                snprintf(info->message, sizeof(info->message), "No ELF initializer. Open the executable that loads this library.");
+            else
+                snprintf(info->message, sizeof(info->message), "Cannot start this ET_DYN library alone. Open the executable that loads it.");
+            return;
+        }
+    }
+    if ((machine == 20 || machine == 21) && linux_abi) {
+        unsigned flags = read32(header + (bits == 64 ? 48 : 36), little);
+        int valid = bits == 64 ? machine == 21 && flags <= 2 : machine == 20 && !flags;
+        const char *profile = bits == 64 && flags == 1 ? " ELFv1" : bits == 64 && flags == 2 ? " ELFv2" : "";
+        info->arch = bits == 64 ? XXWIDGETS_DEBUGGER_ARCH_PPC64 : XXWIDGETS_DEBUGGER_ARCH_PPC32;
+        snprintf(info->target, sizeof(info->target), "ELF%d / PowerPC%d %s%s / Linux", bits, bits, little ? "LE" : "BE", profile);
+        if (!valid || type != 2 || !static_elf_programs(device, size, header, bits, little))
+            snprintf(info->message, sizeof(info->message), "Choose a static PowerPC ET_EXEC executable with a supported ABI.");
+        else if (emulator_available && (xxdebug_backend_emul()->caps & XXDEBUG_CAP_PPC_ELF))
+            info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
         return;
     }
     if (machine == 8 && linux_abi) {
@@ -189,7 +302,39 @@ static int dos_entry_available(const unsigned char *header, size_t got, int64_t 
            (!relocations || read16(header + 24, 1) + relocations * 4u <= bytes);
 }
 
-static void probe_mz(xx_io_device *device, int64_t size, const unsigned char *header, size_t got, int native_available, int emulator_available,
+/* An IA-64 PE entry points to two 64-bit words (code and GP), not
+ * directly to the first instruction. Probe only the two required RVAs. */
+static int ia64_entry_valid(xx_io_device *device, uint64_t size, uint32_t offset, const unsigned char *pe)
+{
+    uint64_t optional = (uint64_t)offset + 24, sections = optional + read16(pe + 20, 1);
+    unsigned count = read16(pe + 6, 1);
+    unsigned char header[64], section[40], descriptor[16];
+    if (read16(pe + 20, 1) < 112 || !count || count > 96 || sections + count * 40u > size ||
+        !xx_io_read_at(device, (int64_t)optional, header, sizeof(header))) return 0;
+    uint64_t base = read64(header + 24, 1), rva = read32(header + 16, 1);
+    uint64_t image_size = read32(header + 56, 1), headers = read32(header + 60, 1);
+    if (!rva || (rva & 7u) || rva + 16 > image_size) return 0;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        uint64_t file = !pass && rva + 16 <= headers ? rva : UINT64_MAX;
+        for (unsigned i = 0; i < count; ++i) {
+            if (!xx_io_read_at(device, (int64_t)(sections + 40u * i), section, sizeof(section))) return 0;
+            uint64_t start = read32(section + 12, 1), raw = read32(section + 16, 1), span = read32(section + 8, 1);
+            if (rva < start || rva + 16 > start + raw) continue;
+            if (pass && (!(read32(section + 36, 1) & 0x20000000u) || (span && rva + 16 > start + span))) continue;
+            file = read32(section + 20, 1) + (rva - start);
+            break;
+        }
+        if (file > size || size - file < 16) return 0;
+        if (pass) return 1;
+        if (!xx_io_read_at(device, (int64_t)file, descriptor, sizeof(descriptor))) return 0;
+        uint64_t code = read64(descriptor, 1);
+        if ((code & 15u) || code < base || image_size < 16 || code - base > image_size - 16) return 0;
+        rva = code - base;
+    }
+    return 0;
+}
+
+static void probe_mz(const char *program, xx_io_device *device, int64_t size, const unsigned char *header, size_t got, int native_available, int emulator_available,
                      xxwidgets_debugger_project_info *info)
 {
     unsigned char pe[26];
@@ -222,19 +367,50 @@ static void probe_mz(xx_io_device *device, int64_t size, const unsigned char *he
         }
         unsigned machine = read16(pe + 4, 1), magic = read16(pe + 24, 1);
         int bits = magic == 0x10b ? 32 : magic == 0x20b ? 64 : 0;
+        /* Only open the managed loader when PE data directory 14 is present. */
+        unsigned directory = bits == 64 ? 112u : 96u;
+        uint64_t optional = (uint64_t)offset + 24;
+        unsigned char clr[8], directories[4];
+        if (bits && read16(pe + 20, 1) >= directory + 120 && optional + directory + 120 <= (uint64_t)size &&
+            xx_io_read_at(device, (int64_t)(optional + directory - 4), directories, sizeof(directories)) && read32(directories, 1) >= 15 &&
+            xx_io_read_at(device, (int64_t)(optional + directory + 112), clr, sizeof(clr)) && read32(clr, 1) && read32(clr + 4, 1) >= 72) {
+            unsigned width = 0;
+            xxdebug_status status = xxdebug_probe_cil(program, &width);
+            info->format = XXWIDGETS_DEBUGGER_FORMAT_CIL;
+            info->arch = width == 8 ? XXWIDGETS_DEBUGGER_ARCH_CIL64 : XXWIDGETS_DEBUGGER_ARCH_CIL32;
+            wcscpy(info->emulator_label, L"Emulator (.NET CIL)");
+            snprintf(info->target, sizeof(info->target), "Managed PE / CIL%u / .NET", width ? width * 8 : (unsigned)bits);
+            if (emulator_available && (status == XXDEBUG_OK || status == XXDEBUG_E_NOT_FOUND)) {
+                info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+                if (status == XXDEBUG_E_NOT_FOUND)
+                    snprintf(info->message, sizeof(info->message), "Specify a static method in Arguments, e.g. --method=Demo::Main()System.Int32");
+            } else snprintf(info->message, sizeof(info->message), "CIL: %s", xxdebug_status_string(status));
+            return;
+        }
         int x86 = (bits == 32 && machine == 0x14c) || (bits == 64 && machine == 0x8664);
         int arm = machine == 0x1c0 || machine == 0x1c2 || machine == 0x1c4;
         if (x86) info->arch = bits == 64 ? XXWIDGETS_DEBUGGER_ARCH_X86_64 : XXWIDGETS_DEBUGGER_ARCH_X86_32;
+        else if (bits == 64 && machine == 0x200) info->arch = XXWIDGETS_DEBUGGER_ARCH_IA64;
         else if (bits == 64 && machine == 0xaa64) info->arch = XXWIDGETS_DEBUGGER_ARCH_ARM64;
         else if (bits == 32 && arm) info->arch = XXWIDGETS_DEBUGGER_ARCH_ARM32;
         snprintf(info->target, sizeof(info->target), "%s / %s / Windows", bits == 64 ? "PE64" : bits == 32 ? "PE32" : "PE",
-                 x86 ? (bits == 64 ? "x86-64" : "x86") : machine == 0xaa64 ? "ARM64" : arm ? "ARM32" : "other CPU");
+                 x86 ? (bits == 64 ? "x86-64" : "x86") : machine == 0x200 ? "IA-64" : machine == 0xaa64 ? "ARM64" : arm ? "ARM32" : "other CPU");
         if (bits) info->format = bits == 64 ? XXWIDGETS_DEBUGGER_FORMAT_PE64 : XXWIDGETS_DEBUGGER_FORMAT_PE32;
 #if defined(_WIN32)
         if (native_available && x86 && native_x86(bits)) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_NATIVE;
 #else
         (void)native_available;
 #endif
+        if (info->arch == XXWIDGETS_DEBUGGER_ARCH_IA64) {
+            if (!ia64_entry_valid(device, (uint64_t)size, offset, pe)) {
+                snprintf(info->message, sizeof(info->message), "IA-64 requires a PE32+ entry descriptor pointing to an aligned executable bundle.");
+                return;
+            }
+            if (!emulator_available || !(xxdebug_backend_emul()->caps & XXDEBUG_CAP_IA64_PE)) {
+                snprintf(info->message, sizeof(info->message), "IA-64 Windows emulation is unavailable in this build.");
+                return;
+            }
+        }
         if (emulator_available && info->arch != XXWIDGETS_DEBUGGER_ARCH_UNKNOWN) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
         if (info->arch == XXWIDGETS_DEBUGGER_ARCH_UNKNOWN)
             snprintf(info->message, sizeof(info->message), "Unsupported PE machine or incompatible optional header.");
@@ -258,6 +434,7 @@ static void probe_macho(xx_io_device *device, int64_t size, const unsigned char 
 {
     uint32_t magic = got >= 4 ? read32(header, 0) : 0;
     int arm64 = macho_arm64(header, got);
+    int arm64e = arm64 && (read32(header + 8, 1) & 0xffffffu) == 2;
     int fat = magic == UINT32_C(0xcafebabe) || magic == UINT32_C(0xbebafeca) || magic == UINT32_C(0xcafebabf) || magic == UINT32_C(0xbfbafeca);
     wcscpy(info->emulator_label, L"Emulator (macOS)");
     if (fat && got >= 8) {
@@ -281,9 +458,10 @@ static void probe_macho(xx_io_device *device, int64_t size, const unsigned char 
                 }
                 if (read32(slice, little) != UINT32_C(0x0100000c)) continue;
                 unsigned subtype = read32(slice + 4, little), cpu = subtype & 0xffffffu;
-                int rank = cpu == 2 ? 2 : cpu == 0 ? 1 : 0;
+                int rank = cpu == 2 ? 2 : cpu <= 1 ? 1 : 0;
                 if (rank <= best) continue;
                 best = rank;
+                arm64e = cpu == 2;
                 arm64 = length >= sizeof(image) && xx_io_read_at(device, (int64_t)offset, image, sizeof(image)) &&
                         macho_arm64(image, sizeof(image)) && read32(image + 8, 1) == subtype;
             }
@@ -294,7 +472,7 @@ static void probe_macho(xx_io_device *device, int64_t size, const unsigned char 
         info->format = XXWIDGETS_DEBUGGER_FORMAT_MACHO64;
         if (emulator_available) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
     }
-    snprintf(info->target, sizeof(info->target), "%s / %s / macOS", fat ? "Universal Mach-O" : "Mach-O", arm64 ? "ARM64" : "other CPU");
+    snprintf(info->target, sizeof(info->target), "%s / %s / macOS", fat ? "Universal Mach-O" : "Mach-O", arm64 ? (arm64e ? "ARM64e" : "ARM64") : "other CPU");
 #if defined(__APPLE__) && (defined(__arm64__) || defined(__aarch64__))
     if (native_available && arm64) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_NATIVE;
 #else
@@ -333,9 +511,9 @@ xxwidgets_status xxwidgets_debugger_xxdebug_probe_project(const char *program, x
         return XXWIDGETS_OK;
     }
     magic = got >= 4 ? read32(header, 0) : 0;
-    if (got >= 4 && !memcmp(header, "\177ELF", 4)) probe_elf(device, size, header, got, native_available, emulator_available, info);
+    if (got >= 4 && !memcmp(header, "\177ELF", 4)) probe_elf(program, device, size, header, got, native_available, emulator_available, info);
     else if (got >= 2 && ((!memcmp(header, "MZ", 2)) || !memcmp(header, "ZM", 2))) {
-        probe_mz(device, size, header, got, native_available, emulator_available, info);
+        probe_mz(program, device, size, header, got, native_available, emulator_available, info);
         info->dos_exe_available = (info->backends & XXWIDGETS_DEBUGGER_PROJECT_EMULATOR) && dos_entry_available(header, got, size);
     } else if (got >= 2 && !memcmp(header, "LX", 2)) probe_legacy_x86(device, size, 0, 0, emulator_available, info);
     else if (magic == UINT32_C(0xfeedface) || magic == UINT32_C(0xcefaedfe) || magic == UINT32_C(0xfeedfacf) || magic == UINT32_C(0xcffaedfe) ||
@@ -350,9 +528,57 @@ xxwidgets_status xxwidgets_debugger_xxdebug_probe_project(const char *program, x
             read32(header + 16, 0) >= read32(header + 8, 0) || read32(header + 16, 0) - read32(header + 12, 0) >= 65536u)
             snprintf(info->message, sizeof(info->message), "Incomplete or unsupported Amiga Hunk executable.");
         else if (emulator_available) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+    } else if (got >= 2 && header[0] == 0x60 && header[1] == 0x1a && !com_suffix(program)) {
+        info->format = XXWIDGETS_DEBUGGER_FORMAT_ATARI_PRG;
+        info->arch = XXWIDGETS_DEBUGGER_ARCH_M68K;
+        wcscpy(info->emulator_label, L"Emulator (Atari ST)");
+        snprintf(info->target, sizeof(info->target), "Atari PRG / MC68000 / TOS");
+        if (got < 28 || read32(header + 2, 0) < 2 ||
+            UINT64_C(28) + read32(header + 2, 0) + read32(header + 6, 0) + read32(header + 14, 0) +
+                ((header[26] || header[27]) ? 0u : 4u) > (uint64_t)size ||
+            (uint64_t)read32(header + 2, 0) + read32(header + 6, 0) + read32(header + 10, 0) > 0x400000 - 0x10100 - 4096)
+            snprintf(info->message, sizeof(info->message), "Incomplete or oversized Atari ST executable.");
+        else if (emulator_available) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+    } else if (got >= 4 && (!memcmp(header, "dex\n", 4) || !memcmp(header, "PK\003\004", 4))) {
+        int apk = header[0] == 'P';
+        xxdebug_status status = xxdebug_probe_dex(program, apk ? XXDEBUG_FORMAT_APK : XXDEBUG_FORMAT_DEX);
+        info->format = apk ? XXWIDGETS_DEBUGGER_FORMAT_APK : XXWIDGETS_DEBUGGER_FORMAT_DEX;
+        info->arch = XXWIDGETS_DEBUGGER_ARCH_DALVIK;
+        wcscpy(info->emulator_label, L"Emulator (Dalvik)");
+        snprintf(info->target, sizeof(info->target), "%s / Dalvik / static method", apk ? "APK" : "DEX");
+        if (emulator_available && (status == XXDEBUG_OK || status == XXDEBUG_E_NOT_FOUND)) {
+            info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+            if (status == XXDEBUG_E_NOT_FOUND)
+                snprintf(info->message, sizeof(info->message), "Specify a static method without arguments, e.g. LDemo;->start()V, in Arguments.");
+        } else snprintf(info->message, sizeof(info->message), "Dalvik: %s", xxdebug_status_string(status));
+    } else if (!com_suffix(program) && !prg_suffix(program) && xx_srec_check_magic(header, got)) {
+        xx_srec srec;
+        info->format = XXWIDGETS_DEBUGGER_FORMAT_S19_6800;
+        info->arch = XXWIDGETS_DEBUGGER_ARCH_MC6800;
+        wcscpy(info->emulator_label, L"Emulator (MC6800)");
+        snprintf(info->target, sizeof(info->target), "Motorola S-record / choose target CPU");
+        xx_srec_init(&srec, device, 0);
+        if (size > 1024 * 1024 || !xx_srec_handle_base_info(&srec.format, NULL) || srec.address_width != 2 ||
+            !srec.has_entry_point || srec.entry_point < srec.load_address || srec.entry_point > srec.end_address ||
+            srec.end_address > UINT16_MAX || srec.stream_end != size ||
+            (srec.has_record_count && srec.declared_record_count != srec.number_of_data_records))
+            snprintf(info->message, sizeof(info->message), "Expected valid 16-bit S1 records with an S9 entry point.");
+        else if (emulator_available && (xxdebug_backend_emul()->caps & XXDEBUG_CAP_S19))
+            info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+        xx_srec_destroy(&srec);
+    } else if (prg_suffix(program)) {
+        info->format = XXWIDGETS_DEBUGGER_FORMAT_CBM_PRG;
+        info->arch = XXWIDGETS_DEBUGGER_ARCH_MOS6502;
+        wcscpy(info->emulator_label, L"Emulator (MOS 6502)");
+        snprintf(info->target, sizeof(info->target), "Commodore PRG / MOS 6502 / flat memory");
+        if (got < 3 || size - 2 > 65536 - (int)read16(header, 1))
+            snprintf(info->message, sizeof(info->message), "The PRG needs a load address and code fitting 64 KiB.");
+        else if (emulator_available && (xxdebug_backend_emul()->caps & XXDEBUG_CAP_CBM_PRG))
+            info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
     } else if (com_suffix(program)) {
         info->format = XXWIDGETS_DEBUGGER_FORMAT_COM;
         info->arch = XXWIDGETS_DEBUGGER_ARCH_X86_16;
+        info->cpm_available = emulator_available && (xxdebug_backend_emul()->caps & XXDEBUG_CAP_CPM) && size > 0 && size <= 0xeefe;
         wcscpy(info->emulator_label, L"Emulator (DOS)");
         snprintf(info->target, sizeof(info->target), "COM / x86 / DOS");
         if (emulator_available) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
