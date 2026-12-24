@@ -3959,7 +3959,7 @@ static xxwidgets_status cocoa_sync_backend(xxwidgets_widget *widget)
                     MAX(1, size.height - address_height - 2))];
                 NSString *archive = [NSString stringWithUTF8String:xxwidgets_archivebrowser_archive(widget)];
                 NSString *directory = [NSString stringWithUTF8String:xxwidgets_archivebrowser_directory(widget)];
-                [state->browser_address setStringValue:[NSString stringWithFormat:@"%@:/%@", archive, directory]];
+                [state->browser_address setStringValue:[archive length] || [directory length] ? [NSString stringWithFormat:@"%@:/%@", archive, directory] : @""];
                 if (state->rendered_hex_revision != widget->browser_revision) {
                     while ([[table tableColumns] count] > 5)
                         [table removeTableColumn:[[table tableColumns] objectAtIndex:5]];
