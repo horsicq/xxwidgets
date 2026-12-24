@@ -3602,6 +3602,22 @@ static LRESULT CALLBACK win32_die_proc(HWND handle, UINT message, WPARAM wp, LPA
         return 0;
     }
     if (message == WM_CONTEXTMENU && xxwidgets_focusable(widget) && !widget->app->syncing && !native->die_dragging) {
+        if (widget->kind == XXWIDGETS_CODEVIEW && xxwidgets_codeview_context_events(widget)) {
+            /* The application's menu: the caret goes to the clicked place
+             * first (a SELECT event), then CONTEXT_MENU with the view point;
+             * from the keyboard it opens at the caret. */
+            POINT point = {(short)LOWORD(lp), (short)HIWORD(lp)};
+            if (lp == (LPARAM)-1) {
+                (void)xxwidgets_codeview_key(widget, XXWIDGETS_KEY_CONTEXT, 0);
+                return 0;
+            }
+            ScreenToClient(handle, &point);
+            SetFocus(handle);
+            win32_die_hit(widget, point.x, point.y, 0);
+            if (GetWindowSubclass(handle, win32_die_proc, id, NULL))
+                xxwidgets_emit_context(widget, (int)(xxwidgets_codeview_cursor(widget) > INT_MAX ? INT_MAX : xxwidgets_codeview_cursor(widget)), point.x, point.y);
+            return 0;
+        }
         win32_die_context_menu(widget, handle, lp);
         return 0;
     }

@@ -1424,6 +1424,8 @@ int xxwidgets_codeview_key(xxwidgets_widget *w, int key, unsigned mods)
             if (xxwidgets_codeview_set_selection(w, 0, s->length) == XXWIDGETS_OK) emit_select(w);
             return 1;
         }
+        /* Ctrl+Shift+C/X/V is the application's when it has that shortcut */
+        if (shift && (c == 'c' || c == 'x' || c == 'v') && xxwidgets_shortcut_dispatch(w->parent, (unsigned)c, mods)) return 1;
         if (c == 'c' || c == 'x' || c == 'v') return clipboard(w, c);
         if (c == 'z' || c == 'y') {
             result = (c == 'y' || shift) ? xxwidgets_codeview_redo(w) : xxwidgets_codeview_undo(w);
