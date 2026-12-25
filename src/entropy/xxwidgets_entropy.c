@@ -692,22 +692,38 @@ xxwidgets_status xxwidgets_entropy_plot_set_samples(xxwidgets_widget *plot, cons
     return status;
 }
 
+/* The most frequent byte's count, the top of the byte chart; at least 1. */
+static double plot_maximum(const entropy_model *m)
+{
+    double maximum = 1;
+    for (size_t i = 0; m && i < 256; ++i)
+        if ((double)m->counts[i] > maximum) maximum = (double)m->counts[i];
+    return maximum;
+}
+
+/* Room for the vertical axis numbers: six characters, more for large counts. */
+static double plot_left(const xxwidgets_widget *widget, double cx)
+{
+    const xxwidgets_entropy *v = widget ? widget->entropy : NULL;
+    int columns = 6;
+    if (v && v->bytes) {
+        int needed = snprintf(NULL, 0, "%.0f", plot_maximum(v->model)) + 1;
+        if (needed > columns) columns = needed;
+    }
+    return columns * cx;
+}
+
 void xxwidgets_entropy_draw(const xxwidgets_widget *widget, double width, double height, double cx, double cy, xxwidgets_plot_draw_fn draw, void *user)
 {
     xxwidgets_entropy *v = widget ? widget->entropy : NULL;
     entropy_model *m = v ? v->model : NULL;
-    double left = 6 * cx, top = cy, right = width - cx, bottom = height - 2 * cy, maximum = 8;
+    double left = plot_left(widget, cx), top = cy, right = width - cx, bottom = height - 2 * cy, maximum = 8;
     char label[64];
     if (!draw || width <= 0 || height <= 0) return;
 #define DRAW(k, x, y, x2, y2, c, t) draw(user, k, x, y, x2, y2, c, t)
     DRAW(1, 0, 0, width, height, 0xf8f8f8, NULL);
     if (right <= left || bottom <= top) return;
-    if (v && v->bytes) {
-        maximum = 1;
-        if (m)
-            for (size_t i = 0; i < 256; ++i)
-                if ((double)m->counts[i] > maximum) maximum = (double)m->counts[i];
-    }
+    if (v && v->bytes) maximum = plot_maximum(m);
     if (v && !v->bytes && m && v->selected_region < m->region_count && m->size) {
         xxwidgets_entropy_region region = m->regions[v->selected_region];
         double x = left + (right - left) * (double)region.offset / (double)m->size;
@@ -770,8 +786,9 @@ void xxwidgets_entropy_plot_input(xxwidgets_widget *widget, double x, double wid
     const xxwidgets_entropy_sample *samples = m ? m->samples : widget->entropy_plot_samples;
     size_t count = m ? m->sample_count : widget->entropy_plot_count;
     uint64_t size = m ? m->size : widget->entropy_plot_size, base = m ? m->base : widget->entropy_plot_base;
-    if (!size || (!count && !(v && v->bytes)) || width <= 7 * cell_x) return;
-    double fraction = (x - 6 * cell_x) / (width - 7 * cell_x);
+    if (!size || (!count && !(v && v->bytes)) || width <= plot_left(widget, cell_x) + cell_x) return;
+    double left = plot_left(widget, cell_x);
+    double fraction = (x - left) / (width - left - cell_x);
     if (fraction < 0) fraction = 0;
     if (fraction > 1) fraction = 1;
     size_t index = 0;

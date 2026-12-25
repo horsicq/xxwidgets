@@ -5,9 +5,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define XXWIDGETS_EXPORTS_MAX_RECORDS 10000U
+#define XXWIDGETS_EXPORTS_MAX_RECORDS 500000U
 #define XXWIDGETS_EXPORTS_MAX_NAME 16384U
-#define XXWIDGETS_EXPORTS_MAX_TEXT (8U * 1024U * 1024U)
+#define XXWIDGETS_EXPORTS_MAX_TEXT (64U * 1024U * 1024U)
 typedef struct xxwidgets_exports xxwidgets_exports;
 typedef struct xxwidgets_exports_data {
     const char *path, *format;
@@ -31,7 +31,7 @@ typedef enum xxwidgets_exports_control_id {
 } xxwidgets_exports_control_id;
 /* Reuses XXWIDGET_EXPORTSVIEWER. All calls use the UI thread. Bounds >=96x20.
  * Copies metadata and all records; no parser/device is owned or read. Up to
- * 10000 records, 16 KiB per UTF-8 name/forwarder and 8 MiB aggregate NUL-inclusive names.
+ * 500000 records, 16 KiB per UTF-8 name/forwarder and 64 MiB aggregate NUL-inclusive names.
  * NULL names/forwarders mean empty; UINT64_MAX ordinal means unknown; offsets use -1 and addresses UINT64_MAX for unknown.
  * Replacement is transactional and resets the filter. Destroy before owner. */
 XXWIDGETS_API xxwidgets_status xxwidgets_exports_create(xxwidgets_widget *, xxwidgets_rect, xxwidgets_exports **);

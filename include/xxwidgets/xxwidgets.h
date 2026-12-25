@@ -324,6 +324,8 @@ XXWIDGETS_API xxwidgets_status xxwidgets_window_set_menu_item_enabled(xxwidgets_
  * Emits DROP_FILES on the window. Disabled by default; hidden/disabled windows
  * and owners blocked by a modal dialog do not receive drops. Native backends
  * support local file/directory paths; enabling on TUI returns UNAVAILABLE.
+ * On macOS files opened from Finder (Open With, the program's icon) arrive the
+ * same way; an earlier one waits until the window is shown.
  * This copies no files and does not delete/move the source. */
 XXWIDGETS_API xxwidgets_status xxwidgets_window_set_accept_file_drops(xxwidgets_widget *window, int accept);
 

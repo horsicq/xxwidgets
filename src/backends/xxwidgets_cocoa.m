@@ -277,7 +277,10 @@ static void cocoa_widget_fonts(xxwidgets_widget *widget)
         NSTableView *table = native;
         for (NSTableColumn *column in [table tableColumns]) {
             [[column dataCell] setFont:font];
-            [[column headerCell] setFont:font];
+            /* AppKit draws headings in its own font but sizes their first
+             * drawing by the cell's: a smaller one clips the descenders. Only
+             * the hex view's attributed titles are drawn in our font. */
+            if (widget->kind == XXWIDGETS_HEXVIEW) [[column headerCell] setFont:font];
         }
         [table setRowHeight:MAX(app->cell_height, ceil([font ascender] - [font descender] + [font leading]) + 4)];
         if (font_changed && widget->kind == XXWIDGETS_HEXVIEW) {
@@ -1580,6 +1583,28 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
 
 @interface XXWidgetsHexHeader : NSTableHeaderView
 @end
+/* A text cell draws at the top of its row: centre it, as the other platforms
+ * do, so that it lines up with the hex view's symbols and the row's icon. */
+@interface XXWidgetsTableCell : NSTextFieldCell
+@end
+@implementation XXWidgetsTableCell
+- (NSRect)drawingRectForBounds:(NSRect)bounds
+{
+    NSRect rect = [super drawingRectForBounds:bounds];
+    CGFloat height = [self cellSizeForBounds:NSMakeRect(0, 0, CGFLOAT_MAX, CGFLOAT_MAX)].height;
+    if (height < NSHeight(rect)) {
+        rect.origin.y += floor((NSHeight(rect) - height) / 2);
+        rect.size.height = height;
+    }
+    return rect;
+}
+@end
+static void cocoa_centre_cells(NSTableColumn *column)
+{
+    XXWidgetsTableCell *cell = [[XXWidgetsTableCell alloc] initTextCell:@""];
+    [column setDataCell:cell];
+    [cell release];
+}
 @interface XXWidgetsHexSymbolCell : NSTextFieldCell {
 @public
     xxwidgets_widget *hex_widget;
@@ -2665,8 +2690,11 @@ static void cocoa_tree_expansion(xxwidgets_widget *widget, NSNotification *notif
         const char *text = xxwidgets_tabular_cell(widget, (size_t)row, col);
         NSString *string = [NSString stringWithUTF8String:text];
         if (!string) string = @"";
+        /* The focused table's selected row is dark blue: light text there. */
+        BOOL emphasized = [table isRowSelected:row] && [[table window] isKeyWindow] && [[table window] firstResponder] == table;
         NSMutableAttributedString *value = [[[NSMutableAttributedString alloc] initWithString:string
-            attributes:@{NSFontAttributeName : [cell font], NSForegroundColorAttributeName : [NSColor textColor]}] autorelease];
+            attributes:@{NSFontAttributeName : [cell font],
+                         NSForegroundColorAttributeName : emphasized ? [NSColor alternateSelectedControlTextColor] : [NSColor textColor]}] autorelease];
         xxwidgets_disasm_span spans[128];
         size_t count = xxwidgets_disasm_spans(widget, (size_t)row, col, [table isRowSelected:row], spans, 128);
         for (size_t i = 0; i < count; ++i) {
@@ -2780,10 +2808,54 @@ static void cocoa_tree_expansion(xxwidgets_widget *widget, NSNotification *notif
 @interface XXWidgetsApplicationDelegate : NSObject <NSApplicationDelegate> {
 @public
     xxwidgets_app *app;
+    NSMutableArray *opened; /* Files Finder asked to open, until a window takes them. */
 }
+- (void)deliverOpened;
 @end
 
 @implementation XXWidgetsApplicationDelegate
+- (void)dealloc
+{
+    [opened release];
+    [super dealloc];
+}
+/* Open With, a double click and a drop on the icon reach the program as a drop
+ * on its window. At launch they come before the window exists, so they wait. */
+- (void)application:(NSApplication *)sender openFiles:(NSArray *)filenames
+{
+    BOOL window = NO, accepts = NO;
+    for (xxwidgets_widget *widget = app ? app->widgets : NULL; widget; widget = widget->next)
+        if (widget->kind == XXWIDGETS_WINDOW) {
+            window = YES;
+            if (widget->accept_file_drops) accepts = YES;
+        }
+    if (!app || (window && !accepts)) {
+        [sender replyToOpenOrPrint:NSApplicationDelegateReplyFailure];
+        return;
+    }
+    if (!opened) opened = [[NSMutableArray alloc] init];
+    [opened addObjectsFromArray:filenames];
+    [sender replyToOpenOrPrint:NSApplicationDelegateReplySuccess];
+}
+- (void)deliverOpened
+{
+    if (![opened count]) return;
+    for (xxwidgets_widget *widget = app->widgets; widget; widget = widget->next) {
+        if (!xxwidgets_can_drop_files(widget)) continue;
+        NSArray *files = [opened autorelease];
+        opened = nil;
+        const char **paths = calloc([files count], sizeof(*paths));
+        size_t count = 0;
+        if (!paths) return;
+        for (NSString *file in files) {
+            const char *path = [file fileSystemRepresentation];
+            if (path) paths[count++] = path;
+        }
+        (void)xxwidgets_emit_drop_files(widget, paths, count);
+        free(paths);
+        return;
+    }
+}
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender
 {
     (void)sender;
@@ -2943,6 +3015,8 @@ static xxwidgets_status cocoa_init_backend(xxwidgets_app *app)
         install_menu(app);
         state->base_menu = [[NSApp mainMenu] retain];
         if (!finished_launching && ![NSApp isRunning]) {
+            /* The program reads its own arguments: AppKit must not open them too. */
+            [[NSUserDefaults standardUserDefaults] registerDefaults:@{@"NSTreatUnknownArgumentsAsOpen" : @"NO"}];
             [NSApp finishLaunching];
             finished_launching = 1;
         }
@@ -3033,6 +3107,7 @@ static xxwidgets_status cocoa_poll_backend(xxwidgets_app *app, int timeout_ms)
     @autoreleasepool {
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout_ms / 1000.0];
         unsigned processed = 0;
+        [((cocoa_app_state *)app->platform)->delegate deliverOpened];
         /* Report sizes AppKit chose during a sync (windowDidResize). A fixed-size
          * window keeps its own size in rect, as on GTK. Handlers cannot create
          * or destroy widgets while polling, so the list stays valid. */
@@ -3346,7 +3421,7 @@ static xxwidgets_status cocoa_create_backend(xxwidgets_widget *widget)
                         cell->hex_widget = widget;
                         [c setDataCell:cell];
                         [cell release];
-                    }
+                    } else cocoa_centre_cells(c);
                     [[c headerCell] setStringValue:[NSString stringWithUTF8String:xxwidgets_hexview_title(widget, i)]];
                     [[c dataCell] setFont:[NSFont userFixedPitchFontOfSize:[NSFont systemFontSize]]];
                     [[c dataCell] setEditable:NO]; [[c dataCell] setLineBreakMode:NSLineBreakByClipping];
@@ -3356,6 +3431,7 @@ static xxwidgets_status cocoa_create_backend(xxwidgets_widget *widget)
                 }
             } else {
             NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"item"];
+            cocoa_centre_cells(column);
             NSFont *row_font = xxwidgets_formatted_rows(widget) ?
                 [NSFont userFixedPitchFontOfSize:[NSFont systemFontSize]] : font;
             [[column dataCell] setFont:row_font ? row_font : font];
@@ -3495,6 +3571,7 @@ static xxwidgets_status cocoa_create_backend(xxwidgets_widget *widget)
                     initWithIdentifier:[NSString stringWithFormat:@"%lu", (unsigned long)index]];
                 NSString *title = [NSString stringWithUTF8String:xxwidgets_tabular_column_title(widget, index)];
                 [[column headerCell] setStringValue:title ? title : @""];
+                cocoa_centre_cells(column);
                 [[column dataCell] setFont:font];
                 [[column dataCell] setEditable:NO];
                 [[column dataCell] setWraps:NO];
@@ -3535,7 +3612,7 @@ static xxwidgets_status cocoa_create_backend(xxwidgets_widget *widget)
                     NSBrowserCell *name_cell = [[NSBrowserCell alloc] initTextCell:@""];
                     [column setDataCell:name_cell];
                     [name_cell release];
-                }
+                } else cocoa_centre_cells(column);
                 [[column dataCell] setFont:font];
                 [[column dataCell] setEditable:NO];
                 [[column dataCell] setLineBreakMode:NSLineBreakByTruncatingTail];
@@ -3969,6 +4046,7 @@ static xxwidgets_status cocoa_sync_backend(xxwidgets_widget *widget)
                             initWithIdentifier:[NSString stringWithFormat:@"%zu", index]];
                         [[column headerCell] setStringValue:[NSString stringWithUTF8String:
                             xxwidgets_archivebrowser_column_title(widget, index)]];
+                        cocoa_centre_cells(column);
                         [[column dataCell] setFont:[[[[table tableColumns] objectAtIndex:0] dataCell] font]];
                         [[column dataCell] setEditable:NO];
                         [[column dataCell] setLineBreakMode:NSLineBreakByTruncatingTail];
@@ -4322,6 +4400,99 @@ static xxwidgets_status cocoa_paste_text(xxwidgets_widget *owner, char *text, si
     }
 }
 
+/* The font panel has no buttons of its own: OK and Cancel are its accessory
+ * view, and closing it cancels. */
+@interface XXWidgetsFontChooser : NSObject {
+@public
+    NSFont *font;
+}
+- (void)chosen:(NSFontManager *)sender;
+- (void)accept:(id)sender;
+- (void)cancel:(id)sender;
+@end
+
+@implementation XXWidgetsFontChooser
+- (void)dealloc
+{
+    [font release];
+    [super dealloc];
+}
+- (void)chosen:(NSFontManager *)sender
+{
+    NSFont *next = [[sender convertFont:font] retain];
+    if (!next) return;
+    [font release];
+    font = next;
+}
+- (void)accept:(id)sender
+{
+    /* What the panel shows, also when it sent no change. */
+    NSFont *next = [[[NSFontPanel sharedFontPanel] panelConvertFont:font] retain];
+    (void)sender;
+    if (next) {
+        [font release];
+        font = next;
+    }
+    [NSApp stopModalWithCode:NSModalResponseOK];
+}
+- (void)cancel:(id)sender
+{ (void)sender; [NSApp stopModalWithCode:NSModalResponseCancel]; }
+@end
+
+static xxwidgets_status cocoa_choose_font(xxwidgets_widget *owner, xxwidgets_font_role role, xxwidgets_font *font, int *accepted)
+{
+    (void)role;
+    @autoreleasepool {
+        NSFontManager *manager = [NSFontManager sharedFontManager];
+        NSFontPanel *panel = [manager fontPanel:YES];
+        XXWidgetsFontChooser *chooser = [[[XXWidgetsFontChooser alloc] init] autorelease];
+        NSView *buttons = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 260, 44)] autorelease];
+        NSButton *ok = [NSButton buttonWithTitle:[NSString stringWithUTF8String:XXW_TR(owner->app, "OK")] target:chooser action:@selector(accept:)];
+        NSButton *cancel = [NSButton buttonWithTitle:[NSString stringWithUTF8String:XXW_TR(owner->app, "Cancel")] target:chooser action:@selector(cancel:)];
+        if (!panel || !chooser || !buttons || !ok || !cancel) return XXWIDGETS_OUT_OF_MEMORY;
+        chooser->font = cocoa_font_create(font, 0);
+        if (!chooser->font) return XXWIDGETS_OUT_OF_MEMORY;
+        NSFont *initial_font = [[chooser->font retain] autorelease];
+        [cancel setFrame:NSMakeRect(12, 8, 114, 28)];
+        [ok setFrame:NSMakeRect(134, 8, 114, 28)];
+        [cancel setKeyEquivalent:@"\033"];
+        [ok setKeyEquivalent:@"\r"];
+        [cancel setAutoresizingMask:NSViewMaxXMargin];
+        [ok setAutoresizingMask:NSViewMinXMargin];
+        [buttons addSubview:cancel];
+        [buttons addSubview:ok];
+        id target = [manager target];
+        SEL action = [manager action];
+        [manager setTarget:chooser];
+        [manager setAction:@selector(chosen:)];
+        [manager setSelectedFont:chooser->font isMultiple:NO];
+        [panel setAccessoryView:buttons];
+        id closing = [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillCloseNotification object:panel queue:nil
+            usingBlock:^(NSNotification *note) { (void)note; [NSApp stopModalWithCode:NSModalResponseCancel]; }];
+        NSModalResponse response = [NSApp runModalForWindow:panel];
+        [[NSNotificationCenter defaultCenter] removeObserver:closing];
+        [panel orderOut:nil];
+        [panel setAccessoryView:nil];
+        [manager setTarget:target];
+        [manager setAction:action];
+        if (response != NSModalResponseOK) return XXWIDGETS_OK;
+        if (![chooser->font isEqual:initial_font]) {
+            NSFont *chosen = chooser->font;
+            NSString *family = [chosen familyName];
+            NSFontTraitMask traits = [manager traitsOfFont:chosen];
+            const char *name = [family hasPrefix:@"."] ? "" : [family UTF8String]; /* "." names the system font. */
+            CGFloat size = round([chosen pointSize]);
+            if (!name || strlen(name) >= sizeof(font->family)) return XXWIDGETS_PLATFORM_ERROR;
+            snprintf(font->family, sizeof(font->family), "%s", name);
+            font->point_size = (unsigned)(size < 4 ? 4 : size > 96 ? 96 : size);
+            font->bold = (traits & NSBoldFontMask) != 0;
+            font->italic = (traits & NSItalicFontMask) != 0;
+        }
+        *accepted = 1;
+        return XXWIDGETS_OK;
+    }
+}
+
 static xxwidgets_status cocoa_choose_file(xxwidgets_widget *owner, xxwidgets_file_dialog_mode mode, const char *title, const char *initial, char **path, int *accepted)
 {
     (void)owner;
@@ -4452,7 +4623,10 @@ static xxwidgets_status cocoa_window_menu(xxwidgets_widget *window)
         }
         NSMenu *previous = state->menu;
         state->menu = menu;
-        if ([NSApp mainMenu] == previous || [(NSWindow *)window->native isMainWindow] || [(NSWindow *)window->native isKeyWindow])
+        /* A program opened in the background has no key window yet: show the
+         * menu now rather than when its window is first clicked. */
+        if ([NSApp mainMenu] == previous || [(NSWindow *)window->native isMainWindow] || [(NSWindow *)window->native isKeyWindow] ||
+            (menu && ![NSApp keyWindow] && [NSApp mainMenu] == app->base_menu))
             [NSApp setMainMenu:menu ? menu : app->base_menu];
         [previous release];
         return XXWIDGETS_OK;
@@ -4733,7 +4907,7 @@ const xxwidgets_backend_ops xxwidgets_native_ops = {
     "AppKit", cocoa_init_backend, cocoa_shutdown_backend, cocoa_poll_backend,
     cocoa_create_backend, cocoa_destroy_backend, cocoa_sync_backend,
     cocoa_read_text_backend, cocoa_read_value_backend, cocoa_focus_backend, cocoa_modal_owner, cocoa_about_content, cocoa_copy_text,
-    cocoa_apply_fonts, NULL, cocoa_preview_font, NULL, NULL, cocoa_choose_file, cocoa_has_focus, cocoa_accept_file_drops, cocoa_hexview_page_rows, cocoa_paste_text, cocoa_hexview_font, cocoa_window_menu, NULL, cocoa_translation_changed,
+    cocoa_apply_fonts, cocoa_choose_font, cocoa_preview_font, NULL, NULL, cocoa_choose_file, cocoa_has_focus, cocoa_accept_file_drops, cocoa_hexview_page_rows, cocoa_paste_text, cocoa_hexview_font, cocoa_window_menu, NULL, cocoa_translation_changed,
     cocoa_set_tooltip,
     cocoa_metrics, cocoa_measure, cocoa_place, cocoa_native_frame, cocoa_minimum_frame,
     cocoa_supports_kind, cocoa_set_icon,

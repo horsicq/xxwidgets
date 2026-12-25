@@ -111,7 +111,7 @@ xxwidgets_status xxwidgets_file_information_set_data(xxwidgets_file_information 
     }
     snprintf(summary, capacity, "%s | %" PRId64 " %s | %zu %s | %s", file_type, size, XXW_TR(information->owner->app, "bytes"), count,
              xxwidgets_app_ngettext(information->owner->app, "structure", "structures", count),
-             XXW_TR(information->owner->app, "Select a structure to inspect its fields"));
+             count ? XXW_TR(information->owner->app, "Select a structure to inspect its fields") : XXW_TR(information->owner->app, "No structures"));
     status = xxwidgets_widget_set_text(information->controls[0], new_path);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_text(information->controls[1], summary);
     if (status == XXWIDGETS_OK) status = xxwidgets_data_struct_view_set_items(information->view, items, count);
