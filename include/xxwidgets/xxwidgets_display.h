@@ -45,6 +45,12 @@ typedef struct xxwidgets_display_input {
 
 typedef void (*xxwidgets_display_input_fn)(xxwidgets_widget *, const xxwidgets_display_input *, void *);
 
+/* A KEY input as the key and modifiers of xxwidgets_shortcut_parse. A display
+ * takes its keys before the window's shortcuts, so a host that keeps shortcuts
+ * during capture looks them up from its input callback. Returns 0 for other
+ * inputs, modifier keys and keys without a shortcut name. */
+XXWIDGETS_API int xxwidgets_display_shortcut_key(const xxwidgets_display_input *input, unsigned int *key, unsigned int *modifiers);
+
 typedef struct xxwidgets_display_config {
     xxwidgets_display_input_fn on_input;
     void *user_data;

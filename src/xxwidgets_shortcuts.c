@@ -20,6 +20,7 @@
  */
 
 #include "xxwidgets_internal.h"
+#include "xxwidgets/xxwidgets_display.h"
 #include "xxwidgets/xxwidgets_forms.h"
 #include <stdlib.h>
 #include <string.h>
@@ -114,6 +115,48 @@ static unsigned int key_name(const char *name)
     return 0;
 }
 
+xxwidgets_status xxwidgets_shortcut_format(unsigned int key, unsigned int modifiers, char *text, size_t size)
+{
+    static const struct {
+        unsigned int mask;
+        const char *name;
+    } mods[] = {{XXWIDGETS_MOD_CTRL, "Ctrl+"}, {XXWIDGETS_MOD_ALT, "Alt+"}, {XXWIDGETS_MOD_SHIFT, "Shift+"}, {XXWIDGETS_MOD_META, "Meta+"}};
+    static const struct {
+        unsigned int key;
+        const char *name;
+    } names[] = {{XXWIDGETS_KEY_ESCAPE, "Escape"}, {XXWIDGETS_KEY_ENTER, "Enter"}, {XXWIDGETS_KEY_TAB, "Tab"}, {XXWIDGETS_KEY_BACKSPACE, "Backspace"},
+                 {XXWIDGETS_KEY_DELETE, "Delete"}, {XXWIDGETS_KEY_INSERT, "Insert"}, {XXWIDGETS_KEY_HOME, "Home"}, {XXWIDGETS_KEY_END, "End"},
+                 {XXWIDGETS_KEY_PAGEUP, "PageUp"}, {XXWIDGETS_KEY_PAGEDOWN, "PageDown"}, {XXWIDGETS_KEY_UP, "Up"}, {XXWIDGETS_KEY_DOWN, "Down"},
+                 {XXWIDGETS_KEY_LEFT, "Left"}, {XXWIDGETS_KEY_RIGHT, "Right"}, {' ', "Space"}, {'+', "Plus"}};
+    char buffer[XXWIDGETS_SHORTCUT_TEXT_MAX] = "", single[4] = "";
+    const char *name = NULL;
+    if (!text || !size) return XXWIDGETS_INVALID_ARGUMENT;
+    text[0] = 0;
+    if (!key) return XXWIDGETS_OK;
+    key = upper(key);
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i)
+        if (names[i].key == key) name = names[i].name;
+    if (!name && key >= XXWIDGETS_KEY_F1 && key < XXWIDGETS_KEY_F1 + 24) {
+        unsigned int number = key - XXWIDGETS_KEY_F1 + 1;
+        size_t at = 0;
+        single[at++] = 'F';
+        if (number >= 10) single[at++] = (char)('0' + number / 10);
+        single[at] = (char)('0' + number % 10);
+        name = single;
+    }
+    if (!name && key < 128) {
+        single[0] = (char)key;
+        if (key_name(single) == key) name = single;
+    }
+    if (!name) return XXWIDGETS_INVALID_ARGUMENT;
+    for (size_t i = 0; i < sizeof(mods) / sizeof(mods[0]); ++i)
+        if (modifiers & mods[i].mask) strcat(buffer, mods[i].name);
+    strcat(buffer, name);
+    if (strlen(buffer) >= size) return XXWIDGETS_INVALID_ARGUMENT;
+    strcpy(text, buffer);
+    return XXWIDGETS_OK;
+}
+
 static xxwidgets_status parse(const char *sequence, shortcut_binding *binding)
 {
     char buffer[128], *part, *next;
@@ -184,6 +227,47 @@ size_t xxwidgets_window_shortcut_count(const xxwidgets_widget *window)
     return window && window->kind == XXWIDGETS_WINDOW ? window->shortcut_count : 0;
 }
 
+int xxwidgets_window_find_shortcut(const xxwidgets_widget *window, unsigned int key, unsigned int modifiers, int *action)
+{
+    if (!window || window->kind != XXWIDGETS_WINDOW || !action) return 0;
+    key = upper(key);
+    for (size_t i = 0; i < window->shortcut_count; ++i)
+        if (window->shortcuts[i].key == key && window->shortcuts[i].modifiers == modifiers) {
+            *action = window->shortcuts[i].action;
+            return 1;
+        }
+    return 0;
+}
+
+int xxwidgets_display_shortcut_key(const xxwidgets_display_input *input, unsigned int *key, unsigned int *modifiers)
+{
+    static const char punctuation[] = "-=[]\\\0;'`,./"; /* HID usages 0x2d..0x38 */
+    static const unsigned int navigation[] = {XXWIDGETS_KEY_INSERT, XXWIDGETS_KEY_HOME, XXWIDGETS_KEY_PAGEUP, XXWIDGETS_KEY_DELETE, XXWIDGETS_KEY_END,
+                                              XXWIDGETS_KEY_PAGEDOWN, XXWIDGETS_KEY_RIGHT, XXWIDGETS_KEY_LEFT, XXWIDGETS_KEY_DOWN, XXWIDGETS_KEY_UP};
+    static const unsigned int editing[] = {XXWIDGETS_KEY_ENTER, XXWIDGETS_KEY_ESCAPE, XXWIDGETS_KEY_BACKSPACE, XXWIDGETS_KEY_TAB, ' '};
+    unsigned int usage, found = 0, mods = 0;
+    if (!input || !key || !modifiers || input->type != XXWIDGETS_DISPLAY_KEY) return 0;
+    usage = input->usage;
+    if (usage >= 0x04 && usage <= 0x1d) found = 'A' + usage - 0x04;
+    else if (usage >= 0x1e && usage <= 0x26) found = '1' + usage - 0x1e;
+    else if (usage == 0x27) found = '0';
+    else if (usage >= 0x28 && usage <= 0x2c) found = editing[usage - 0x28];
+    else if (usage >= 0x2d && usage <= 0x38) found = (unsigned char)punctuation[usage - 0x2d];
+    else if (usage >= 0x3a && usage <= 0x45) found = XXWIDGETS_KEY_F1 + usage - 0x3a;
+    else if (usage >= 0x68 && usage <= 0x73) found = XXWIDGETS_KEY_F1 + 12 + usage - 0x68;
+    else if (usage >= 0x49 && usage <= 0x52) found = navigation[usage - 0x49];
+    else if (usage == 0x56) found = '-';
+    else if (usage == 0x57) found = '+';
+    if (!found) return 0;
+    if (input->modifiers & 0x11u) mods |= XXWIDGETS_MOD_CTRL;
+    if (input->modifiers & 0x22u) mods |= XXWIDGETS_MOD_SHIFT;
+    if (input->modifiers & 0x44u) mods |= XXWIDGETS_MOD_ALT;
+    if (input->modifiers & 0x88u) mods |= XXWIDGETS_MOD_META;
+    *key = found;
+    *modifiers = mods;
+    return 1;
+}
+
 xxwidgets_status xxwidgets_window_set_shortcut_filter(xxwidgets_widget *window, xxwidgets_shortcut_filter_fn filter, void *user)
 {
     if (!window || window->kind != XXWIDGETS_WINDOW) return XXWIDGETS_INVALID_ARGUMENT;
@@ -211,6 +295,9 @@ int xxwidgets_shortcut_dispatch(xxwidgets_widget *window, unsigned int key, unsi
         (window->app->modal_window && window->app->modal_window != window))
         return 0;
     key = upper(key);
+    if (window->app->shortcut_capture && window->app->modal_window == window && xxwidgets_widget_has_focus(window->app->shortcut_capture_widget) == 1 &&
+        window->app->shortcut_capture(window->app->shortcut_capture_user, key, modifiers))
+        return 1;
     for (size_t i = 0; i < window->shortcut_count; ++i) {
         const shortcut_binding *binding = &window->shortcuts[i];
         if (binding->key == key && binding->modifiers == modifiers) {

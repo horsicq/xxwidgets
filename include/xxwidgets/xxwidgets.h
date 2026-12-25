@@ -258,6 +258,13 @@ typedef struct xxwidgets_shortcut {
 /* Parse a sequence without installing it. Empty bindings have key 0. */
 XXWIDGETS_API xxwidgets_status xxwidgets_shortcut_parse(const char *sequence, unsigned int *key, unsigned int *modifiers);
 
+/* The canonical text of a key and its modifiers, e.g. "Ctrl+Alt+O": what
+ * xxwidgets_shortcut_parse reads back. Letters are upper case. INVALID_ARGUMENT
+ * for a key without a name or a buffer that is too small (then "" is stored).
+ * Key 0 gives "" (no shortcut). XXWIDGETS_SHORTCUT_TEXT_MAX always suffices. */
+#define XXWIDGETS_SHORTCUT_TEXT_MAX 48
+XXWIDGETS_API xxwidgets_status xxwidgets_shortcut_format(unsigned int key, unsigned int modifiers, char *text, size_t size);
+
 /* Optional fallback shortcut for library modal windows. Local bindings win.
  * The callback should only record the request. The active dialog receives
  * CLOSE (Cancel) and its owner can act after the modal call returns.
@@ -275,6 +282,10 @@ XXWIDGETS_API xxwidgets_status xxwidgets_app_set_modal_cancel_shortcut(xxwidgets
  * Ctrl/Control, Alt/Option, Shift, Meta/Cmd/Command/Win modifiers, any case. */
 XXWIDGETS_API xxwidgets_status xxwidgets_window_set_shortcuts(xxwidgets_widget *window, const xxwidgets_shortcut *shortcuts, size_t count);
 XXWIDGETS_API size_t xxwidgets_window_shortcut_count(const xxwidgets_widget *window);
+/* The action bound to a key, without emitting anything: 1 and *action when the
+ * window has such a binding, else 0. For keys that do not reach the window,
+ * such as those of a captured display (xxwidgets_display_shortcut_key). */
+XXWIDGETS_API int xxwidgets_window_find_shortcut(const xxwidgets_widget *window, unsigned int key, unsigned int modifiers, int *action);
 /* Optional contextual filter for a matching binding. Returning zero lets the
  * focused control handle the key normally, without emitting SHORTCUT. Called
  * during input dispatch; do not destroy the window or pump events here.
@@ -284,7 +295,8 @@ XXWIDGETS_API xxwidgets_status xxwidgets_window_set_shortcut_filter(xxwidgets_wi
 
 typedef struct xxwidgets_menu_item {
     const char *menu;  /* Top-level group, e.g. "File". Adjacent entries share a group. */
-    const char *label; /* UTF-8 label; NULL or empty inserts a separator. */
+    const char *label; /* UTF-8 label; NULL or empty inserts a separator.
+                        * "Open...\tCtrl+O" puts the shortcut's text beside it. */
     int action;        /* Unique nonzero action for ordinary items. */
     int enabled;       /* 0 or 1; ignored for separators. */
 } xxwidgets_menu_item;

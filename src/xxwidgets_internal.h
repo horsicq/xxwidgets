@@ -169,6 +169,11 @@ struct xxwidgets_app {
     unsigned int modal_cancel_key, modal_cancel_modifiers;
     xxwidgets_modal_cancel_fn modal_cancel;
     void *modal_cancel_user;
+    /* The Shortcuts Editor's field: while it has the focus it is offered every
+     * key first; nonzero means taken. Called during input dispatch. */
+    int (*shortcut_capture)(void *user, unsigned int key, unsigned int modifiers);
+    void *shortcut_capture_user;
+    xxwidgets_widget *shortcut_capture_widget;
     xxwidgets_widget *display_capture_widget;
     xxwidgets_font_options font_options;
     xxwidgets_disasm_options disasm_options;

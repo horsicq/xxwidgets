@@ -5627,6 +5627,14 @@ static xxwidgets_status win32_poll(xxwidgets_app *app, int timeout_ms)
                     continue;
                 }
             }
+            /* The Shortcuts Editor's field sees a combination before the
+             * dialog's own Enter and Escape, and before the edit control. */
+            if (app->shortcut_capture && app->modal_window && root == (HWND)app->modal_window->native && app->shortcut_capture_widget &&
+                message.hwnd == (HWND)app->shortcut_capture_widget->native && win32_shortcut(app->modal_window, &message)) {
+                ++processed;
+                if (app->quit || processed >= 256 || (timeout_ms > 0 && GetTickCount() - started >= (DWORD)timeout_ms)) return XXWIDGETS_OK;
+                continue;
+            }
             if (app->modal_window && root == (HWND)app->modal_window->native && message.message == WM_KEYDOWN) {
                 if (message.wParam == VK_ESCAPE) {
                     xxwidgets_emit(app->modal_window, XXWIDGETS_EVENT_CLOSE, 0);
