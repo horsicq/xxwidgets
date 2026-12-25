@@ -3523,13 +3523,14 @@ static xxwidgets_status cocoa_create_backend(xxwidgets_widget *widget)
             break;
         }
         case XXWIDGETS_ARCHIVEBROWSER: {
-            NSArray *titles = @[@"Name", @"Size", @"Packed Size", @"Modified", @"Attributes"];
+            static const char *const titles[] = {XXW_N_("Name"), XXW_N_("Size"), XXW_N_("Packed Size"), XXW_N_("Modified"), XXW_N_("Attributes")};
             XXWidgetsArchiveTable *table = [[XXWidgetsArchiveTable alloc] initWithFrame:NSZeroRect];
             table->archive_widget = widget;
-            for (NSUInteger index = 0; index < [titles count]; ++index) {
+            for (NSUInteger index = 0; index < sizeof(titles) / sizeof(titles[0]); ++index) {
+                NSString *title = [NSString stringWithUTF8String:XXW_TR(widget->app, titles[index])];
                 NSTableColumn *column = [[NSTableColumn alloc]
                     initWithIdentifier:[NSString stringWithFormat:@"%lu", (unsigned long)index]];
-                [[column headerCell] setStringValue:[titles objectAtIndex:index]];
+                [[column headerCell] setStringValue:title ? title : [NSString stringWithUTF8String:titles[index]]];
                 if (!index) {
                     NSBrowserCell *name_cell = [[NSBrowserCell alloc] initTextCell:@""];
                     [column setDataCell:name_cell];

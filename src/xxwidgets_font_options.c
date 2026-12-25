@@ -20,6 +20,7 @@
  */
 
 #include "xxwidgets_internal.h"
+#include "xxwidgets/xxwidgets_tr.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -210,14 +211,15 @@ static xxwidgets_status read_font_controls(const font_row *row, xxwidgets_font *
 
 static xxwidgets_status preview_font_row(const font_row *row, size_t role, const xxwidgets_font *font)
 {
-    char text[192];
+    const xxwidgets_app *app = row->preview->app;
+    char text[512];
     xxwidgets_status status;
-    char size[32];
+    char size[96];
     /* 0 is the system size: say so rather than "0 pt". */
-    if (font->point_size) snprintf(size, sizeof(size), "%u pt", font->point_size);
-    else snprintf(size, sizeof(size), "default size");
-    snprintf(text, sizeof(text), "AaBb 0123 - %s, %s%s%s", font->family[0] ? font->family : "default font", size, font->bold ? ", bold" : "",
-             font->italic ? ", italic" : "");
+    if (font->point_size) snprintf(size, sizeof(size), xxwidgets_tr_check_format("%u pt", XXW_TR(app, "%u pt")), font->point_size);
+    else snprintf(size, sizeof(size), "%s", XXW_TR(app, "default size"));
+    snprintf(text, sizeof(text), "AaBb 0123 - %s, %s%s%s", font->family[0] ? font->family : XXW_TR(app, "default font"), size,
+             font->bold ? XXW_TR(app, ", bold") : "", font->italic ? XXW_TR(app, ", italic") : "");
     status = xxwidgets_widget_set_text(row->preview, text);
     if (status == XXWIDGETS_OK && row->preview->app->ops->preview_font) status = row->preview->app->ops->preview_font(row->preview, (xxwidgets_font_role)role, font);
     return status;

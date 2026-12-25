@@ -20,6 +20,7 @@
  */
 
 #include "xxwidgets_internal.h"
+#include "xxwidgets/xxwidgets_tr.h"
 #include "xxwidgets/xxwidgets_options_pages.h"
 
 #include <limits.h>
@@ -1122,7 +1123,7 @@ static int form_page_validate(void *state, char *error, size_t capacity)
         const xxwidgets_options_form_field *field = &page->fields[i];
         if (field->kind != XXWIDGETS_FORM_EDIT) continue;
         if (xxwidgets_widget_get_text(page->controls[i], NULL, 0, &size) != XXWIDGETS_OK || size > field->capacity) {
-            if (error && capacity) snprintf(error, capacity, XXW_TR(page->app, "%s: the text is too long."), field->label);
+            if (error && capacity) snprintf(error, capacity, xxwidgets_tr_check_format("%s: the text is too long.", XXW_TR(page->app, "%s: the text is too long.")), field->label);
             return 0;
         }
     }

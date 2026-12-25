@@ -1010,11 +1010,18 @@ static void tui_control(tui_state *state, xxwidgets_widget *widget, tui_clip cli
                 header_clip.bottom = y + 2;
                 header_clip = tui_intersect(clip, header_clip);
                 tui_fill(state, header_clip, TUI_TITLE);
-                tui_text(state, header_clip, header_x + 4, y + 1, "Name", TUI_TITLE, 0);
-                tui_text(state, header_clip, header_x + 4 + name_width + 18, y + 1, "Size", TUI_TITLE, 0);
-                tui_text(state, header_clip, header_x + 4 + name_width + 33, y + 1, "Packed Size", TUI_TITLE, 0);
-                tui_text(state, header_clip, header_x + 4 + name_width + 46, y + 1, "Modified", TUI_TITLE, 0);
-                tui_text(state, header_clip, header_x + 4 + name_width + 67, y + 1, "Attributes", TUI_TITLE, 0);
+                {
+                    /* Each heading keeps to its own column, however long its translation is. */
+                    static const char *const titles[] = {XXW_N_("Name"), XXW_N_("Size"), XXW_N_("Packed Size"), XXW_N_("Modified"), XXW_N_("Attributes")};
+                    const long long starts[] = {0, name_width + 18, name_width + 33, name_width + 46, name_width + 67};
+                    size_t heading;
+                    for (heading = 0; heading < 5; ++heading) {
+                        tui_clip title_clip = header_clip;
+                        if (heading < 4) title_clip.right = header_x + 4 + starts[heading + 1] - 1;
+                        title_clip = tui_intersect(header_clip, title_clip);
+                        tui_text(state, title_clip, header_x + 4 + starts[heading], y + 1, XXW_TR(widget->app, titles[heading]), TUI_TITLE, TUI_TEXT_ELLIPSIS);
+                    }
+                }
             } else if (xxwidgets_tabular_kind(widget)) {
                 long long header_x = x + 1 - (long long)(hexview ? hexview->horizontal : 0);
                 size_t column, column_count = xxwidgets_tabular_column_count(widget);

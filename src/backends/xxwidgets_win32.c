@@ -2449,7 +2449,7 @@ static xxwidgets_status win32_browser_create_children(xxwidgets_widget *widget)
     xxwidgets_win32_app *state = (xxwidgets_win32_app *)widget->app->platform;
     xxwidgets_win32_widget *native = (xxwidgets_win32_widget *)widget->platform;
     HWND parent = (HWND)widget->native;
-    static const wchar_t *headings[] = {L"Name", L"Size", L"Packed Size", L"Modified", L"Attributes"};
+    static const char *const headings[] = {XXW_N_("Name"), XXW_N_("Size"), XXW_N_("Packed Size"), XXW_N_("Modified"), XXW_N_("Attributes")};
     static const int widths[] = {38, 15, 16, 24, 12};
     int i;
     native->browser_up = CreateWindowExW(0, L"BUTTON", L"\x2191", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 0, 0, parent,
@@ -2469,13 +2469,19 @@ static xxwidgets_status win32_browser_create_children(xxwidgets_widget *widget)
     SendMessageW(native->browser_list, LVM_SETIMAGELIST, LVSIL_SMALL, (LPARAM)native->browser_images);
     for (i = 0; i < 5; ++i) {
         LVCOLUMNW column;
+        LRESULT inserted;
+        wchar_t *heading = NULL;
+        xxwidgets_status status = win32_wide(XXW_TR(widget->app, headings[i]), &heading);
+        if (status != XXWIDGETS_OK) return status;
         memset(&column, 0, sizeof(column));
         column.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT | LVCF_SUBITEM;
-        column.pszText = (wchar_t *)headings[i];
+        column.pszText = heading;
         column.cx = widths[i] * state->cell_width;
         column.fmt = i == 1 || i == 2 ? LVCFMT_RIGHT : LVCFMT_LEFT;
         column.iSubItem = i;
-        if (SendMessageW(native->browser_list, LVM_INSERTCOLUMNW, (WPARAM)i, (LPARAM)&column) == -1) return XXWIDGETS_PLATFORM_ERROR;
+        inserted = SendMessageW(native->browser_list, LVM_INSERTCOLUMNW, (WPARAM)i, (LPARAM)&column);
+        free(heading);
+        if (inserted == -1) return XXWIDGETS_PLATFORM_ERROR;
     }
     if (!SetWindowSubclass(native->browser_list, win32_browser_list_proc, 1, (DWORD_PTR)widget)) return XXWIDGETS_PLATFORM_ERROR;
     win32_browser_layout(widget);
