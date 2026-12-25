@@ -177,6 +177,7 @@ endif()
 set(_xxwidgets_widget_sources
     include/xxwidgets/xxwidgets.h
     include/xxwidgets/xxwidgets_translation.h
+    include/xxwidgets/xxwidgets_tr.h
     include/xxwidgets/die_engine/xxwidgets_die_signature_edit.h
     include/xxwidgets/die_engine/xxwidgets_die_signature_editor.h
     include/xxwidgets/die_engine/xxwidgets_die_signature_debug_session.h
@@ -186,10 +187,12 @@ set(_xxwidgets_widget_sources
     include/xxwidgets/xxwidgets_codeview.h
     include/xxwidgets/codeview/xxwidgets_code_python.h
     include/xxwidgets/codeview/xxwidgets_code_javascript.h
+    include/xxwidgets/codeview/xxwidgets_code_c.h
     src/codeview/xxwidgets_codeview_internal.h
     src/codeview/xxwidgets_codeview.c
     src/codeview/python/xxwidgets_code_python.c
     src/codeview/javascript/xxwidgets_code_javascript.c
+    src/codeview/c/xxwidgets_code_c.c
     src/die_engine/xxwidgets_die_signature_edit_internal.h
     src/die_engine/xxwidgets_die_signature_edit.c
     src/die_engine/xxwidgets_die_signature_editor.c
@@ -274,6 +277,7 @@ set(_xxwidgets_widget_sources
     src/xxwidgets_die_main_panel.c
     src/xxwidgets_shortcuts_dialog.c
     src/xxwidgets_translation.c
+    src/xxwidgets_tr.c
     src/xxwidgets_edit.c
     src/xxwidgets_window.c
     src/xxwidgets_modality.c
@@ -416,6 +420,8 @@ elseif(UNIX)
     if(APPLE)
         # AppKit's transitive system headers also need Darwin's BSD types.
         target_compile_definitions(xxwidgets PRIVATE _DARWIN_C_SOURCE)
+        # The system's preferred languages (xxwidgets_tr.c), also without AppKit.
+        target_link_libraries(xxwidgets PRIVATE "-framework CoreFoundation")
     endif()
 endif()
 if(MSVC)
@@ -874,6 +880,7 @@ if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
             target_link_libraries(xxwidgets_test_runtime PUBLIC m)
             if(APPLE)
                 target_compile_definitions(xxwidgets_test_runtime PUBLIC _DARWIN_C_SOURCE)
+                target_link_libraries(xxwidgets_test_runtime PUBLIC "-framework CoreFoundation")
             endif()
         endif()
         if(XXWIDGETS_BUILD_SETTINGS)
@@ -1002,7 +1009,7 @@ if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
         # DIE signature editor (a code view) against the trace of the editor
         # it replaced, for real DIE signature scripts.
         add_executable(xxwidgets_code_highlighter_tests tests/test_code_highlighter.c
-            src/codeview/python/xxwidgets_code_python.c src/codeview/javascript/xxwidgets_code_javascript.c)
+            src/codeview/python/xxwidgets_code_python.c src/codeview/javascript/xxwidgets_code_javascript.c src/codeview/c/xxwidgets_code_c.c)
         target_include_directories(xxwidgets_code_highlighter_tests PRIVATE include)
         target_compile_features(xxwidgets_code_highlighter_tests PRIVATE c_std_11)
         target_compile_definitions(xxwidgets_code_highlighter_tests PRIVATE XXWIDGETS_STATIC)
@@ -1230,7 +1237,7 @@ foreach(_xxwidgets_type_header
 endforeach()
 install(FILES LICENSE README.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
 install(FILES examples/README.md DESTINATION ${CMAKE_INSTALL_DOCDIR}/examples)
-install(FILES docs/BUILD.md DESTINATION ${CMAKE_INSTALL_DOCDIR}/docs)
+install(FILES docs/BUILD.md docs/TRANSLATION.md DESTINATION ${CMAKE_INSTALL_DOCDIR}/docs)
 install(EXPORT xxwidgetsTargets FILE xxwidgetsTargets.cmake
     NAMESPACE xxwidgets:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/xxwidgets)
 configure_package_config_file(cmake/xxwidgetsConfig.cmake.in
@@ -1257,6 +1264,7 @@ if(XXWIDGETS_XGETTEXT_EXECUTABLE)
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
         COMMENT "Extracting xxwidgets PO message template")
 endif()
+install(FILES cmake/xxwidgets_translations.cmake DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/xxwidgets)
 install(DIRECTORY po/ DESTINATION ${CMAKE_INSTALL_DATADIR}/xxwidgets/po
     FILES_MATCHING PATTERN "*.po" PATTERN "*.pot")
 
