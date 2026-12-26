@@ -24,6 +24,11 @@ extern "C" {
  * wildcard processing, or environment lookup occurs. */
 XXWIDGETS_API xxwidgets_status xxwidgets_debugger_arguments_parse(const char *program, const char *arguments, int *argc, char ***argv, char *error,
                                                                   size_t error_capacity);
+/* UTF-8 bytes after joining argv[1..] with a single space, excluding
+ * the trailing carriage return. SIZE_MAX on invalid input or overflow. */
+XXWIDGETS_API size_t xxwidgets_debugger_argument_bytes(int argc, const char *const *argv);
+/* Validate the DOS or Win16 PSP command tail after parsing. argv[0] is the path. */
+XXWIDGETS_API xxwidgets_status xxwidgets_debugger_psp_arguments(int win16, int argc, const char *const *argv, char *error, size_t capacity);
 XXWIDGETS_API void xxwidgets_debugger_arguments_free(int argc, char **argv);
 
 #ifdef __cplusplus

@@ -35,21 +35,43 @@ typedef enum xxwidgets_context_scope {
 
 typedef struct xxwidgets_context_config {
     const char *application_id; /* One ASCII registry component: letters, digits, '.', '_', '-'. */
-    const char *caption;        /* Nonempty UTF-8 Explorer menu text. */
+    const char *caption;        /* Nonempty UTF-8 menu text. */
     const char *file_class;     /* One class component, or NULL/empty for all files ('*'). */
-    const char *executable;     /* Existing absolute Windows .exe path, valid UTF-8. */
+    const char *executable;     /* Existing absolute path (.exe on Windows), valid UTF-8. */
     xxwidgets_context_scope scope;
 } xxwidgets_context_config;
 
-/* Explorer file-menu integration under Software\Classes\<class>\shell\<id>.
+/* The entry a program adds to the menu of files in the system's file manager.
+ *
+ * macOS: an Automator service in ~/Library/Services/<id>.workflow, in Finder
+ * under Quick Actions or Services. A program in a bundle is opened as an
+ * application and gets the files as Finder's Open With hands them over; another
+ * gets one path as its argument.
+ * Linux: an entry for each installed file manager of Dolphin, Nemo, Files
+ * (Nautilus) and Caja, in the user's data and configuration folders; the last
+ * two list it under Scripts. Thunar keeps all actions in one file of the
+ * user's, which is left alone.
+ * Both are for the current user and for all files: other scopes and classes
+ * return UNAVAILABLE, and so does a system without such a file manager. A path
+ * with a backslash, backquote or dollar sign cannot be registered there.
+ *
+ * Windows: Explorer file-menu integration under Software\Classes\<class>\shell\<id>.
  * Current-user registration needs no administrator privileges. All-users writes
  * report access denial normally and never request elevation. Components reject
  * separators; executable paths reject quotes, controls and '%' command tokens.
  * Absolute paths are canonicalized, then quoted in both command and Icon.
  * Registration copies the caption and writes: "<exe>" "%1". Other applications'
  * verbs are never modified. Configuration strings are borrowed for each call.
- * Other platforms return UNAVAILABLE. Native errors set Win32 GetLastError.
+ * Native errors set Win32 GetLastError.
  */
+/* 1 when this system has a menu to add to: show the option only then. */
+XXWIDGETS_API int xxwidgets_context_available(void);
+/* The running program for config.executable, malloc'd: an AppImage's own file on
+ * Linux. NULL when it has no lasting path (a quarantined macOS application that
+ * was not moved to a folder of its own yet) or is unknown. */
+XXWIDGETS_API char *xxwidgets_context_program(void);
+/* Where the user finds the entry, translated by app's catalog. */
+XXWIDGETS_API const char *xxwidgets_context_hint(const xxwidgets_app *app);
 XXWIDGETS_API xxwidgets_status xxwidgets_context_is_registered(const xxwidgets_context_config *config, int *registered);
 XXWIDGETS_API xxwidgets_status xxwidgets_context_register(const xxwidgets_context_config *config);
 XXWIDGETS_API xxwidgets_status xxwidgets_context_set_enabled(const xxwidgets_context_config *config, int enabled);

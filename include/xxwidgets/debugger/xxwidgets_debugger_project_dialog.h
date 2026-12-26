@@ -57,6 +57,9 @@ typedef struct xxwidgets_debugger_project_settings {
 
 #define XXWIDGETS_DEBUGGER_PROJECT_NATIVE 1u
 #define XXWIDGETS_DEBUGGER_PROJECT_EMULATOR 2u
+/* Explicit alternate interpretation of a .prg with Atari magic 60 1A.
+ * A standalone bit does not enable automatic launch of a damaged Atari file. */
+#define XXWIDGETS_DEBUGGER_PROJECT_CBM_ALTERNATE 4u
 
 typedef struct xxwidgets_debugger_project_info {
     unsigned backends;                        /* Bitwise OR of the available PROJECT_* backends. */

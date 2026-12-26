@@ -5,6 +5,7 @@
 #include "xxfclib/formats/firmware/srec/xx_srec.h"
 #include "xxfclib/formats/executable/com/xx_com.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
 
@@ -30,6 +31,16 @@ static int prg_suffix(const char *path)
     if (length < 4) return 0;
     path += length - 4;
     return path[0] == '.' && (path[1] == 'p' || path[1] == 'P') && (path[2] == 'r' || path[2] == 'R') && (path[3] == 'g' || path[3] == 'G');
+}
+
+static int srec_suffix(const char *path)
+{
+    size_t length = strlen(path);
+    if (length < 4) return 0;
+    const char *end = path + length;
+    if (end[-4] == '.' && (end[-3] == 's' || end[-3] == 'S') && end[-2] == '1' && end[-1] == '9') return 1;
+    return length >= 5 && end[-5] == '.' && (end[-4] == 's' || end[-4] == 'S') && (end[-3] == 'r' || end[-3] == 'R') &&
+           (end[-2] == 'e' || end[-2] == 'E') && (end[-1] == 'c' || end[-1] == 'C');
 }
 
 static int com_suffix(const char *path)
@@ -132,6 +143,22 @@ static int collect_elf_function(void *context, const char *name, uint64_t addres
     return info->elf_function_count < sizeof(info->elf_functions) / sizeof(info->elf_functions[0]);
 }
 
+static void offer_elf_library(xxwidgets_debugger_project_info *info, xxdebug_status probe)
+{
+    wcscpy(info->emulator_label, L"Emulator (ELF initializer)");
+    info->elf_initializer = probe == XXDEBUG_OK;
+    if (info->elf_initializer || info->elf_function_count) {
+        info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+        if (!info->elf_initializer) wcscpy(info->emulator_label, L"Emulator (ELF function)");
+        if (info->elf_function_count)
+            snprintf(info->message, sizeof(info->message), "Select a function compatible with (argc, argv, envp).\nFor other exports, put --export=NAME first in Arguments.");
+    }
+    else if (probe == XXDEBUG_E_NOT_FOUND)
+        snprintf(info->message, sizeof(info->message), "No ELF initializer. Open the executable that loads this library.");
+    else
+        snprintf(info->message, sizeof(info->message), "Cannot start this ET_DYN library alone. Open the executable that loads it.");
+}
+
 static void probe_elf(const char *program, xx_io_device *device, int64_t size, const unsigned char *header, size_t got, int native_available,
                       int emulator_available, xxwidgets_debugger_project_info *info)
 {
@@ -166,11 +193,16 @@ static void probe_elf(const char *program, xx_io_device *device, int64_t size, c
         else if (type == 3) {
             uint64_t entry = 0;
             int executable = 0;
-            if (elf_program_flags(device, size, header, bits, little) == (ELF_HAS_LOAD | ELF_HAS_DYNAMIC) &&
-                xxdebug_probe_elf_image(program, (xxdebug_format)info->format, &entry, NULL, NULL, &executable) == XXDEBUG_OK && executable) {
+            xxdebug_status probe = XXDEBUG_E_UNSUPPORTED;
+            if (elf_program_flags(device, size, header, bits, little) == (ELF_HAS_LOAD | ELF_HAS_DYNAMIC))
+                probe = xxdebug_probe_elf_image(program, (xxdebug_format)info->format, &entry, collect_elf_function, info, &executable);
+            if (probe == XXDEBUG_OK && executable) {
                 snprintf(info->target, sizeof(info->target), "ELF%d / RISC-V %d%s / Linux PIE", bits, bits, flags & 1 ? " (RVC)" : "");
                 info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
-            } else snprintf(info->message, sizeof(info->message), "Expected a static RISC-V PIE without an interpreter or dependencies.");
+            } else if (probe == XXDEBUG_OK || probe == XXDEBUG_E_NOT_FOUND) {
+                snprintf(info->target, sizeof(info->target), "ELF%d / RISC-V %d / Linux shared library", bits, bits);
+                offer_elf_library(info, probe);
+            } else snprintf(info->message, sizeof(info->message), "Expected a RISC-V PIE or shared library without an interpreter or dependencies.");
         } else if (static_elf_programs(device, size, header, bits, little))
             info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
         else snprintf(info->message, sizeof(info->message), "Expected a static RISC-V executable.");
@@ -228,18 +260,7 @@ static void probe_elf(const char *program, xx_io_device *device, int64_t size, c
                 return;
             }
             snprintf(info->target, sizeof(info->target), "ELF%d / %s%s / Linux shared library", bits, cpu, machine == 8 ? (little ? " LE" : " BE") : "");
-            wcscpy(info->emulator_label, L"Emulator (ELF initializer)");
-            info->elf_initializer = probe == XXDEBUG_OK;
-            if (info->elf_initializer || info->elf_function_count) {
-                info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
-                if (!info->elf_initializer) wcscpy(info->emulator_label, L"Emulator (ELF function)");
-                if (info->elf_function_count)
-                    snprintf(info->message, sizeof(info->message), "Select a function compatible with (argc, argv, envp).\nFor other exports, put --export=NAME first in Arguments.");
-            }
-            else if (probe == XXDEBUG_E_NOT_FOUND)
-                snprintf(info->message, sizeof(info->message), "No ELF initializer. Open the executable that loads this library.");
-            else
-                snprintf(info->message, sizeof(info->message), "Cannot start this ET_DYN library alone. Open the executable that loads it.");
+            offer_elf_library(info, probe);
             return;
         }
     }
@@ -480,13 +501,42 @@ static int macho_arm64(const unsigned char *header, size_t got)
     return got >= 32 && read32(header, 1) == UINT32_C(0xfeedfacf) && read32(header + 4, 1) == UINT32_C(0x0100000c) && read32(header + 12, 1) == 2;
 }
 
+static int macho_entry_available(xx_io_device *device, uint64_t offset, uint64_t size, const unsigned char *header)
+{
+    size_t base = read32(header, 1) == UINT32_C(0xfeedfacf) ? 32u : 28u;
+    uint32_t bytes = read32(header + 20, 1);
+    /* Bound memory and I/O while probing on the UI thread. */
+    if (bytes > 16u * 1024u * 1024u || base + bytes > size) return 0;
+    unsigned char *prefix = malloc(base + bytes);
+    int valid = prefix && xx_io_read_at(device, (int64_t)offset, prefix, base + bytes) &&
+                xxdebug_probe_macho_entry(prefix, base + bytes, size);
+    free(prefix);
+    return valid;
+}
+
 static void probe_macho(xx_io_device *device, int64_t size, const unsigned char *header, size_t got, int native_available,
                         int emulator_available, xxwidgets_debugger_project_info *info)
 {
     uint32_t magic = got >= 4 ? read32(header, 0) : 0;
     int arm64 = macho_arm64(header, got);
+    int valid_entry = arm64 && macho_entry_available(device, 0, (uint64_t)size, header);
     int arm64e = arm64 && (read32(header + 8, 1) & 0xffffffu) == 2;
     int fat = magic == UINT32_C(0xcafebabe) || magic == UINT32_C(0xbebafeca) || magic == UINT32_C(0xcafebabf) || magic == UINT32_C(0xbfbafeca);
+    if (!fat && !arm64 && got >= 28 && (magic == UINT32_C(0xcefaedfe) || magic == UINT32_C(0xcffaedfe))) {
+        int wide = magic == UINT32_C(0xcffaedfe);
+        uint32_t cpu = read32(header + 4, 1);
+        if (wide ? cpu == 0x01000007u : (cpu == 7 || cpu == 12)) {
+            int valid = macho_entry_available(device, 0, (uint64_t)size, header);
+            info->format = wide ? XXWIDGETS_DEBUGGER_FORMAT_MACHO64 : XXWIDGETS_DEBUGGER_FORMAT_MACHO32;
+            info->arch = wide ? XXWIDGETS_DEBUGGER_ARCH_X86_64 : cpu == 7 ? XXWIDGETS_DEBUGGER_ARCH_X86_32 : XXWIDGETS_DEBUGGER_ARCH_ARM32;
+            wcscpy(info->emulator_label, L"Emulator (CPU only)");
+            snprintf(info->target, sizeof(info->target), "Mach-O / %s / CPU only", wide ? "x86-64" : cpu == 7 ? "i386" : "ARM32");
+            if (valid && emulator_available) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+            snprintf(info->message, sizeof(info->message), "%s", valid ? "Instruction stepping only. No Darwin services or arguments."
+                : "This CPU requires a standalone Mach-O with LC_MAIN and plain segments. No dynamic loader.");
+            return;
+        }
+    }
     wcscpy(info->emulator_label, L"Emulator (macOS)");
     if (fat && got >= 8) {
         int little = magic == UINT32_C(0xbebafeca) || magic == UINT32_C(0xbfbafeca);
@@ -515,13 +565,16 @@ static void probe_macho(xx_io_device *device, int64_t size, const unsigned char 
                 arm64e = cpu == 2;
                 arm64 = length >= sizeof(image) && xx_io_read_at(device, (int64_t)offset, image, sizeof(image)) &&
                         macho_arm64(image, sizeof(image)) && read32(image + 8, 1) == subtype;
+                valid_entry = arm64 && macho_entry_available(device, offset, length, image);
             }
         }
     }
     if (arm64) {
         info->arch = XXWIDGETS_DEBUGGER_ARCH_ARM64;
         info->format = XXWIDGETS_DEBUGGER_FORMAT_MACHO64;
-        if (emulator_available) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+        if (emulator_available && valid_entry) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+        if (emulator_available && !valid_entry)
+            snprintf(info->message, sizeof(info->message), "Invalid ARM64 load commands or missing executable LC_MAIN / LC_UNIXTHREAD entry.");
     }
     snprintf(info->target, sizeof(info->target), "%s / %s / macOS", fat ? "Universal Mach-O" : "Mach-O", arm64 ? (arm64e ? "ARM64e" : "ARM64") : "other CPU");
 #if defined(__APPLE__) && (defined(__arm64__) || defined(__aarch64__))
@@ -529,7 +582,47 @@ static void probe_macho(xx_io_device *device, int64_t size, const unsigned char 
 #else
     (void)native_available;
 #endif
-    if (!arm64) snprintf(info->message, sizeof(info->message), "Choose a macOS ARM64 executable or a universal image containing an ARM64 slice.");
+    if (!arm64) snprintf(info->message, sizeof(info->message), "Choose a macOS ARM64 executable, an ARM64 universal image or a supported standalone Mach-O.");
+}
+
+static int atari_relocations_valid(xx_io_device *device, int64_t size, const unsigned char *header)
+{
+    /* The caller has checked the 4 MiB memory limit and file ranges.
+     * Skip symbols and any overlay past the maximum useful delta stream. */
+    uint32_t length = read32(header + 2, 0) + read32(header + 6, 0);
+    int64_t offset = 28 + (int64_t)length + read32(header + 14, 0);
+    size_t limit = 5u + length / 4u;
+    size_t bytes = size - offset < (int64_t)limit ? (size_t)(size - offset) : limit;
+    unsigned char *stream = malloc(bytes);
+    int valid = stream && xx_io_read_at(device, offset, stream, bytes) &&
+                xxdebug_atari_relocations_valid(length, stream, bytes);
+    free(stream);
+    return valid;
+}
+
+static void probe_8bit_image(xx_io_device *device, int64_t size, int emulator_available, xxwidgets_debugger_project_info *info)
+{
+    int prg = info->format == XXWIDGETS_DEBUGGER_FORMAT_CBM_PRG;
+    xxdebug_status status = XXDEBUG_E_BAD_IMAGE;
+    uint64_t entry = 0;
+    if (size > 0 && size <= (prg ? 65538 : 1024 * 1024)) {
+        unsigned char *data = malloc((size_t)size);
+        if (!data) status = XXDEBUG_E_OUT_OF_MEMORY;
+        else if (!xx_io_read_at(device, 0, data, (size_t)size)) status = XXDEBUG_E_IO;
+        else status = xxdebug_probe_8bit_image((xxdebug_format)info->format, data, (size_t)size, &entry);
+        free(data);
+    }
+    if (status == XXDEBUG_OK && emulator_available) {
+        size_t used = strlen(info->target);
+        snprintf(info->target + used, sizeof(info->target) - used, " / PC 0x%04X", (unsigned)entry);
+        info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+    } else if (status == XXDEBUG_E_BAD_IMAGE) {
+        snprintf(info->message, sizeof(info->message), "%s", prg ?
+            "Expected code fitting 64 KiB and a valid SYS target for a BASIC stub." :
+            "Expected non-overlapping S1 records and an S9 entry in loaded data (1 MiB maximum).");
+    } else if (status == XXDEBUG_E_UNSUPPORTED || !emulator_available) {
+        snprintf(info->message, sizeof(info->message), "Emulation of this target is disabled in this build.");
+    } else snprintf(info->message, sizeof(info->message), "%s", xxdebug_status_string(status));
 }
 
 static int compiled_target(const xxwidgets_debugger_project_info *info)
@@ -624,6 +717,9 @@ xxwidgets_status xxwidgets_debugger_xxdebug_probe_project(const char *program, x
                 ((header[26] || header[27]) ? 0u : 4u) > (uint64_t)size ||
             (uint64_t)read32(header + 2, 0) + read32(header + 6, 0) + read32(header + 10, 0) > 0x400000 - 0x10100 - 4096)
             snprintf(info->message, sizeof(info->message), "Incomplete or oversized Atari ST executable.");
+        else if (emulator_available && !read16(header + 26, 0) && compiled_target(info) &&
+                 !atari_relocations_valid(device, size, header))
+            snprintf(info->message, sizeof(info->message), "Invalid Atari ST relocation table. Check offsets, overlap and termination.");
         else if (emulator_available) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
     } else if (got >= 4 && (!memcmp(header, "dex\n", 4) || !memcmp(header, "PK\003\004", 4))) {
         int apk = header[0] == 'P';
@@ -637,30 +733,18 @@ xxwidgets_status xxwidgets_debugger_xxdebug_probe_project(const char *program, x
             if (status == XXDEBUG_E_NOT_FOUND)
                 snprintf(info->message, sizeof(info->message), "Specify a static method without arguments, e.g. LDemo;->start()V, in Arguments.");
         } else snprintf(info->message, sizeof(info->message), "Dalvik: %s", xxdebug_status_string(status));
-    } else if (!com_suffix(program) && !prg_suffix(program) && xx_srec_check_magic(header, got)) {
-        xx_srec srec;
+    } else if (!com_suffix(program) && !prg_suffix(program) && (srec_suffix(program) || xx_srec_check_magic(header, got))) {
         info->format = XXWIDGETS_DEBUGGER_FORMAT_S19_6800;
         info->arch = XXWIDGETS_DEBUGGER_ARCH_MC6800;
         wcscpy(info->emulator_label, L"Emulator (MC6800)");
         snprintf(info->target, sizeof(info->target), "Motorola S-record / choose target CPU");
-        xx_srec_init(&srec, device, 0);
-        if (size > 1024 * 1024 || !xx_srec_handle_base_info(&srec.format, NULL) || srec.address_width != 2 ||
-            !srec.has_entry_point || srec.entry_point < srec.load_address || srec.entry_point > srec.end_address ||
-            srec.end_address > UINT16_MAX || srec.stream_end != size ||
-            (srec.has_record_count && srec.declared_record_count != srec.number_of_data_records))
-            snprintf(info->message, sizeof(info->message), "Expected valid 16-bit S1 records with an S9 entry point.");
-        else if (emulator_available && (xxdebug_backend_emul()->caps & XXDEBUG_CAP_S19))
-            info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
-        xx_srec_destroy(&srec);
+        probe_8bit_image(device, size, emulator_available, info);
     } else if (prg_suffix(program)) {
         info->format = XXWIDGETS_DEBUGGER_FORMAT_CBM_PRG;
         info->arch = XXWIDGETS_DEBUGGER_ARCH_MOS6502;
         wcscpy(info->emulator_label, L"Emulator (MOS 6502)");
         snprintf(info->target, sizeof(info->target), "Commodore PRG / MOS 6502 / flat memory");
-        if (got < 3 || size - 2 > 65536 - (int)read16(header, 1))
-            snprintf(info->message, sizeof(info->message), "The PRG needs a load address and code fitting 64 KiB.");
-        else if (emulator_available && (xxdebug_backend_emul()->caps & XXDEBUG_CAP_CBM_PRG))
-            info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+        probe_8bit_image(device, size, emulator_available, info);
     } else if (com_suffix(program)) {
         info->format = XXWIDGETS_DEBUGGER_FORMAT_COM;
         info->arch = XXWIDGETS_DEBUGGER_ARCH_X86_16;
@@ -696,6 +780,13 @@ xxwidgets_status xxwidgets_debugger_xxdebug_probe_project(const char *program, x
         info->elf_initializer = 0;
         if (!info->backends) snprintf(info->message, sizeof(info->message), "Emulation of this target is disabled in this build.");
     }
+    /* Atari 60 1A is also the little-endian MOS 6502 load address $1A60.
+     * Preserve the signature-based default and require an explicit choice.
+     * All bytes after the two-byte address are flat code for this base. */
+    if (info->format == XXWIDGETS_DEBUGGER_FORMAT_ATARI_PRG && prg_suffix(program) &&
+        size >= 3 && size - 2 <= 65536 - 0x1a60 && emulator_available &&
+        xxdebug_emulator_supports_target(XXDEBUG_FORMAT_CBM_PRG, XXDEBUG_MODE_MOS6502))
+        info->backends |= XXWIDGETS_DEBUGGER_PROJECT_CBM_ALTERNATE;
     if (!info->backends && !info->message[0]) snprintf(info->message, sizeof(info->message), "No compiled debugger backend supports this target on this host.");
     return XXWIDGETS_OK;
 }

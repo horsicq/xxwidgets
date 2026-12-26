@@ -369,6 +369,8 @@ set(_xxwidgets_widget_sources
     src/xxwidgets_database_paths.c
     src/xxwidgets_sort_panel.c
     src/xxwidgets_context_options.c
+    src/xxwidgets_context_posix.c
+    src/xxwidgets_context_posix.h
     src/xxwidgets_optimization_options.c
     src/xxwidgets_options_pages.c
 )
@@ -1118,6 +1120,12 @@ if(XXWIDGETS_BUILD_TESTS AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
                 set_tests_properties(xxwidgets_${_xxwidgets_options} PROPERTIES TIMEOUT 30)
             endforeach()
         endif()
+        if(UNIX)
+            add_executable(xxwidgets_context_options_tests tests/test_context_options.c)
+            target_link_libraries(xxwidgets_context_options_tests PRIVATE xxwidgets::xxwidgets)
+            add_test(NAME xxwidgets_context_options COMMAND xxwidgets_context_options_tests)
+            set_tests_properties(xxwidgets_context_options PROPERTIES TIMEOUT 60)
+        endif()
         if(_xxwidgets_native STREQUAL "cocoa")
             add_executable(xxwidgets_optimization_options_tests tests/test_optimization_options.c)
             target_link_libraries(xxwidgets_optimization_options_tests PRIVATE xxwidgets::xxwidgets)
@@ -1192,7 +1200,7 @@ if(XXWIDGETS_BUILD_TESTS AND BUILD_TESTING)
     foreach(_xxwidgets_demo IN LISTS _xxwidgets_demo_targets)
         add_test(NAME ${_xxwidgets_demo}_help COMMAND ${_xxwidgets_demo} --help)
         if(_xxwidgets_native STREQUAL "win32" OR
-           (_xxwidgets_native STREQUAL "cocoa" AND NOT _xxwidgets_demo STREQUAL "xxwidgets_context_options_demo") OR
+           _xxwidgets_native STREQUAL "cocoa" OR
            (_xxwidgets_demo STREQUAL "xxwidgets_entropy_demo" AND NOT _xxwidgets_native STREQUAL "none"))
             add_test(NAME ${_xxwidgets_demo}_smoke COMMAND ${_xxwidgets_demo} --native --smoke-test)
             set_tests_properties(${_xxwidgets_demo}_smoke PROPERTIES TIMEOUT 15)

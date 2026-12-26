@@ -267,6 +267,43 @@ static xxwidgets_status add(shortcuts_state *state, xxwidgets_kind kind, const c
     return xxwidgets_widget_create(state->window->app, state->window, kind, text, bounds, out);
 }
 
+/* The width in cells a button needs for its text, at least minimum. */
+static xxwidgets_status button_cells(xxwidgets_widget *button, int minimum, int *cells)
+{
+    xxwidgets_metrics metrics;
+    int width = 0, height = 0;
+    xxwidgets_status status = xxwidgets_app_get_metrics(button->app, &metrics);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_preferred_size(button, &width, &height);
+    if (status != XXWIDGETS_OK) return status;
+    *cells = metrics.cell_width > 0 ? (width + metrics.cell_width - 1) / metrics.cell_width : minimum;
+    if (*cells < minimum) *cells = minimum;
+    return status;
+}
+
+/* Longer translations take their room from the key field and between the
+ * lower buttons; the dialog keeps its width. */
+static xxwidgets_status place_editor(shortcuts_state *state)
+{
+    int clear, standard, reset, ok, cancel;
+    xxwidgets_status status = button_cells(state->clear, 11, &clear);
+    if (status == XXWIDGETS_OK) status = button_cells(state->standard, 11, &standard);
+    if (status == XXWIDGETS_OK) status = button_cells(state->reset, 14, &reset);
+    if (status == XXWIDGETS_OK) status = button_cells(state->ok, 12, &ok);
+    if (status == XXWIDGETS_OK) status = button_cells(state->close, 12, &cancel);
+    if (status != XXWIDGETS_OK) return status;
+    if (clear + standard <= 35) {
+        status = xxwidgets_widget_set_rect(state->key, (xxwidgets_rect){13, 17, 47 - clear - standard, 1});
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_rect(state->clear, (xxwidgets_rect){61 - standard - clear, 17, clear, 1});
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_rect(state->standard, (xxwidgets_rect){62 - standard, 17, standard, 1});
+    }
+    if (status == XXWIDGETS_OK && reset + ok + cancel <= 58) {
+        status = xxwidgets_widget_set_rect(state->reset, (xxwidgets_rect){2, 21, reset, 1});
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_rect(state->ok, (xxwidgets_rect){61 - cancel - ok, 21, ok, 1});
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_rect(state->close, (xxwidgets_rect){62 - cancel, 21, cancel, 1});
+    }
+    return status;
+}
+
 static xxwidgets_status build_editor(shortcuts_state *state)
 {
     xxwidgets_app *app = state->window->app;
@@ -280,6 +317,7 @@ static xxwidgets_status build_editor(shortcuts_state *state)
     if (status == XXWIDGETS_OK) status = add(state, XXWIDGETS_BUTTON, XXW_TR(app, XXW_N_("Reset All")), 2, 21, 14, &state->reset);
     if (status == XXWIDGETS_OK) status = add(state, XXWIDGETS_BUTTON, XXW_TR(app, "OK"), 37, 21, 12, &state->ok);
     if (status == XXWIDGETS_OK) status = add(state, XXWIDGETS_BUTTON, XXW_TR(app, XXW_N_("Cancel")), 50, 21, 12, &state->close);
+    if (status == XXWIDGETS_OK) status = place_editor(state);
     return status == XXWIDGETS_OK ? show_selected(state) : status;
 }
 

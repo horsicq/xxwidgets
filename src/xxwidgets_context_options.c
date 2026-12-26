@@ -19,12 +19,39 @@
  * SOFTWARE.
  */
 
+/* realpath. */
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 700
+#endif
+
 #include "xxwidgets_internal.h"
 #include "xxwidgets/xxwidgets_context_options.h"
 
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifndef _WIN32
+#include "xxwidgets_context_posix.h"
+#include <sys/stat.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#endif
+
+static int valid_component(const char *text, int file_class)
+{
+    size_t i;
+    if (!text || !text[0]) return 0;
+    if (file_class && !strcmp(text, "*")) return 1;
+    if (!strcmp(text, ".") || !strcmp(text, "..")) return 0;
+    for (i = 0; text[i]; ++i) {
+        unsigned char c = (unsigned char)text[i];
+        if (i >= 128 || !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) return 0;
+    }
+    return 1;
+}
 
 #ifdef _WIN32
 #ifndef UNICODE
@@ -53,19 +80,6 @@ static xxwidgets_status registry_error(LONG error)
 {
     SetLastError((DWORD)error);
     return error == ERROR_NOT_ENOUGH_MEMORY || error == ERROR_OUTOFMEMORY ? XXWIDGETS_OUT_OF_MEMORY : XXWIDGETS_PLATFORM_ERROR;
-}
-
-static int valid_component(const char *text, int file_class)
-{
-    size_t i;
-    if (!text || !text[0]) return 0;
-    if (file_class && !strcmp(text, "*")) return 1;
-    if (!strcmp(text, ".") || !strcmp(text, "..")) return 0;
-    for (i = 0; text[i]; ++i) {
-        unsigned char c = (unsigned char)text[i];
-        if (i >= 128 || !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) return 0;
-    }
-    return 1;
 }
 
 static wchar_t *wide_utf8(const char *text)
@@ -232,7 +246,92 @@ static LONG can_delete_tree(HKEY key, unsigned int depth)
         if (error != ERROR_SUCCESS) return error;
     }
 }
+#else
+/* The rules of the Windows part: the same texts are valid everywhere. */
+static xxwidgets_status check_config(const xxwidgets_context_config *config)
+{
+    struct stat info;
+    const char *p;
+    if (!config || !valid_component(config->application_id, 0) || !config->caption || !config->caption[0] || !xxwidgets_valid_utf8(config->caption) ||
+        !config->executable || config->executable[0] != '/' || !xxwidgets_valid_utf8(config->executable) ||
+        (config->scope != XXWIDGETS_CONTEXT_CURRENT_USER && config->scope != XXWIDGETS_CONTEXT_ALL_USERS))
+        return XXWIDGETS_INVALID_ARGUMENT;
+    if (config->file_class && config->file_class[0] && !valid_component(config->file_class, 1)) return XXWIDGETS_INVALID_ARGUMENT;
+    for (p = config->caption; *p; ++p)
+        if ((unsigned char)*p < 32 || *p == 127) return XXWIDGETS_INVALID_ARGUMENT;
+    for (p = config->executable; *p; ++p)
+        if ((unsigned char)*p < 32 || *p == 127 || *p == '"' || *p == '%') return XXWIDGETS_INVALID_ARGUMENT;
+    if (stat(config->executable, &info) != 0 || !S_ISREG(info.st_mode)) return XXWIDGETS_INVALID_ARGUMENT;
+    /* One user's menus, for every file. */
+    if (config->scope == XXWIDGETS_CONTEXT_ALL_USERS || (config->file_class && config->file_class[0] && strcmp(config->file_class, "*"))) return XXWIDGETS_UNAVAILABLE;
+    return xxw_context_posix_available() ? XXWIDGETS_OK : XXWIDGETS_UNAVAILABLE;
+}
 #endif
+
+int xxwidgets_context_available(void)
+{
+#ifdef _WIN32
+    return 1;
+#else
+    return xxw_context_posix_available();
+#endif
+}
+
+char *xxwidgets_context_program(void)
+{
+#ifdef _WIN32
+    DWORD capacity = 32768, length;
+    wchar_t *wide = (wchar_t *)malloc(capacity * sizeof(*wide));
+    char *path = NULL;
+    int size;
+    if (!wide) return NULL;
+    length = GetModuleFileNameW(NULL, wide, capacity);
+    if (length && length < capacity && (size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, NULL, 0, NULL, NULL)) > 0) {
+        path = (char *)malloc((size_t)size);
+        if (path && !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, path, size, NULL, NULL)) {
+            free(path);
+            path = NULL;
+        }
+    }
+    free(wide);
+    return path;
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    char *path, *resolved = NULL;
+    (void)_NSGetExecutablePath(NULL, &size);
+    path = size ? (char *)malloc(size) : NULL;
+    if (path && _NSGetExecutablePath(path, &size) == 0) resolved = realpath(path, NULL);
+    free(path);
+    /* A quarantined application runs from a copy that is gone once it quits. */
+    if (resolved && strstr(resolved, "/AppTranslocation/")) {
+        free(resolved);
+        resolved = NULL;
+    }
+    return resolved;
+#else
+    char *path = realpath("/proc/self/exe", NULL);
+    const char *image = getenv("APPIMAGE"), *mount = getenv("APPDIR");
+    size_t length = mount ? strlen(mount) : 0;
+    /* An AppImage is mounted only while it runs: its file is the program. The
+     * variables can also be inherited from another AppImage. */
+    if (path && image && image[0] == '/' && length && !strncmp(path, mount, length) && path[length] == '/') {
+        free(path);
+        path = xxwidgets_strdup(image);
+    }
+    return path;
+#endif
+}
+
+const char *xxwidgets_context_hint(const xxwidgets_app *app)
+{
+#ifdef _WIN32
+    return XXW_TR(app, XXW_N_("Right-click a file in Explorer. Windows 11 shows it under Show more options."));
+#elif defined(__APPLE__)
+    return XXW_TR(app, XXW_N_("Right-click a file in Finder and look under Quick Actions or Services."));
+#else
+    return XXW_TR(app, XXW_N_("Right-click a file in Files (under Scripts), Dolphin, Nemo or Caja."));
+#endif
+}
 
 xxwidgets_status xxwidgets_context_is_registered(const xxwidgets_context_config *config, int *registered)
 {
@@ -268,8 +367,10 @@ xxwidgets_status xxwidgets_context_is_registered(const xxwidgets_context_config 
         return error == ERROR_SUCCESS ? XXWIDGETS_OK : registry_error(error);
     }
 #else
-    (void)config;
-    return XXWIDGETS_UNAVAILABLE;
+    {
+        xxwidgets_status status = check_config(config);
+        return status == XXWIDGETS_OK ? xxw_context_posix_is_registered(config->application_id, config->executable, registered) : status;
+    }
 #endif
 }
 
@@ -353,8 +454,11 @@ xxwidgets_status xxwidgets_context_set_enabled(const xxwidgets_context_config *c
         return XXWIDGETS_OK;
     }
 #else
-    (void)config;
-    return XXWIDGETS_UNAVAILABLE;
+    {
+        xxwidgets_status status = check_config(config);
+        if (status != XXWIDGETS_OK) return status;
+        return enabled ? xxw_context_posix_enable(config->application_id, config->caption, config->executable) : xxw_context_posix_disable(config->application_id);
+    }
 #endif
 }
 
@@ -385,7 +489,7 @@ xxwidgets_status xxwidgets_context_options_refresh(xxwidgets_context_options *op
     status = xxwidgets_widget_set_value(options->controls[XXWIDGETS_CONTEXT_OPTIONS_ENABLE], registered);
     if (status == XXWIDGETS_OK)
         status = xxwidgets_widget_set_text(options->controls[XXWIDGETS_CONTEXT_OPTIONS_STATUS],
-                                           registered ? "Explorer context menu is enabled." : "Explorer context menu is disabled.");
+                                           registered ? XXW_TR(options->owner->app, XXW_N_("The program is in the context menu of files.")) : XXW_TR(options->owner->app, XXW_N_("The program is not in the context menu of files.")));
     return status;
 }
 
@@ -398,7 +502,7 @@ xxwidgets_status xxwidgets_context_options_apply(xxwidgets_context_options *opti
     if (status == XXWIDGETS_OK) status = xxwidgets_context_set_enabled(&options->config, enabled);
     if (status != XXWIDGETS_OK) {
         xxwidgets_context_options_refresh(options);
-        xxwidgets_widget_set_text(options->controls[XXWIDGETS_CONTEXT_OPTIONS_STATUS], "Cannot change the context menu. Check permissions and the application path.");
+        xxwidgets_widget_set_text(options->controls[XXWIDGETS_CONTEXT_OPTIONS_STATUS], XXW_TR(options->owner->app, XXW_N_("Cannot change the context menu. Check permissions and the application path.")));
         return status;
     }
     return xxwidgets_context_options_refresh(options);
@@ -411,7 +515,7 @@ xxwidgets_status xxwidgets_context_options_create(xxwidgets_widget *owner, xxwid
     xxwidgets_context_options *options;
     xxwidgets_rect rects[3];
     const char *strings[4];
-    const char *names[3] = {XXW_N_("Enable Explorer context menu"), XXW_N_("Apply"), ""};
+    const char *names[3] = {XXW_N_("Add to context menu"), XXW_N_("Apply"), ""};
     int registered;
     size_t i;
     xxwidgets_status status;
@@ -477,7 +581,7 @@ xxwidgets_status xxwidgets_context_options_destroy(xxwidgets_context_options *op
 
 xxwidgets_status xxwidgets_context_options_dialog(xxwidgets_widget *owner, const char *title, const xxwidgets_context_config *config, int *accepted)
 {
-    xxwidgets_option option = {"Enable Explorer context menu", 0};
+    xxwidgets_option option = {XXW_TR(owner ? owner->app : NULL, XXW_N_("Add to context menu")), 0};
     int changed = 0;
     xxwidgets_status status;
     if (!accepted) return XXWIDGETS_INVALID_ARGUMENT;

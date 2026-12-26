@@ -239,7 +239,7 @@ static void project_event(xxwidgets_app *app, const xxwidgets_event *event, void
     else if (event->type == XXWIDGETS_EVENT_CHANGE && event->widget == state->program) state->program_dirty = 1;
 }
 
-enum { BACKEND_NATIVE, BACKEND_EMULATOR, BACKEND_DOS_EXE, BACKEND_CPM_Z80, BACKEND_CPM_8080, BACKEND_S19_6809 };
+enum { BACKEND_NATIVE, BACKEND_EMULATOR, BACKEND_DOS_EXE, BACKEND_CPM_Z80, BACKEND_CPM_8080, BACKEND_S19_6809, BACKEND_CBM, BACKEND_UNAVAILABLE };
 
 static int project_mode(project_state *state)
 {
@@ -258,7 +258,8 @@ static xxwidgets_status project_hint(project_state *state, xxwidgets_debugger_ar
 {
     char hint[384];
     const xxwidgets_debugger_view_profile *view = xxwidgets_debugger_view_for_arch(arch);
-    if (view && (project_mode(state) == BACKEND_DOS_EXE || (state->info.backends && !state->info.message[0])))
+    int mode = project_mode(state);
+    if (view && (mode == BACKEND_DOS_EXE || mode == BACKEND_CBM || (state->info.backends && !state->info.message[0])))
         snprintf(hint, sizeof(hint), "%s   %s / %s%s%s   %u-bit stack", view->name, view->pc, view->sp,
                  view->frame ? " / " : "", view->frame ? view->frame : "", (unsigned)view->word_size * 8);
     else snprintf(hint, sizeof(hint), "%s", state->info.message);
@@ -268,7 +269,8 @@ static xxwidgets_status project_hint(project_state *state, xxwidgets_debugger_ar
 static int no_command_line(xxwidgets_debugger_project_format format, xxwidgets_debugger_arch arch)
 {
     return format == XXWIDGETS_DEBUGGER_FORMAT_CBM_PRG || format == XXWIDGETS_DEBUGGER_FORMAT_S19_6800 ||
-           format == XXWIDGETS_DEBUGGER_FORMAT_S19_6809 || arch == XXWIDGETS_DEBUGGER_ARCH_SPU;
+           format == XXWIDGETS_DEBUGGER_FORMAT_S19_6809 || arch == XXWIDGETS_DEBUGGER_ARCH_SPU ||
+           format == XXWIDGETS_DEBUGGER_FORMAT_MACHO32 || (format == XXWIDGETS_DEBUGGER_FORMAT_MACHO64 && arch == XXWIDGETS_DEBUGGER_ARCH_X86_64);
 }
 
 static xxwidgets_status project_apply_mode(project_state *state)
@@ -281,6 +283,10 @@ static xxwidgets_status project_apply_mode(project_state *state)
     if (cpm) {
         arch = mode == BACKEND_CPM_Z80 ? XXWIDGETS_DEBUGGER_ARCH_Z80 : XXWIDGETS_DEBUGGER_ARCH_8080;
         format = mode == BACKEND_CPM_Z80 ? XXWIDGETS_DEBUGGER_FORMAT_CPM_Z80 : XXWIDGETS_DEBUGGER_FORMAT_CPM_8080;
+    }
+    if (mode == BACKEND_CBM) {
+        arch = XXWIDGETS_DEBUGGER_ARCH_MOS6502;
+        format = XXWIDGETS_DEBUGGER_FORMAT_CBM_PRG;
     }
     if (mode == BACKEND_S19_6809) {
         arch = XXWIDGETS_DEBUGGER_ARCH_MC6809;
@@ -317,6 +323,8 @@ static xxwidgets_status project_apply_mode(project_state *state)
     }
     if (state->probed) {
         const char *profile = dos ? "DOS EXE / x86 / MS-DOS" : state->info.target;
+        if (mode == BACKEND_UNAVAILABLE) profile = "Atari PRG unavailable / choose MOS 6502 for code at 0x1A60";
+        if (mode == BACKEND_CBM) profile = "Commodore PRG / MOS 6502 / flat memory / PC 0x1A60";
         if (dos && !state->info.backends) profile = "DOS stub only / x86 / MS-DOS";
         if (cpm) profile = mode == BACKEND_CPM_Z80 ? "COM / Z80 / CP/M" : "COM / Intel 8080 / CP/M";
         status = project_hint(state, arch);
@@ -327,8 +335,10 @@ static xxwidgets_status project_apply_mode(project_state *state)
         char heading[224];
         snprintf(heading, sizeof(heading), "%s%s%s", XXW_TR(state->modal.app, "Program"), *profile ? "   —   " : "", profile);
         status = xxwidgets_widget_set_text(state->program_label, heading);
-        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->type, state->backend_count != 0);
-        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->breakpoint, state->backend_count != 0);
+        int launchable = state->backend_count && mode != BACKEND_UNAVAILABLE;
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->start, launchable);
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->type, launchable);
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->breakpoint, launchable);
         if (status != XXWIDGETS_OK) return status;
     }
 #ifdef __linux__
@@ -357,7 +367,9 @@ static int valid_project_info(const xxwidgets_debugger_project_info *info)
         if (!*name || !memchr(name, 0, sizeof(info->elf_functions[0])) ||
             name[strspn(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.$@")]) return 0;
     }
-    return !(info->backends & ~(XXWIDGETS_DEBUGGER_PROJECT_NATIVE | XXWIDGETS_DEBUGGER_PROJECT_EMULATOR)) && info->format >= XXWIDGETS_DEBUGGER_FORMAT_AUTO &&
+    if ((info->backends & XXWIDGETS_DEBUGGER_PROJECT_CBM_ALTERNATE) && info->format != XXWIDGETS_DEBUGGER_FORMAT_ATARI_PRG) return 0;
+    return !(info->backends & ~(XXWIDGETS_DEBUGGER_PROJECT_NATIVE | XXWIDGETS_DEBUGGER_PROJECT_EMULATOR |
+                                XXWIDGETS_DEBUGGER_PROJECT_CBM_ALTERNATE)) && info->format >= XXWIDGETS_DEBUGGER_FORMAT_AUTO &&
            info->format <= XXWIDGETS_DEBUGGER_FORMAT_LAST && wmemchr(info->native_label, 0, 64) && wmemchr(info->emulator_label, 0, 64) &&
            memchr(info->target, 0, sizeof(info->target)) && memchr(info->message, 0, sizeof(info->message)) && xxwidgets_valid_utf8(info->target) &&
            xxwidgets_valid_utf8(info->message);
@@ -437,6 +449,15 @@ static xxwidgets_status project_refresh(project_state *state, int *changed)
             state->backend_values[state->backend_count++] = BACKEND_CPM_8080;
         }
     }
+    if (info.backends & XXWIDGETS_DEBUGGER_PROJECT_CBM_ALTERNATE) {
+        if (requested == XXWIDGETS_DEBUGGER_FORMAT_CBM_PRG) preferred = BACKEND_CBM;
+        if (!state->backend_count) {
+            labels[state->backend_count] = L"Atari ST (unavailable)";
+            state->backend_values[state->backend_count++] = BACKEND_UNAVAILABLE;
+        }
+        labels[state->backend_count] = L"Emulator (MOS 6502)";
+        state->backend_values[state->backend_count++] = BACKEND_CBM;
+    }
     if (info.dos_exe_available) {
         labels[state->backend_count] = L"Emulator (MS-DOS EXE)";
         state->backend_values[state->backend_count++] = BACKEND_DOS_EXE;
@@ -446,7 +467,6 @@ static xxwidgets_status project_refresh(project_state *state, int *changed)
     status = choices(state->backend, labels, (size_t)state->backend_count);
     if (status == XXWIDGETS_OK && state->backend_count) status = xxwidgets_widget_set_value(state->backend, selected);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->backend, state->backend_count != 0);
-    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->start, state->backend_count != 0);
     if (status == XXWIDGETS_OK && reset_format) status = xxwidgets_widget_set_value(state->format, XXWIDGETS_DEBUGGER_FORMAT_AUTO);
     if (status == XXWIDGETS_OK) status = project_apply_mode(state);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->format, &new_format);
@@ -516,7 +536,7 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
         snprintf(error, error_capacity, "Choose a program to debug.");
         return XXWIDGETS_INVALID_ARGUMENT;
     }
-    if (!state->backend_count) {
+    if (!state->backend_count || mode == BACKEND_UNAVAILABLE) {
         snprintf(error, error_capacity, "%s", state->info.message[0] ? state->info.message : "No compatible debugger is available for this program.");
         return XXWIDGETS_INVALID_ARGUMENT;
     }
@@ -548,6 +568,18 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
         }
     }
     status = xxwidgets_debugger_arguments_parse(selected->program, selected->arguments, &argc, &argv, error, error_capacity);
+    int win16 = selected->format == XXWIDGETS_DEBUGGER_FORMAT_WINDOWS_NE;
+    if (status == XXWIDGETS_OK && emulate && (win16 || selected->format == XXWIDGETS_DEBUGGER_FORMAT_COM ||
+        selected->format == XXWIDGETS_DEBUGGER_FORMAT_MZ || selected->format == XXWIDGETS_DEBUGGER_FORMAT_DOS_EXE))
+        status = xxwidgets_debugger_psp_arguments(win16, argc, (const char *const *)argv, error, error_capacity);
+    int cpm = selected->format == XXWIDGETS_DEBUGGER_FORMAT_CPM_Z80 || selected->format == XXWIDGETS_DEBUGGER_FORMAT_CPM_8080;
+    if (status == XXWIDGETS_OK && emulate && (cpm || selected->format == XXWIDGETS_DEBUGGER_FORMAT_ATARI_PRG)) {
+        size_t bytes = xxwidgets_debugger_argument_bytes(argc, (const char *const *)argv);
+        if (bytes > 126) {
+            snprintf(error, error_capacity, "%s arguments use %zu bytes. The limit is 126 bytes including spaces.", cpm ? "CP/M" : "Atari ST", bytes);
+            status = XXWIDGETS_INVALID_ARGUMENT;
+        }
+    }
     xxwidgets_debugger_arguments_free(argc, argv);
     if (status == XXWIDGETS_OK && emulate && argc > 1 && no_command_line(selected->format, state->info.arch)) {
         snprintf(error, error_capacity, "This target has no command line. Clear the Arguments field.");

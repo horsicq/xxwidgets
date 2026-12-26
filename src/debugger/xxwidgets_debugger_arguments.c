@@ -17,6 +17,43 @@ static xxwidgets_status argument_error(xxwidgets_status status, char *error, siz
     return status;
 }
 
+size_t xxwidgets_debugger_argument_bytes(int argc, const char *const *argv)
+{
+    if (argc < 0 || (argc && !argv)) return SIZE_MAX;
+    size_t bytes = argc > 1 ? (size_t)(argc - 2) : 0;
+    for (int i = 1; i < argc; ++i) {
+        if (!argv[i]) return SIZE_MAX;
+        size_t length = strlen(argv[i]);
+        if (length > SIZE_MAX - bytes) return SIZE_MAX;
+        bytes += length;
+    }
+    return bytes;
+}
+
+xxwidgets_status xxwidgets_debugger_psp_arguments(int win16, int argc, const char *const *argv, char *error, size_t capacity)
+{
+    size_t bytes = 0;
+    if (error && capacity) error[0] = 0;
+    if (argc < 0 || (argc && !argv)) return XXWIDGETS_INVALID_ARGUMENT;
+    for (int i = 1; i < argc; ++i) {
+        const char *value = argv[i];
+        if (!value) return XXWIDGETS_INVALID_ARGUMENT;
+        if (!win16 && strpbrk(value, "\r\n\""))
+            return argument_error(XXWIDGETS_INVALID_ARGUMENT, error, capacity, "DOS arguments cannot contain literal double quotes or line breaks.");
+        /* DOS includes a leading space. Win16 starts with the first argument. */
+        size_t extra = win16 && i == 1 ? 0u : 1u;
+        if (!*value || strpbrk(value, " \t")) extra += 2;
+        size_t length = strlen(value);
+        if (bytes > SIZE_MAX - extra || length > SIZE_MAX - bytes - extra) return XXWIDGETS_INVALID_ARGUMENT;
+        bytes += length + extra;
+    }
+    if (bytes > 126) {
+        if (error && capacity) snprintf(error, capacity, "%s command tail uses %zu bytes. The limit is 126 with quotes and spaces.", win16 ? "Win16" : "DOS", bytes);
+        return XXWIDGETS_INVALID_ARGUMENT;
+    }
+    return XXWIDGETS_OK;
+}
+
 void xxwidgets_debugger_arguments_free(int argc, char **argv)
 {
     int i;
