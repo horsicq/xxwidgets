@@ -376,7 +376,7 @@ static xxwidgets_status run_dialog(xxwidgets_widget *owner, const xxwidgets_shor
     bounds.y = owner->rect.y + 2;
     bounds.width = 64;
     bounds.height = edits ? 24 : 22;
-    status = xxwidgets_widget_create(app, NULL, XXWIDGETS_WINDOW, edits ? XXW_TR(app, XXW_N_("Shortcuts Editor")) : XXW_TR(app, XXW_N_("Shortcuts")), bounds, &state.window);
+    status = xxwidgets_modal_create_at(owner, edits ? XXW_TR(app, XXW_N_("Shortcuts Editor")) : XXW_TR(app, XXW_N_("Shortcuts")), bounds, &state.window);
     if (status != XXWIDGETS_OK) goto finish;
     app->modal_window = state.window;
     bounds.x = 2;
@@ -414,7 +414,7 @@ static xxwidgets_status run_dialog(xxwidgets_widget *owner, const xxwidgets_shor
     status = xxwidgets_window_set_modality(state.window, owner, XXWIDGETS_WINDOW_MODAL);
     if (status != XXWIDGETS_OK) goto finish;
     modal_attached = 1;
-    status = xxwidgets_widget_focus(state.filter);
+    status = xxwidgets_modal_present(state.window, state.filter);
     while (status == XXWIDGETS_OK && state.error == XXWIDGETS_OK && !state.done && !app->quit) {
         status = xxwidgets_app_poll(app, 30);
         if (status == XXWIDGETS_OK && edits) status = editor_step(&state);

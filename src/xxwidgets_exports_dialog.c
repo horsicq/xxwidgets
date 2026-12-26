@@ -72,7 +72,7 @@ xxwidgets_status xxwidgets_exports_dialog(xxwidgets_widget *owner, const char *t
         }
     app->on_event = exports_event;
     app->user_data = &modal;
-    status = xxwidgets_widget_create(app, NULL, XXWIDGETS_WINDOW, title, (xxwidgets_rect){owner->rect.x + 2, owner->rect.y + 2, 108, 32}, &modal.window);
+    status = xxwidgets_modal_create_at(owner, title, (xxwidgets_rect){owner->rect.x + 2, owner->rect.y + 2, 108, 32}, &modal.window);
     if (status != XXWIDGETS_OK) goto finish;
     app->modal_window = modal.window;
     status = xxwidgets_window_set_minimum_size(modal.window, 98, 26);
@@ -88,7 +88,7 @@ xxwidgets_status xxwidgets_exports_dialog(xxwidgets_widget *owner, const char *t
     status = xxwidgets_window_set_modality(modal.window, owner, XXWIDGETS_WINDOW_MODAL);
     if (status != XXWIDGETS_OK) goto finish;
     attached = 1;
-    status = xxwidgets_widget_focus(xxwidgets_exports_control(modal.view, XXWIDGETS_EXPORTS_TABLE));
+    status = xxwidgets_modal_present(modal.window, xxwidgets_exports_control(modal.view, XXWIDGETS_EXPORTS_TABLE));
     while (status == XXWIDGETS_OK && !modal.done && !app->quit) {
         status = xxwidgets_app_poll(app, 30);
         if (status == XXWIDGETS_OK && !modal.done && !app->quit) status = xxwidgets_exports_process(modal.view);

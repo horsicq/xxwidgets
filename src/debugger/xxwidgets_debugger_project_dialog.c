@@ -65,14 +65,7 @@ static xxwidgets_status modal_begin(modal_context *modal, xxwidgets_widget *owne
     modal->active = 1;
     width = owner->rect.width < 86 ? owner->rect.width : 86;
     if (width < 66) width = 66;
-    /* Map the dialog only once its fields, shortcuts and owner are ready. */
-    int hidden = app->create_hidden;
-    app->create_hidden = 1;
-    xxwidgets_status status = xxwidgets_widget_create(app, NULL, XXWIDGETS_WINDOW, XXW_TR(app, title),
-                                                      (xxwidgets_rect){owner->rect.x + (owner->rect.width > width ? (owner->rect.width - width) / 2 : 0),
-                                                                       owner->rect.y + (owner->rect.height > 22 ? (owner->rect.height - 22) / 2 : 0), width, 22},
-                                                      &modal->window);
-    app->create_hidden = hidden;
+    xxwidgets_status status = xxwidgets_modal_create_window(owner, XXW_TR(app, title), width, 22, &modal->window);
     if (status == XXWIDGETS_OK) {
         app->modal_window = modal->window;
         status = xxwidgets_window_set_minimum_size(modal->window, 66, 22);
@@ -89,10 +82,7 @@ static xxwidgets_status modal_show(modal_context *modal, xxwidgets_widget *focus
     if (status != XXWIDGETS_OK) return status;
     modal->attached = 1;
     modal->app->modal_default = default_button;
-    if (modal->app->create_hidden) return XXWIDGETS_OK;
-    status = xxwidgets_widget_set_visible(modal->window, 1);
-    if (status != XXWIDGETS_OK) return status;
-    return xxwidgets_widget_focus(focus);
+    return xxwidgets_modal_present(modal->window, focus);
 }
 
 static xxwidgets_status modal_finish(modal_context *modal, xxwidgets_status status)

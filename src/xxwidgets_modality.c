@@ -1,6 +1,33 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>. SPDX-License-Identifier: MIT */
 #include "xxwidgets_internal.h"
 
+/* Build dialogs off screen. The first map must already have controls,
+ * shortcuts and a transient owner. Preserve the host's hidden-window mode. */
+xxwidgets_status xxwidgets_modal_create_at(xxwidgets_widget *owner, const char *title, xxwidgets_rect rect, xxwidgets_widget **window)
+{
+    xxwidgets_app *app = owner->app;
+    int hidden = app->create_hidden;
+    app->create_hidden = 1;
+    xxwidgets_status status = xxwidgets_widget_create(app, NULL, XXWIDGETS_WINDOW, title, rect, window);
+    app->create_hidden = hidden;
+    return status;
+}
+
+xxwidgets_status xxwidgets_modal_create_window(xxwidgets_widget *owner, const char *title, int width, int height, xxwidgets_widget **window)
+{
+    xxwidgets_rect rect = {owner->rect.x, owner->rect.y, width, height};
+    if (owner->rect.width > width) rect.x += (owner->rect.width - width) / 2;
+    if (owner->rect.height > height) rect.y += (owner->rect.height - height) / 2;
+    return xxwidgets_modal_create_at(owner, title, rect, window);
+}
+
+xxwidgets_status xxwidgets_modal_present(xxwidgets_widget *window, xxwidgets_widget *focus)
+{
+    if (window->app->create_hidden) return XXWIDGETS_OK;
+    xxwidgets_status status = xxwidgets_widget_set_visible(window, 1);
+    return status == XXWIDGETS_OK ? xxwidgets_widget_focus(focus) : status;
+}
+
 static int owned_by(const xxwidgets_widget *window, const xxwidgets_widget *ancestor)
 {
     for (; window; window = window->modality_owner)

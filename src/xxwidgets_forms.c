@@ -115,14 +115,8 @@ static xxwidgets_status modal_begin(form_modal *modal, xxwidgets_widget *owner, 
         if (widget->parent == owner && xxwidgets_focusable(widget) && (!modal->focus || xxwidgets_widget_has_focus(widget) == 1)) modal->focus = widget;
     app->on_event = form_event;
     app->user_data = modal;
-    {
-        xxwidgets_status status =
-            xxwidgets_widget_create(app, NULL, XXWIDGETS_WINDOW, title,
-                                    (xxwidgets_rect){owner->rect.x + (owner->rect.width > width ? (owner->rect.width - width) / 2 : 0),
-                                                     owner->rect.y + (owner->rect.height > height ? (owner->rect.height - height) / 2 : 0), width, height},
-                                    &modal->window);
-        if (status != XXWIDGETS_OK) return status;
-    }
+    xxwidgets_status status = xxwidgets_modal_create_window(owner, title, width, height, &modal->window);
+    if (status != XXWIDGETS_OK) return status;
     app->modal_window = modal->window;
     return XXWIDGETS_OK;
 }
@@ -137,7 +131,7 @@ static xxwidgets_status modal_show(form_modal *modal, xxwidgets_widget *focus)
     status = xxwidgets_window_set_modality(modal->window, modal->owner, XXWIDGETS_WINDOW_MODAL);
     if (status != XXWIDGETS_OK) return status;
     modal->attached = 1;
-    return xxwidgets_widget_focus(focus);
+    return xxwidgets_modal_present(modal->window, focus);
 }
 
 static xxwidgets_status modal_finish(form_modal *modal, xxwidgets_status status)

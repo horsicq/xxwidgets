@@ -38,6 +38,9 @@
 
 /* Effective enabled state includes public modality. Lifecycle release also
  * detaches descendants before their owner can be destroyed. */
+xxwidgets_status xxwidgets_modal_create_at(xxwidgets_widget *owner, const char *title, xxwidgets_rect rect, xxwidgets_widget **window);
+xxwidgets_status xxwidgets_modal_create_window(xxwidgets_widget *owner, const char *title, int width, int height, xxwidgets_widget **window);
+xxwidgets_status xxwidgets_modal_present(xxwidgets_widget *window, xxwidgets_widget *focus);
 int xxwidgets_modality_enabled(const xxwidgets_widget *window);
 xxwidgets_status xxwidgets_modality_refresh(xxwidgets_app *app);
 xxwidgets_status xxwidgets_modality_release(xxwidgets_widget *window);
