@@ -112,6 +112,7 @@ typedef struct gtk_widget_state {
     GtkWidget *content_box, *menu_bar;
     int menu_height;
     int frame_width, frame_height; /* WINDOW: last configured client size. */
+    gulong options_key_handler; /* WINDOW: active modal key binding, or zero. */
     int fit_position;              /* WINDOW: the next resize is ours; keep the frame on screen. Counts
                                     * the resizes it held for, until the window reached its minimum. */
     int configuring;               /* WINDOW: inside its configure-event, whose sizes can be stale. */
@@ -162,6 +163,18 @@ typedef struct gtk_widget_state {
     int client_width, client_height; /* WINDOW with a frame: content size last reported by RESIZE. */
 } gtk_widget_state;
 
+/* Custom-drawn views need the computed RGBA value for their palette and
+ * alpha fallback. The boxed color belongs to the property value. */
+static GdkRGBA gtk_palette_background(GtkStyleContext *context, GtkStateFlags flags)
+{
+    GValue property = G_VALUE_INIT;
+    gtk_style_context_get_property(context, GTK_STYLE_PROPERTY_BACKGROUND_COLOR, flags, &property);
+    const GdkRGBA *color = G_VALUE_HOLDS(&property, GDK_TYPE_RGBA) ? g_value_get_boxed(&property) : NULL;
+    GdkRGBA result = color ? *color : (GdkRGBA){0, 0, 0, 0};
+    g_value_unset(&property);
+    return result;
+}
+
 /* Keep the full-file map outside the scrolling content. The adjacent native
  * scrollbar shares the tree's adjustment, so the map itself never scrolls. */
 static gboolean gtk_hex_overview_draw(GtkWidget *native, cairo_t *cr, gpointer data)
@@ -171,7 +184,7 @@ static gboolean gtk_hex_overview_draw(GtkWidget *native, cairo_t *cr, gpointer d
     GtkAllocation allocation;
     GdkRGBA background;
     gtk_widget_get_allocation(native, &allocation);
-    gtk_style_context_get_background_color(context, GTK_STATE_FLAG_NORMAL, &background);
+    background = gtk_palette_background(context, GTK_STATE_FLAG_NORMAL);
     if (background.alpha < 0.1) background = (GdkRGBA){0.88, 0.88, 0.88, 1.0};
     gdk_cairo_set_source_rgba(cr, &background);
     cairo_paint(cr);
@@ -1790,9 +1803,9 @@ static void gtk_hex_symbol_render(GtkCellRenderer *cell, cairo_t *cr, GtkWidget 
     GdkRGBA foreground, background, selected, selected_text, disabled;
     GtkStyleContext *style = gtk_widget_get_style_context(native);
     gtk_style_context_get_color(style, GTK_STATE_FLAG_NORMAL, &foreground);
-    gtk_style_context_get_background_color(style, GTK_STATE_FLAG_NORMAL, &background);
+    background = gtk_palette_background(style, GTK_STATE_FLAG_NORMAL);
     gtk_style_context_get_color(style, GTK_STATE_FLAG_SELECTED, &selected_text);
-    gtk_style_context_get_background_color(style, GTK_STATE_FLAG_SELECTED, &selected);
+    selected = gtk_palette_background(style, GTK_STATE_FLAG_SELECTED);
     gtk_style_context_get_color(style, GTK_STATE_FLAG_INSENSITIVE, &disabled);
     PangoLayout *layout = gtk_hex_layout(native, cell, "0");
     double width = gtk_hex_character_width(layout);
@@ -2726,9 +2739,9 @@ static void gtk_hex_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, GtkTr
     GdkRGBA foreground, background, selected, selected_text;
     GtkStyleContext *style = gtk_widget_get_style_context(GTK_WIDGET(w->native));
     gtk_style_context_get_color(style, GTK_STATE_FLAG_NORMAL, &foreground);
-    gtk_style_context_get_background_color(style, GTK_STATE_FLAG_NORMAL, &background);
+    background = gtk_palette_background(style, GTK_STATE_FLAG_NORMAL);
     gtk_style_context_get_color(style, GTK_STATE_FLAG_SELECTED, &selected_text);
-    gtk_style_context_get_background_color(style, GTK_STATE_FLAG_SELECTED, &selected);
+    selected = gtk_palette_background(style, GTK_STATE_FLAG_SELECTED);
     xxwidgets_hex_span all[64];
     size_t all_count = xxwidgets_hexview_spans(w, row, col, all);
     if (w->cell_colors && col != 2) {
@@ -3135,7 +3148,7 @@ static void treeview_cell_color(GtkTreeViewColumn *column, GtkCellRenderer *cell
     gtk_tree_model_get(model, iter, 1, &node, -1);
     colors = xxwidgets_treeview_node_color((xxwidgets_widget *)data, (size_t)node);
     gtk_style_context_get_color(context, GTK_STATE_FLAG_NORMAL, &foreground);
-    gtk_style_context_get_background_color(context, GTK_STATE_FLAG_NORMAL, &backdrop);
+    backdrop = gtk_palette_background(context, GTK_STATE_FLAG_NORMAL);
     dark = foreground.red + foreground.green + foreground.blue > backdrop.red + backdrop.green + backdrop.blue;
     color = dark ? colors.dark_foreground : colors.foreground;
     background = dark ? colors.dark_background : colors.background;
@@ -4230,7 +4243,7 @@ static gboolean gtk_die_draw(GtkWidget *native, cairo_t *cr, gpointer data)
     PangoFontDescription *base = pango_layout_get_font_description(layout) ? pango_font_description_copy(pango_layout_get_font_description(layout)) : NULL;
     /* The view paints its own white (or, in a dark theme, near-black) page. */
     text = dark ? (GdkRGBA){0.86, 0.86, 0.86, 1} : (GdkRGBA){0, 0, 0, 1};
-    gtk_style_context_get_background_color(context, GTK_STATE_FLAG_SELECTED, &selection);
+    selection = gtk_palette_background(context, GTK_STATE_FLAG_SELECTED);
     gtk_style_context_get_color(context, GTK_STATE_FLAG_SELECTED, &selected_text);
     if (selection.alpha < 0.1) selection = (GdkRGBA){0.20, 0.40, 0.70, 1};
     if (selected_text.alpha < 0.1) selected_text = (GdkRGBA){1, 1, 1, 1};
@@ -5556,6 +5569,7 @@ static gboolean options_key(GtkWidget *native, GdkEventKey *key, gpointer user)
 static xxwidgets_status gtk_modal_owner(xxwidgets_widget *dialog, xxwidgets_widget *owner, int active)
 {
     GtkWindow *window = GTK_WINDOW(dialog->native);
+    gtk_widget_state *state = dialog->platform;
     xxwidgets_widget *widget, *default_button = NULL, *ok_button = NULL;
     gtk_window_set_transient_for(window, active ? GTK_WINDOW(owner->native) : NULL);
     /* GTK's modal flag blocks every application window. Shared enabled state
@@ -5568,15 +5582,18 @@ static xxwidgets_status gtk_modal_owner(xxwidgets_widget *dialog, xxwidgets_widg
      * closing dialog is not retyped. */
     if (active) gtk_window_set_type_hint(window, GDK_WINDOW_TYPE_HINT_DIALOG);
     else if (!gtk_widget_get_mapped(GTK_WIDGET(window))) gtk_window_set_type_hint(window, GDK_WINDOW_TYPE_HINT_NORMAL);
-    g_signal_handlers_disconnect_by_func(window, G_CALLBACK(options_key), dialog);
+    if (state->options_key_handler) {
+        if (g_signal_handler_is_connected(window, state->options_key_handler))
+            g_signal_handler_disconnect(window, state->options_key_handler);
+        state->options_key_handler = 0;
+    }
     if (active) {
-        gtk_widget_state *state = dialog->platform;
         gtk_window_set_position(window, GTK_WIN_POS_CENTER_ON_PARENT);
         /* Centring places only the client area: check the frame against the
          * screen again when it maps (an earlier hidden map used up the check). */
         state->fit_position = 1;
         state->frame_width = state->frame_height = 0;
-        g_signal_connect(window, "key-press-event", G_CALLBACK(options_key), dialog);
+        state->options_key_handler = g_signal_connect(window, "key-press-event", G_CALLBACK(options_key), dialog);
         /* The default button the dialog chose; else, for dialogs that set none,
          * the first one captioned "OK" (also when the caption is translated). */
         for (widget = dialog->app->widgets; dialog->app->modal_window == dialog && widget; widget = widget->next)
