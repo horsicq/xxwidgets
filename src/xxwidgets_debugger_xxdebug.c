@@ -102,7 +102,7 @@ static xxwidgets_status native_get_target(void *context, uint64_t tid, xxwidgets
         }
     } else if (mode == XXDEBUG_MODE_DALVIK) {
         xxdebug_dex_frame frame;
-        status = xxdebug_get_dex_frame(adapter->debugger, 0, &frame, 0, result.cpu.regs.dalvik.v, 128);
+        status = xxdebug_get_dex_frame_ex(adapter->debugger, 0, &frame, 0, result.cpu.regs.dalvik.v, 128, &result.cpu.regs.dalvik.input_words);
         if (status != XXDEBUG_OK) return native_result(adapter, status);
         result.cpu.arch = XXWIDGETS_DEBUGGER_ARCH_DALVIK;
         result.pc = result.cpu.regs.dalvik.pc = frame.pc;
@@ -167,6 +167,20 @@ static xxwidgets_status native_get_target(void *context, uint64_t tid, xxwidgets
         result.cpu.regs.ia64.sof = regs.sof;
         result.cpu.regs.ia64.sol = regs.sol;
         result.sp = regs.gr[12];
+    } else if (mode == XXDEBUG_MODE_SPARC32 || mode == XXDEBUG_MODE_SPARC64) {
+        xxdebug_sparc_regs regs;
+        status = xxdebug_get_sparc_regs(adapter->debugger, tid, &regs);
+        if (status != XXDEBUG_OK) return native_result(adapter, status);
+        result.cpu.arch = mode == XXDEBUG_MODE_SPARC64 ? XXWIDGETS_DEBUGGER_ARCH_SPARC64 : XXWIDGETS_DEBUGGER_ARCH_SPARC32;
+        memcpy(result.cpu.regs.sparc.r, regs.r, sizeof(regs.r));
+        memcpy(result.cpu.regs.sparc.f, regs.f, sizeof(regs.f));
+        result.pc = result.cpu.regs.sparc.pc = regs.pc;
+        result.sp = result.cpu.regs.sparc.sp = regs.sp;
+        result.cpu.regs.sparc.npc = regs.npc;
+        result.cpu.regs.sparc.y = regs.y;
+        result.cpu.regs.sparc.fsr = regs.fsr;
+        result.cpu.regs.sparc.ccr = regs.ccr;
+        result.big_endian = 1;
     } else if (mode == XXDEBUG_MODE_RISCV32 || mode == XXDEBUG_MODE_RISCV64) {
         xxdebug_riscv_regs regs;
         status = xxdebug_get_riscv_regs(adapter->debugger, tid, &regs);

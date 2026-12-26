@@ -2282,6 +2282,30 @@ static LRESULT CALLBACK win32_window_proc(HWND handle, UINT message, WPARAM wp, 
     return DefWindowProcW(handle, message, wp, lp);
 }
 
+typedef struct win32_icon_search {
+    int width, height;
+    HICON icon;
+} win32_icon_search;
+
+/* The name can be a string that lives only during the call. */
+static BOOL CALLBACK win32_first_icon(HMODULE module, LPCWSTR type, LPWSTR name, LONG_PTR user)
+{
+    win32_icon_search *search = (win32_icon_search *)user;
+    (void)type;
+    search->icon = (HICON)LoadImageW(module, name, IMAGE_ICON, search->width, search->height, LR_SHARED);
+    return search->icon == NULL;
+}
+
+/* The application's icon: resource 1 of the executable, else its first one,
+ * which Explorer shows for the program. NULL when it has none. */
+static HICON win32_application_icon(HINSTANCE instance, int width, int height)
+{
+    win32_icon_search search = {width, height, NULL};
+    search.icon = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, width, height, LR_SHARED);
+    if (!search.icon) (void)EnumResourceNamesW(instance, MAKEINTRESOURCEW(14) /* RT_GROUP_ICON */, win32_first_icon, (LONG_PTR)&search);
+    return search.icon;
+}
+
 static xxwidgets_status win32_init(xxwidgets_app *app)
 {
     xxwidgets_win32_app *state;
@@ -2342,10 +2366,9 @@ static xxwidgets_status win32_init(xxwidgets_app *app)
     window_class.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
     window_class.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     window_class.lpszClassName = state->class_name;
-    /* The application's icon: resource 1 of the executable, when it has one
-     * (NULL otherwise keeps the system default). */
-    window_class.hIcon = (HICON)LoadImageW(state->instance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED);
-    window_class.hIconSm = (HICON)LoadImageW(state->instance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+    /* Without an icon in the executable the system default stays. */
+    window_class.hIcon = win32_application_icon(state->instance, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON));
+    window_class.hIconSm = win32_application_icon(state->instance, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
     state->window_class = RegisterClassExW(&window_class);
     if (!state->window_class) {
         if (state->owns_font) DeleteObject(state->font);

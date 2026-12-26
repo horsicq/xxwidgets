@@ -77,6 +77,10 @@ static const xxwidgets_debugger_field x86_fields[] = {
     {"ID", 21, 1}
 };
 
+static const xxwidgets_debugger_field sparc_fields[] = {
+    {"ICC", 0, 15}, {"ICC_N", 3, 1}, {"ICC_Z", 2, 1}, {"ICC_V", 1, 1}, {"ICC_C", 0, 1},
+    {"XCC", 4, 15}, {"XCC_N", 7, 1}, {"XCC_Z", 6, 1}, {"XCC_V", 5, 1}, {"XCC_C", 4, 1}
+};
 static const xxwidgets_debugger_field riscv_fields[] = {
     {"FRM", 5, 7}, {"NV", 4, 1}, {"DZ", 3, 1}, {"OF", 2, 1}, {"UF", 1, 1}, {"NX", 0, 1}
 };
@@ -126,6 +130,11 @@ static const xxwidgets_debugger_field *status_fields(xxwidgets_debugger_arch arc
             *parent = "CPSR";
             *count = sizeof(arm64_fields) / sizeof(*arm64_fields);
             return arm64_fields;
+        case XXWIDGETS_DEBUGGER_ARCH_SPARC32:
+        case XXWIDGETS_DEBUGGER_ARCH_SPARC64:
+            *parent = "CCR";
+            *count = arch == XXWIDGETS_DEBUGGER_ARCH_SPARC64 ? 10 : 5;
+            return sparc_fields;
         case XXWIDGETS_DEBUGGER_ARCH_RISCV32:
         case XXWIDGETS_DEBUGGER_ARCH_RISCV64:
             *parent = "FCSR";
@@ -209,7 +218,13 @@ static xxwidgets_status cil_rows(const xxwidgets_debugger_cpu_snapshot *cpu, xxw
             int len = snprintf(name, sizeof(name), "%c%u.%s", "ALS"[g], (unsigned)index, types[kind]);
             if (len < 0 || (size_t)len >= sizeof(name)) return XXWIDGETS_INVALID_ARGUMENT;
             unsigned width = kind == XXWIDGETS_CIL_I8 || kind == XXWIDGETS_CIL_F64 ? 16 : kind == XXWIDGETS_CIL_NATIVE ? digits : 8;
-            status = xxwidgets_debugger_add_scalar(rows, name, cpu->regs.cil.bits[used], width);
+            /* A managed reference is not a guest address. Keep non-scalar
+             * slots textual so numeric actions cannot follow a dummy zero. */
+            if (kind == XXWIDGETS_CIL_UNINITIALIZED || kind == XXWIDGETS_CIL_BYREF) {
+                status = begin_row(rows, name);
+                if (status == XXWIDGETS_OK)
+                    strcpy(rows->values[rows->count++], kind == XXWIDGETS_CIL_BYREF ? "<managed reference>" : "<uninitialized>");
+            } else status = xxwidgets_debugger_add_scalar(rows, name, cpu->regs.cil.bits[used], width);
         }
     }
     if (status == XXWIDGETS_OK && omitted) status = xxwidgets_debugger_add_scalar(rows, "OMITTED", omitted, 8);
@@ -305,6 +320,30 @@ static const char *const riscv_names[32] = {
     "ZERO", "RA", "SP", "GP", "TP", "T0", "T1", "T2", "S0", "S1", "A0", "A1", "A2", "A3", "A4", "A5",
     "A6", "A7", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "T3", "T4", "T5", "T6"
 };
+
+static const char sparc_banks[] = "GOLI";
+
+static xxwidgets_status sparc_rows(const xxwidgets_debugger_cpu_snapshot *cpu, xxwidgets_debugger_register_rows *rows)
+{
+    unsigned width = cpu->arch == XXWIDGETS_DEBUGGER_ARCH_SPARC64 ? 16 : 8;
+    xxwidgets_status status = xxwidgets_debugger_add_scalar(rows, "PC", cpu->regs.sparc.pc, width);
+    if (status == XXWIDGETS_OK) status = xxwidgets_debugger_add_scalar(rows, "NPC", cpu->regs.sparc.npc, width);
+    if (status == XXWIDGETS_OK) status = xxwidgets_debugger_add_scalar(rows, "SP", cpu->regs.sparc.sp, width);
+    for (unsigned i = 0; i < 32 && status == XXWIDGETS_OK; ++i) {
+        char name[3] = {sparc_banks[i / 8], (char)('0' + i % 8), 0};
+        status = xxwidgets_debugger_add_scalar(rows, name, cpu->regs.sparc.r[i], width);
+    }
+    if (status == XXWIDGETS_OK) status = xxwidgets_debugger_add_scalar(rows, "Y", cpu->regs.sparc.y, 8);
+    if (status == XXWIDGETS_OK) status = xxwidgets_debugger_add_scalar(rows, "CCR", cpu->regs.sparc.ccr & (width == 16 ? 255u : 15u), width == 16 ? 2 : 1);
+    if (status == XXWIDGETS_OK) status = xxwidgets_debugger_add_fields(rows, cpu->regs.sparc.ccr, cpu->arch);
+    if (status == XXWIDGETS_OK) status = xxwidgets_debugger_add_scalar(rows, "FSR", cpu->regs.sparc.fsr, width);
+    for (unsigned i = 0; i < width * 4 && status == XXWIDGETS_OK; ++i) {
+        char name[8];
+        snprintf(name, sizeof(name), "F%u", i);
+        status = xxwidgets_debugger_add_scalar(rows, name, cpu->regs.sparc.f[i], 8);
+    }
+    return status;
+}
 
 static xxwidgets_status riscv_rows(const xxwidgets_debugger_cpu_snapshot *cpu, xxwidgets_debugger_register_rows *rows)
 {
@@ -482,6 +521,22 @@ int xxwidgets_debugger_describe_gpr(xxwidgets_debugger_arch arch, const char *na
             result.index = index;
             strcpy(result.row_name, key);
             break;
+        case XXWIDGETS_DEBUGGER_ARCH_SPARC32:
+        case XXWIDGETS_DEBUGGER_ARCH_SPARC64: {
+            const char *bank = strchr(sparc_banks, *key);
+            if (!strcmp(key, "SP")) index = 32;
+            else if (!strcmp(key, "FP")) index = 30;
+            else if (*key == 'R') {
+                if (!register_number(key + 1, 31, &index)) return 0;
+            } else {
+                if (!*key || !bank || !register_number(key + 1, 7, &index)) return 0;
+                index += (unsigned)(bank - sparc_banks) * 8;
+            }
+            result.index = index;
+            if (index == 32) strcpy(result.row_name, "SP");
+            else snprintf(result.row_name, sizeof(result.row_name), "%c%u", sparc_banks[index / 8], index % 8);
+            break;
+        }
         case XXWIDGETS_DEBUGGER_ARCH_RISCV32:
         case XXWIDGETS_DEBUGGER_ARCH_RISCV64:
             if (*key == 'X') {
@@ -546,7 +601,15 @@ int xxwidgets_debugger_describe_gpr(xxwidgets_debugger_arch arch, const char *na
 int xxwidgets_debugger_read_gpr(const xxwidgets_debugger_cpu_snapshot *cpu, const char *name, xxwidgets_debugger_gpr *out, uint64_t *value)
 {
     xxwidgets_debugger_gpr info;
-    if (!cpu || !value || !xxwidgets_debugger_describe_gpr(cpu->arch, name, &info)) return 0;
+    if (!cpu || !value || !name) return 0;
+    char alias[12];
+    if (cpu->arch == XXWIDGETS_DEBUGGER_ARCH_DALVIK && (*name == 'P' || *name == 'p')) {
+        unsigned index, inputs = cpu->regs.dalvik.input_words;
+        if (!register_number(name + 1, 127, &index) || index >= inputs || inputs > cpu->regs.dalvik.count) return 0;
+        snprintf(alias, sizeof(alias), "V%u", cpu->regs.dalvik.count - inputs + index);
+        name = alias;
+    }
+    if (!xxwidgets_debugger_describe_gpr(cpu->arch, name, &info)) return 0;
     unsigned i = info.index;
     uint64_t raw;
     switch (cpu->arch) {
@@ -582,6 +645,8 @@ int xxwidgets_debugger_read_gpr(const xxwidgets_debugger_cpu_snapshot *cpu, cons
             if (i >= 32u + cpu->regs.ia64.sof) return 0;
             raw = cpu->regs.ia64.gr[i];
             break;
+        case XXWIDGETS_DEBUGGER_ARCH_SPARC32:
+        case XXWIDGETS_DEBUGGER_ARCH_SPARC64: raw = i == 32 ? cpu->regs.sparc.sp : cpu->regs.sparc.r[i]; break;
         case XXWIDGETS_DEBUGGER_ARCH_RISCV32:
         case XXWIDGETS_DEBUGGER_ARCH_RISCV64: raw = cpu->regs.riscv.x[i]; break;
         case XXWIDGETS_DEBUGGER_ARCH_PPC32:
@@ -678,7 +743,7 @@ static xxwidgets_status stack_64(int big_endian, const unsigned char *bytes, siz
     return stack_word(8, big_endian, bytes, available, value);
 }
 
-const xxwidgets_debugger_view_profile *xxwidgets_debugger_view_for_arch(xxwidgets_debugger_arch arch)
+const xxwidgets_debugger_view_profile *xxwidgets_debugger_view_profiles(size_t *count)
 {
     static const xxwidgets_debugger_view_profile profiles[] = {
         {XXWIDGETS_DEBUGGER_ARCH_X86_16, "x86 16-bit", "CS:IP", "SS:SP", "BP", 2, xxwidgets_debugger_format_x86, x86_frame, "BP", 4, stack_16},
@@ -696,6 +761,8 @@ const xxwidgets_debugger_view_profile *xxwidgets_debugger_view_for_arch(xxwidget
         {XXWIDGETS_DEBUGGER_ARCH_MOS6502, "MOS 6502", "PC", "SP", NULL, 1, mos6502_rows, NULL, NULL, 2, stack_8},
         {XXWIDGETS_DEBUGGER_ARCH_SPU, "Cell SPU", "PC", "SP", NULL, 4, spu_rows, NULL, NULL, 4, stack_32},
         {XXWIDGETS_DEBUGGER_ARCH_IA64, "IA-64", "IP", "R12", NULL, 8, ia64_rows, NULL, NULL, 8, stack_64},
+        {XXWIDGETS_DEBUGGER_ARCH_SPARC32, "SPARC32", "PC", "SP", "I6", 4, sparc_rows, NULL, NULL, 4, stack_32},
+        {XXWIDGETS_DEBUGGER_ARCH_SPARC64, "SPARC64", "PC", "SP", "I6", 8, sparc_rows, NULL, NULL, 8, stack_64},
         {XXWIDGETS_DEBUGGER_ARCH_RISCV32, "RISC-V 32", "PC", "SP", "S0", 4, riscv_rows, NULL, NULL, 4, stack_32},
         {XXWIDGETS_DEBUGGER_ARCH_RISCV64, "RISC-V 64", "PC", "SP", "S0", 8, riscv_rows, NULL, NULL, 8, stack_64},
         {XXWIDGETS_DEBUGGER_ARCH_PPC32, "PowerPC32", "PC", "R1", NULL, 4, ppc_rows, NULL, NULL, 4, stack_32},
@@ -704,7 +771,15 @@ const xxwidgets_debugger_view_profile *xxwidgets_debugger_view_for_arch(xxwidget
         {XXWIDGETS_DEBUGGER_ARCH_8080, "Intel 8080", "PC", "SP", NULL, 2, z80_rows, NULL, NULL, 2, stack_16},
         {XXWIDGETS_DEBUGGER_ARCH_M68K, "M68K", "PC", "A7", NULL, 4, m68k_rows, NULL, NULL, 4, stack_32}
     };
-    for (size_t i = 0; i < sizeof(profiles) / sizeof(*profiles); ++i)
+    if (count) *count = sizeof(profiles) / sizeof(*profiles);
+    return profiles;
+}
+
+const xxwidgets_debugger_view_profile *xxwidgets_debugger_view_for_arch(xxwidgets_debugger_arch arch)
+{
+    size_t count;
+    const xxwidgets_debugger_view_profile *profiles = xxwidgets_debugger_view_profiles(&count);
+    for (size_t i = 0; i < count; ++i)
         if (profiles[i].arch == arch) return &profiles[i];
     return NULL;
 }
@@ -843,6 +918,8 @@ int xxwidgets_debugger_describe_register(xxwidgets_debugger_arch arch, const xxw
         if (arch == XXWIDGETS_DEBUGGER_ARCH_Z80 || arch == XXWIDGETS_DEBUGGER_ARCH_8080) info.bits = 8;
         if (arch == XXWIDGETS_DEBUGGER_ARCH_PPC32 || arch == XXWIDGETS_DEBUGGER_ARCH_PPC64 ||
             arch == XXWIDGETS_DEBUGGER_ARCH_RISCV32 || arch == XXWIDGETS_DEBUGGER_ARCH_RISCV64) info.bits = 32;
+        if (arch == XXWIDGETS_DEBUGGER_ARCH_SPARC32) info.bits = 4;
+        if (arch == XXWIDGETS_DEBUGGER_ARCH_SPARC64) info.bits = 8;
         if (arch == XXWIDGETS_DEBUGGER_ARCH_M68K) info.bits = 16;
         if (arch == XXWIDGETS_DEBUGGER_ARCH_ARM64) info.bits = 32;
     } else if (!strcmp(name, "PC") || !strcmp(name, profile->pc) ||
@@ -936,6 +1013,15 @@ int xxwidgets_debugger_describe_register(xxwidgets_debugger_arch arch, const xxw
             info.kind = XXWIDGETS_REG_CONTROL;
             info.bits = 32;
         } else return 0;
+    } else if (arch == XXWIDGETS_DEBUGGER_ARCH_SPARC32 || arch == XXWIDGETS_DEBUGGER_ARCH_SPARC64) {
+        if (!strcmp(name, "NPC") || !strcmp(name, "FSR")) info.kind = XXWIDGETS_REG_CONTROL;
+        else if (!strcmp(name, "Y")) {
+            info.kind = XXWIDGETS_REG_ACCUMULATOR;
+            info.bits = 32;
+        } else if (*name == 'F' && register_number(name + 1, arch == XXWIDGETS_DEBUGGER_ARCH_SPARC64 ? 63 : 31, &index)) {
+            info.kind = XXWIDGETS_REG_FLOAT;
+            info.bits = 32;
+        } else return 0;
     } else if (arch == XXWIDGETS_DEBUGGER_ARCH_M68K && (!strcmp(name, "USP") || !strcmp(name, "SSP"))) {
         info.kind = XXWIDGETS_REG_SP;
     } else if ((arch == XXWIDGETS_DEBUGGER_ARCH_MIPS32 || arch == XXWIDGETS_DEBUGGER_ARCH_MIPS64) &&
@@ -973,8 +1059,71 @@ static int ppc_detail(xxwidgets_debugger_arch arch, const xxwidgets_debugger_reg
     return 1;
 }
 
+static int sparc_detail(xxwidgets_debugger_arch arch, const xxwidgets_debugger_register *row, char text[32])
+{
+    const char *name = row->name;
+    int wide = arch == XXWIDGETS_DEBUGGER_ARCH_SPARC64;
+    xxwidgets_debugger_gpr gpr;
+    if (!strcmp(name, "NPC")) strcpy(text, "Next program counter");
+    else if (!strcmp(name, "SP")) strcpy(text, wide ? "Effective SP = O6 + 2047" : "Effective SP = O6");
+    else if (!strcmp(name, "FSR")) strcpy(text, "Floating-point status");
+    else if (!strcmp(name, "Y")) strcpy(text, "Multiply/divide high word");
+    else if (!strcmp(name, "CCR")) {
+        unsigned v = (unsigned)strtoul(row->value, NULL, 16);
+        snprintf(text, 32, "ICC=%c%c%c%c", v & 8 ? 'N' : '-', v & 4 ? 'Z' : '-', v & 2 ? 'V' : '-', v & 1 ? 'C' : '-');
+        if (wide) snprintf(text + 8, 24, " XCC=%c%c%c%c", v & 128 ? 'N' : '-', v & 64 ? 'Z' : '-', v & 32 ? 'V' : '-', v & 16 ? 'C' : '-');
+    } else if (!strcmp(name, "ICC")) strcpy(text, "CCR[3:0] 32-bit NZVC");
+    else if (!strcmp(name, "XCC") && wide) strcpy(text, "CCR[7:4] 64-bit NZVC");
+    else if (xxwidgets_debugger_describe_gpr(arch, name, &gpr) && gpr.index < 32) {
+        static const char *const groups[] = {"global", "outgoing", "local", "incoming"};
+        const char *role = groups[gpr.index / 8];
+        if (!gpr.index) role = "constant zero";
+        else if (gpr.index == 14) role = wide ? "biased stack pointer" : "stack pointer";
+        else if (gpr.index == 15) role = "outgoing call link";
+        else if (gpr.index == 30) role = wide ? "FP (biased)" : "FP";
+        else if (gpr.index == 31) role = "incoming call link";
+        snprintf(text, 32, "R%u / %s", gpr.index, role);
+    } else {
+        static const char *const labels[] = {"Carry", "Overflow", "Zero", "Negative"};
+        for (size_t i = 0; i < (wide ? 10u : 5u); ++i) {
+            if (strcmp(name, sparc_fields[i].name)) continue;
+            unsigned shift = sparc_fields[i].shift;
+            snprintf(text, 32, "CCR[%u] %s", shift, labels[shift % 4]);
+            return 1;
+        }
+        return 0;
+    }
+    return 1;
+}
+
+static int cil_detail(const char *name, char text[32])
+{
+    if (!strcmp(name, "METHOD")) strcpy(text, "Method start");
+    else if (!strcmp(name, "TOKEN")) strcpy(text, "Method metadata token");
+    else if (!strcmp(name, "ARGS")) strcpy(text, "Argument count");
+    else if (!strcmp(name, "LOCALS")) strcpy(text, "Local count");
+    else if (!strcmp(name, "DEPTH")) strcpy(text, "Evaluation stack depth");
+    else if (!strcmp(name, "OMITTED")) strcpy(text, "Slots outside this view");
+    else {
+        const char *type = strchr(name, '.');
+        if (!type || type <= name + 1 || type - name > 6 || !strchr("ALS", *name)) return 0;
+        const char *group = *name == 'A' ? "Argument" : *name == 'L' ? "Local" : "Evaluation slot";
+        snprintf(text, 32, "%s %.*s", group, (int)(type - name - 1), name + 1);
+    }
+    return 1;
+}
+
 int xxwidgets_debugger_retro_detail(xxwidgets_debugger_arch arch, const xxwidgets_debugger_register *row, char text[32])
 {
+    if (arch == XXWIDGETS_DEBUGGER_ARCH_DALVIK) {
+        if (!strcmp(row->name, "METHOD")) strcpy(text, "Method start");
+        else if (!strcmp(row->name, "VCOUNT")) strcpy(text, "Register word count");
+        else if (!strcmp(row->name, "OMITTED")) strcpy(text, "Words outside this view");
+        else return 0;
+        return 1;
+    }
+    if (arch == XXWIDGETS_DEBUGGER_ARCH_CIL32 || arch == XXWIDGETS_DEBUGGER_ARCH_CIL64) return cil_detail(row->name, text);
+    if (arch == XXWIDGETS_DEBUGGER_ARCH_SPARC32 || arch == XXWIDGETS_DEBUGGER_ARCH_SPARC64) return sparc_detail(arch, row, text);
     if (arch == XXWIDGETS_DEBUGGER_ARCH_PPC32 || arch == XXWIDGETS_DEBUGGER_ARCH_PPC64) return ppc_detail(arch, row, text);
     int cpm = arch == XXWIDGETS_DEBUGGER_ARCH_Z80 || arch == XXWIDGETS_DEBUGGER_ARCH_8080;
     int motorola = arch == XXWIDGETS_DEBUGGER_ARCH_MC6800 || arch == XXWIDGETS_DEBUGGER_ARCH_MC6809;
@@ -1109,8 +1258,19 @@ static void riscv_summary(xxwidgets_debugger_arch arch, const xxwidgets_debugger
     }
 }
 
-xxwidgets_status xxwidgets_debugger_register_summary(xxwidgets_debugger_arch arch, const xxwidgets_debugger_register *row,
-                                                    char *text, size_t capacity)
+int xxwidgets_debugger_dalvik_parameter(const xxwidgets_debugger_cpu_snapshot *cpu, const char *name, unsigned *index)
+{
+    xxwidgets_debugger_gpr reg;
+    if (!cpu || cpu->arch != XXWIDGETS_DEBUGGER_ARCH_DALVIK || !index ||
+        !xxwidgets_debugger_describe_gpr(cpu->arch, name, &reg)) return 0;
+    unsigned count = cpu->regs.dalvik.count, inputs = cpu->regs.dalvik.input_words;
+    if (inputs > count || reg.index < count - inputs || reg.index >= count) return 0;
+    *index = reg.index - (count - inputs);
+    return 1;
+}
+
+static xxwidgets_status register_summary(xxwidgets_debugger_arch arch, const xxwidgets_debugger_cpu_snapshot *cpu,
+                                         const xxwidgets_debugger_register *row, char *text, size_t capacity)
 {
     static const char *const classes[] = {
         "General", "Program counter", "Stack pointer", "Status", "Field", "Segment", "Segment base",
@@ -1119,6 +1279,14 @@ xxwidgets_status xxwidgets_debugger_register_summary(xxwidgets_debugger_arch arc
     xxwidgets_debugger_register_info info;
     if (!text || !xxwidgets_debugger_describe_register(arch, row, &info)) return XXWIDGETS_INVALID_ARGUMENT;
     char result[192];
+    if (!info.available && (arch == XXWIDGETS_DEBUGGER_ARCH_CIL32 || arch == XXWIDGETS_DEBUGGER_ARCH_CIL64)) {
+        char slot[32];
+        if (!cil_detail(row->name, slot)) return XXWIDGETS_INVALID_ARGUMENT;
+        int length = snprintf(result, sizeof(result), "%s (%s)", slot, strstr(row->name, ".REF") ? "managed reference" : "uninitialized");
+        if (length < 0 || (size_t)length >= capacity || (size_t)length >= sizeof(result)) return XXWIDGETS_BUFFER_TOO_SMALL;
+        memcpy(text, result, (size_t)length + 1);
+        return XXWIDGETS_OK;
+    }
     int n = snprintf(result, sizeof(result), "%s (%u-bit)", classes[info.kind], info.bits);
     if (info.parent) {
         if (info.bits == 1) n = snprintf(result, sizeof(result), "%s[%u] (1-bit)", info.parent, info.shift);
@@ -1153,6 +1321,9 @@ xxwidgets_status xxwidgets_debugger_register_summary(xxwidgets_debugger_arch arc
         riscv_summary(arch, row, abi);
         if (*abi && n >= 0 && (size_t)n < sizeof(result)) n += snprintf(result + n, sizeof(result) - n, "\n%s", abi);
     }
+    unsigned parameter;
+    if (n >= 0 && (size_t)n < sizeof(result) && xxwidgets_debugger_dalvik_parameter(cpu, row->name, &parameter))
+        n += snprintf(result + n, sizeof(result) - n, "\nP%u / incoming word", parameter);
     char detail[32];
     if (n >= 0 && (size_t)n < sizeof(result) && xxwidgets_debugger_retro_detail(arch, row, detail)) {
         if (info.kind == XXWIDGETS_REG_FIELD) n = snprintf(result, sizeof(result), "%s (%u-bit)", detail, (unsigned)info.bits);
@@ -1161,4 +1332,17 @@ xxwidgets_status xxwidgets_debugger_register_summary(xxwidgets_debugger_arch arc
     if (n < 0 || (size_t)n >= capacity || (size_t)n >= sizeof(result)) return XXWIDGETS_BUFFER_TOO_SMALL;
     memcpy(text, result, (size_t)n + 1);
     return XXWIDGETS_OK;
+}
+
+xxwidgets_status xxwidgets_debugger_register_summary(xxwidgets_debugger_arch arch, const xxwidgets_debugger_register *row,
+                                                    char *text, size_t capacity)
+{
+    return register_summary(arch, NULL, row, text, capacity);
+}
+
+xxwidgets_status xxwidgets_debugger_snapshot_summary(const xxwidgets_debugger_cpu_snapshot *cpu, const xxwidgets_debugger_register *row,
+                                                     char *text, size_t capacity)
+{
+    if (!cpu) return XXWIDGETS_INVALID_ARGUMENT;
+    return register_summary(cpu->arch, cpu, row, text, capacity);
 }

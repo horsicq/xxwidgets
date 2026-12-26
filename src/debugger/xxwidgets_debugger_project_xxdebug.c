@@ -107,7 +107,7 @@ static int static_elf_programs(xx_io_device *device, int64_t size, const unsigne
 
 /* Linux PPC64 ELFv1 starts at a function descriptor, which can follow
  * the code segment. Remember executable file ranges until the PC is known. */
-static int ppc_programs(xx_io_device *device, int64_t size, const unsigned char *header, int bits, int little, unsigned abi, int *uses_opd)
+static int aligned_elf_entry(xx_io_device *device, int64_t size, const unsigned char *header, int bits, int little, unsigned abi, int *uses_opd)
 {
     struct { uint64_t start, bytes; } code[256];
     int wide = bits == 64;
@@ -115,7 +115,7 @@ static int ppc_programs(xx_io_device *device, int64_t size, const unsigned char 
     uint64_t pc = wide ? read64(header + 24, little) : read32(header + 24, little);
     unsigned count = read16(header + (wide ? 56 : 44), little), used = 0;
     unsigned stride = wide ? 56 : 32;
-    int descriptor = wide && (abi == 1 || (!abi && !little));
+    int descriptor = uses_opd && wide && (abi == 1 || (!abi && !little));
     if (count > sizeof(code) / sizeof(*code) || !static_elf_programs(device, size, header, bits, little)) return 0;
     for (unsigned i = 0; i < count; ++i) {
         unsigned char ph[56];
@@ -335,11 +335,21 @@ static void probe_elf(const char *program, xx_io_device *device, int64_t size, c
             return;
         }
     }
+    if (machine == 2 || machine == 18 || machine == 43) {
+        info->arch = bits == 64 ? XXWIDGETS_DEBUGGER_ARCH_SPARC64 : XXWIDGETS_DEBUGGER_ARCH_SPARC32;
+        snprintf(info->target, sizeof(info->target), "ELF%d / SPARC%d %s / %s", bits, bits, little ? "LE" : "BE", linux_abi ? "Linux" : "other");
+        if (!linux_abi || little || (bits == 64) != (machine == 43) || type != 2 ||
+            !aligned_elf_entry(device, size, header, bits, little, 0, NULL))
+            snprintf(info->message, sizeof(info->message), "Choose a static big-endian Linux SPARC executable with a valid code entry.");
+        else if (emulator_available && (xxdebug_backend_emul()->caps & XXDEBUG_CAP_SPARC_ELF))
+            info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+        return;
+    }
     if ((machine == 20 || machine == 21) && linux_abi) {
         unsigned flags = read32(header + (bits == 64 ? 48 : 36), little);
         int valid = bits == 64 ? machine == 21 && flags <= 2 : machine == 20 && !flags;
         int uses_opd = 0;
-        int ready = valid && type == 2 && ppc_programs(device, size, header, bits, little, flags, &uses_opd);
+        int ready = valid && type == 2 && aligned_elf_entry(device, size, header, bits, little, flags, &uses_opd);
         const char *profile = flags == 1 && bits == 64 ? " ELFv1" : flags == 2 && bits == 64 ? " ELFv2" :
                               ready && uses_opd ? " ELFv1 (inferred)" : "";
         info->arch = bits == 64 ? XXWIDGETS_DEBUGGER_ARCH_PPC64 : XXWIDGETS_DEBUGGER_ARCH_PPC32;
@@ -759,6 +769,8 @@ static int compiled_target(const xxwidgets_debugger_project_info *info)
         case XXWIDGETS_DEBUGGER_ARCH_DALVIK: mode = XXDEBUG_MODE_DALVIK; break;
         case XXWIDGETS_DEBUGGER_ARCH_CIL32: mode = XXDEBUG_MODE_CIL32; break;
         case XXWIDGETS_DEBUGGER_ARCH_CIL64: mode = XXDEBUG_MODE_CIL64; break;
+        case XXWIDGETS_DEBUGGER_ARCH_SPARC32: mode = XXDEBUG_MODE_SPARC32; break;
+        case XXWIDGETS_DEBUGGER_ARCH_SPARC64: mode = XXDEBUG_MODE_SPARC64; break;
         case XXWIDGETS_DEBUGGER_ARCH_RISCV32: mode = XXDEBUG_MODE_RISCV32; break;
         case XXWIDGETS_DEBUGGER_ARCH_RISCV64: mode = XXDEBUG_MODE_RISCV64; break;
         default: return 0;

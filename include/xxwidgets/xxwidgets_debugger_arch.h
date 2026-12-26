@@ -31,7 +31,9 @@ typedef enum xxwidgets_debugger_arch {
     XXWIDGETS_DEBUGGER_ARCH_CIL32,
     XXWIDGETS_DEBUGGER_ARCH_CIL64,
     XXWIDGETS_DEBUGGER_ARCH_RISCV32,
-    XXWIDGETS_DEBUGGER_ARCH_RISCV64
+    XXWIDGETS_DEBUGGER_ARCH_RISCV64,
+    XXWIDGETS_DEBUGGER_ARCH_SPARC32,
+    XXWIDGETS_DEBUGGER_ARCH_SPARC64
 } xxwidgets_debugger_arch;
 
 #define XXWIDGETS_DEBUGGER_X86_NO_DEBUG_REGISTERS 1u
@@ -119,6 +121,7 @@ typedef struct xxwidgets_debugger_cpu_snapshot {
         struct {
             uint32_t pc, sp, method_base, code_size, image_base, image_size, v[128];
             uint16_t count, stack_words; /* Full count. Snapshot covers the first 128 words. */
+            uint16_t input_words; /* P0 starts at count - input_words. */
         } dalvik;
         struct {
             uint32_t pc, sp, method_base, token;
@@ -134,6 +137,10 @@ typedef struct xxwidgets_debugger_cpu_snapshot {
             uint64_t x[32], pc, f[32];
             uint32_t fcsr;
         } riscv;
+        struct {
+            uint64_t pc, npc, sp, r[32], y, fsr;
+            uint32_t f[64], ccr;
+        } sparc;
         struct {
             uint16_t pair[7]; /* AF, BC, DE, HL, SP, IX, IY */
             uint16_t pc;
@@ -190,6 +197,10 @@ typedef struct xxwidgets_debugger_view_profile {
     xxwidgets_status (*stack_word)(int big_endian, const unsigned char *bytes, size_t available, char value[17]);
 } xxwidgets_debugger_view_profile;
 
+/* One default profile per architecture. The returned array has static
+ * lifetime. Use view_for_cpu for execution-state variants such as Thumb. */
+XXWIDGETS_API const xxwidgets_debugger_view_profile *xxwidgets_debugger_view_profiles(size_t *count);
+
 XXWIDGETS_API const xxwidgets_debugger_view_profile *xxwidgets_debugger_view_for_arch(xxwidgets_debugger_arch arch);
 
 /* Mode-specific factory and current model identity. Profiles have static lifetime.
@@ -221,6 +232,11 @@ XXWIDGETS_API int xxwidgets_debugger_describe_register(xxwidgets_debugger_arch a
  * Input values use the unmodified hexadecimal representation from the CPU. */
 XXWIDGETS_API xxwidgets_status xxwidgets_debugger_register_summary(xxwidgets_debugger_arch arch, const xxwidgets_debugger_register *row,
                                                                   char *text, size_t capacity);
+
+/* Frame-dependent aliases are resolved only for visible register words. */
+XXWIDGETS_API int xxwidgets_debugger_dalvik_parameter(const xxwidgets_debugger_cpu_snapshot *cpu, const char *name, unsigned *index);
+XXWIDGETS_API xxwidgets_status xxwidgets_debugger_snapshot_summary(const xxwidgets_debugger_cpu_snapshot *cpu, const xxwidgets_debugger_register *row,
+                                                     char *text, size_t capacity);
 
 /* Pure formatting, with no UI/session/backend access. Values are uppercase,
  * fixed-width hexadecimal without a prefix (empty x87 slots show "empty"); row flags start at zero. Unknown

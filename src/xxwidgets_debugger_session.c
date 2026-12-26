@@ -746,6 +746,12 @@ static xxwidgets_status refresh_panes(unsigned mask, xxwidgets_debugger_change_m
     }
     for (size_t i = 0; i < snapshot->registers.count; ++i) {
         if (snapshot->register_comments[i] && *snapshot->register_comments[i]) continue;
+        unsigned parameter;
+        if (xxwidgets_debugger_dalvik_parameter(&target.cpu, snapshot->registers.rows[i].name, &parameter)) {
+            snprintf(snapshot->register_details[i], sizeof(snapshot->register_details[i]), "P%u / incoming word", parameter);
+            snapshot->register_comments[i] = snapshot->register_details[i];
+            continue;
+        }
         if (xxwidgets_debugger_retro_detail(snapshot->profile->arch, &snapshot->registers.rows[i], snapshot->register_details[i]))
             snapshot->register_comments[i] = snapshot->register_details[i];
     }
