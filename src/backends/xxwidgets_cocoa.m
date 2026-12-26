@@ -4903,6 +4903,27 @@ static xxwidgets_status cocoa_popup_menu(xxwidgets_widget *widget, int x, int y,
     }
 }
 
+static xxwidgets_status cocoa_set_topmost(xxwidgets_widget *window, int topmost)
+{
+    NSWindow *native = (NSWindow *)xxwidgets_widget_native_handle(window);
+    if (!native) return XXWIDGETS_UNAVAILABLE;
+    [native setLevel:topmost ? NSFloatingWindowLevel : NSNormalWindowLevel];
+    return XXWIDGETS_OK;
+}
+
+static xxwidgets_status cocoa_set_color_scheme(xxwidgets_app *app, xxwidgets_color_scheme scheme)
+{
+    (void)app;
+    if (@available(macOS 10.14, *)) {
+        @autoreleasepool {
+            [NSApp setAppearance:scheme == XXWIDGETS_COLORS_SYSTEM ? nil
+                                                                   : [NSAppearance appearanceNamed:scheme == XXWIDGETS_COLORS_DARK ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua]];
+        }
+        return XXWIDGETS_OK;
+    }
+    return scheme == XXWIDGETS_COLORS_SYSTEM ? XXWIDGETS_OK : XXWIDGETS_UNAVAILABLE;
+}
+
 const xxwidgets_backend_ops xxwidgets_native_ops = {
     "AppKit", cocoa_init_backend, cocoa_shutdown_backend, cocoa_poll_backend,
     cocoa_create_backend, cocoa_destroy_backend, cocoa_sync_backend,
@@ -4913,5 +4934,5 @@ const xxwidgets_backend_ops xxwidgets_native_ops = {
     cocoa_supports_kind, cocoa_set_icon,
     NULL /* begin_update: AppKit coalesces redraws until the next display pass */, NULL /* end_update */,
     cocoa_display_capture, 0 /* display_relative */,
-    cocoa_popup_menu
+    cocoa_popup_menu, NULL /* set_fullscreen */, cocoa_set_topmost, cocoa_set_color_scheme
 };

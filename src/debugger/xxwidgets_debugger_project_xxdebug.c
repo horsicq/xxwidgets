@@ -153,6 +153,16 @@ static void probe_elf(const char *program, xx_io_device *device, int64_t size, c
     else if (bits == 32 && machine == 40) info->arch = XXWIDGETS_DEBUGGER_ARCH_ARM32;
     linux_abi = abi == 0 || abi == 3 || (abi == 97 && info->arch == XXWIDGETS_DEBUGGER_ARCH_ARM32);
     info->format = bits == 64 ? XXWIDGETS_DEBUGGER_FORMAT_ELF64 : XXWIDGETS_DEBUGGER_FORMAT_ELF32;
+    if (machine == 243) {
+        unsigned flags = read32(header + (bits == 64 ? 48 : 36), little);
+        info->arch = bits == 64 ? XXWIDGETS_DEBUGGER_ARCH_RISCV64 : XXWIDGETS_DEBUGGER_ARCH_RISCV32;
+        snprintf(info->target, sizeof(info->target), "ELF%d / RISC-V %d%s / Linux", bits, bits, flags & 1 ? " (RVC)" : "");
+        if (!linux_abi || !little || type != 2 || (flags & ~7u) || !static_elf_programs(device, size, header, bits, little))
+            snprintf(info->message, sizeof(info->message), "Choose a static little-endian Linux RV32 or RV64 executable.");
+        else if (emulator_available && (xxdebug_backend_emul()->caps & XXDEBUG_CAP_RISCV_ELF))
+            info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+        return;
+    }
     if (machine == 23) {
         info->arch = XXWIDGETS_DEBUGGER_ARCH_SPU;
         wcscpy(info->emulator_label, L"Emulator (Cell SPU)");
@@ -185,16 +195,25 @@ static void probe_elf(const char *program, xx_io_device *device, int64_t size, c
         uint64_t original_entry = bits == 64 ? read64(header + 24, little) : read32(header + 24, little);
         uint64_t entry = 0;
         xxdebug_status probe = XXDEBUG_E_UNSUPPORTED;
-        /* Avoid loading ordinary PIE executables into a temporary emulator
+        int executable = 0;
+        /* Avoid loading interpreter-dependent executables into a temporary emulator
          * when opening the project dialog. A library with dependencies can
          * fail the standalone loader without becoming a native executable. */
         if (emulator_available && flags == (ELF_HAS_LOAD | ELF_HAS_DYNAMIC))
-            probe = xxdebug_probe_elf_functions(program, bits == 64 ? XXDEBUG_FORMAT_ELF64 : XXDEBUG_FORMAT_ELF32,
-                                                &entry, collect_elf_function, info);
+            probe = xxdebug_probe_elf_image(program, bits == 64 ? XXDEBUG_FORMAT_ELF64 : XXDEBUG_FORMAT_ELF32,
+                                                &entry, collect_elf_function, info, &executable);
         if (probe == XXDEBUG_OK || probe == XXDEBUG_E_NOT_FOUND || (!original_entry && (flags & ELF_HAS_DYNAMIC))) {
             const char *cpu = x86 ? (bits == 64 ? "x86-64" : "x86") : machine == 183 ? "ARM64" :
-                              machine == 40 ? ((entry & 1) ? "Thumb" : "ARM32") : (bits == 64 ? "MIPS64" : "MIPS32");
+                              machine == 40 ? (((executable ? original_entry : entry) & 1) ? "Thumb" : "ARM32") : (bits == 64 ? "MIPS64" : "MIPS32");
             if (machine == 8) info->arch = bits == 64 ? XXWIDGETS_DEBUGGER_ARCH_MIPS64 : XXWIDGETS_DEBUGGER_ARCH_MIPS32;
+            if (executable) {
+                snprintf(info->target, sizeof(info->target), "ELF%d / %s%s / Linux PIE", bits, cpu, machine == 8 ? (little ? " LE" : " BE") : "");
+                info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+#if defined(__linux__)
+                if (native_available && x86 && native_x86(bits)) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_NATIVE;
+#endif
+                return;
+            }
             snprintf(info->target, sizeof(info->target), "ELF%d / %s%s / Linux shared library", bits, cpu, machine == 8 ? (little ? " LE" : " BE") : "");
             wcscpy(info->emulator_label, L"Emulator (ELF initializer)");
             info->elf_initializer = probe == XXDEBUG_OK;
@@ -231,7 +250,7 @@ static void probe_elf(const char *program, xx_io_device *device, int64_t size, c
         info->arch = bits == 64 ? XXWIDGETS_DEBUGGER_ARCH_MIPS64 : XXWIDGETS_DEBUGGER_ARCH_MIPS32;
         snprintf(info->target, sizeof(info->target), "ELF%d / MIPS%d %s / Linux", bits, bits, little ? "LE" : "BE");
         if (!valid || type != 2 || !static_elf_programs(device, size, header, bits, little))
-            snprintf(info->message, sizeof(info->message), "Choose a static MIPS o32 or n64 ET_EXEC executable.");
+            snprintf(info->message, sizeof(info->message), "Choose a static MIPS o32 or n64 ET_EXEC or supported PIE executable.");
         else if (emulator_available) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
         return;
     }
@@ -253,10 +272,10 @@ static void probe_elf(const char *program, xx_io_device *device, int64_t size, c
     if (emulator_available && linux_abi && little && (x86 || arm32 || arm64) && type == 2) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
     if (!linux_abi) snprintf(info->message, sizeof(info->message), "This ELF OS ABI is not supported by the Linux debugging backends.");
     else if (!little || (!x86 && !arm32 && !arm64)) snprintf(info->message, sizeof(info->message), "Choose a little-endian x86, ARM32 or ARM64 ELF target.");
-    else if (arm32 && type == 3) snprintf(info->message, sizeof(info->message), "ARM32 ELF emulation requires ET_EXEC, not ET_DYN.");
-    else if (arm64 && type == 3) snprintf(info->message, sizeof(info->message), "ARM64 ELF emulation requires ET_EXEC, not ET_DYN.");
+    else if ((arm32 || arm64) && type == 3)
+        snprintf(info->message, sizeof(info->message), "Cannot load this ARM ET_DYN image. Check the entry, interpreter and local dependencies.");
     else if (arm64 && type == 2 && !emulator_available) snprintf(info->message, sizeof(info->message), "ARM64 ELF requires the emulator backend.");
-    else if (type == 3) snprintf(info->message, sizeof(info->message), "ELF emulation requires ET_EXEC; PIE/shared images (ET_DYN) need real debugging.");
+    else if (type == 3) snprintf(info->message, sizeof(info->message), "Emulation unavailable for this ET_DYN image. Check the entry point, interpreter and dependencies.");
     else if (type != 2) snprintf(info->message, sizeof(info->message), "Choose an ELF executable; relocatable objects cannot be launched.");
 }
 

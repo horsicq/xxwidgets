@@ -6911,6 +6911,13 @@ static xxwidgets_status win32_set_fullscreen(xxwidgets_widget *window, int fulls
     return XXWIDGETS_OK;
 }
 
+static xxwidgets_status win32_set_topmost(xxwidgets_widget *window, int topmost)
+{
+    HWND native = (HWND)xxwidgets_widget_native_handle(window);
+    if (!native) return XXWIDGETS_UNAVAILABLE;
+    return SetWindowPos(native, topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) ? XXWIDGETS_OK : XXWIDGETS_PLATFORM_ERROR;
+}
+
 const xxwidgets_backend_ops xxwidgets_native_ops = {"WinAPI",
                                                     win32_init,
                                                     win32_shutdown,
@@ -6951,4 +6958,6 @@ const xxwidgets_backend_ops xxwidgets_native_ops = {"WinAPI",
                                                     win32_display_capture,
                                                     1,
                                                     NULL, /* popup_menu: the core shows a choice dialog */
-                                                    win32_set_fullscreen};
+                                                    win32_set_fullscreen,
+                                                    win32_set_topmost,
+                                                    NULL /* set_color_scheme */};

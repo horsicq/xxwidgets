@@ -120,7 +120,13 @@ xxwidgets_status xxwidgets_shortcut_format(unsigned int key, unsigned int modifi
     static const struct {
         unsigned int mask;
         const char *name;
-    } mods[] = {{XXWIDGETS_MOD_CTRL, "Ctrl+"}, {XXWIDGETS_MOD_ALT, "Alt+"}, {XXWIDGETS_MOD_SHIFT, "Shift+"}, {XXWIDGETS_MOD_META, "Meta+"}};
+    } mods[] = {{XXWIDGETS_MOD_CTRL, "Ctrl+"}, {XXWIDGETS_MOD_ALT, "Alt+"}, {XXWIDGETS_MOD_SHIFT, "Shift+"}, {XXWIDGETS_MOD_META,
+#ifdef __APPLE__
+                                                                                                                              "Cmd+" /* as Mac users call it; Meta+ reads the same */
+#else
+                                                                                                                              "Meta+"
+#endif
+               }};
     static const struct {
         unsigned int key;
         const char *name;

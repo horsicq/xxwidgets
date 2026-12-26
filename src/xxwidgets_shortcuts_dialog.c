@@ -222,7 +222,11 @@ static xxwidgets_status editor_step(shortcuts_state *state)
     if (status == XXWIDGETS_OK && state->pressed) {
         int taken = state->pressed > 0;
         state->pressed = state->typed = 0;
+#ifdef __APPLE__
+        if (!taken) status = xxwidgets_widget_set_text(state->note, XXW_TR(state->window->app, XXW_N_("Press Cmd, Ctrl or Option with a key, or a function key.")));
+#else
         if (!taken) status = xxwidgets_widget_set_text(state->note, XXW_TR(state->window->app, XXW_N_("Press Ctrl, Alt or Meta with a key, or a function key.")));
+#endif
         else if (xxwidgets_shortcut_format(state->pressed_key, state->pressed_modifiers, key, sizeof(key)) == XXWIDGETS_OK) status = assign(state, key);
     }
     if (status == XXWIDGETS_OK && state->typed) {

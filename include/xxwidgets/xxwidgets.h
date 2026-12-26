@@ -329,6 +329,17 @@ XXWIDGETS_API xxwidgets_status xxwidgets_window_set_menu_item_enabled(xxwidgets_
  * This copies no files and does not delete/move the source. */
 XXWIDGETS_API xxwidgets_status xxwidgets_window_set_accept_file_drops(xxwidgets_widget *window, int accept);
 
+/* Keep a window above the other programs' windows (1) or not (0). UNAVAILABLE
+ * in the terminal. */
+XXWIDGETS_API xxwidgets_status xxwidgets_window_set_topmost(xxwidgets_widget *window, int topmost);
+
+/* The program's colors: the system's, always light or always dark. Applies at
+ * once to every window, open or not. UNAVAILABLE where the system's colors
+ * cannot be overridden (Windows, the terminal); SYSTEM always succeeds. */
+typedef enum xxwidgets_color_scheme { XXWIDGETS_COLORS_SYSTEM = 0, XXWIDGETS_COLORS_LIGHT, XXWIDGETS_COLORS_DARK } xxwidgets_color_scheme;
+XXWIDGETS_API xxwidgets_status xxwidgets_app_set_color_scheme(xxwidgets_app *app, xxwidgets_color_scheme scheme);
+XXWIDGETS_API int xxwidgets_app_color_scheme_available(const xxwidgets_app *app);
+
 /* UTF-8 text is copied. A control must have a WINDOW parent in the same app.
  * Widgets start visible and enabled. Destroying a window destroys its children. */
 XXWIDGETS_API xxwidgets_status xxwidgets_widget_create(xxwidgets_app *app, xxwidgets_widget *parent, xxwidgets_kind kind, const char *text, xxwidgets_rect rect,

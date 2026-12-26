@@ -29,7 +29,9 @@ typedef enum xxwidgets_debugger_arch {
     XXWIDGETS_DEBUGGER_ARCH_MC6809,
     XXWIDGETS_DEBUGGER_ARCH_DALVIK,
     XXWIDGETS_DEBUGGER_ARCH_CIL32,
-    XXWIDGETS_DEBUGGER_ARCH_CIL64
+    XXWIDGETS_DEBUGGER_ARCH_CIL64,
+    XXWIDGETS_DEBUGGER_ARCH_RISCV32,
+    XXWIDGETS_DEBUGGER_ARCH_RISCV64
 } xxwidgets_debugger_arch;
 
 #define XXWIDGETS_DEBUGGER_X86_NO_DEBUG_REGISTERS 1u
@@ -128,6 +130,10 @@ typedef struct xxwidgets_debugger_cpu_snapshot {
             uint64_t gpr[32], pc, lr, ctr;
             uint32_t cr, xer;
         } ppc;
+        struct {
+            uint64_t x[32], pc, f[32];
+            uint32_t fcsr;
+        } riscv;
         struct {
             uint16_t pair[7]; /* AF, BC, DE, HL, SP, IX, IY */
             uint16_t pc;

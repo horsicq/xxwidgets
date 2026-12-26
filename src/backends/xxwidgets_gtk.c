@@ -5997,6 +5997,29 @@ static void gtk_translation_changed(xxwidgets_app *app)
     }
 }
 
+static xxwidgets_status gtk_set_topmost(xxwidgets_widget *window, int topmost)
+{
+    GtkWidget *native = (GtkWidget *)xxwidgets_widget_native_handle(window);
+    if (!native || !GTK_IS_WINDOW(native)) return XXWIDGETS_UNAVAILABLE;
+    gtk_window_set_keep_above(GTK_WINDOW(native), topmost);
+    return XXWIDGETS_OK;
+}
+
+static xxwidgets_status gtk_set_color_scheme(xxwidgets_app *app, xxwidgets_color_scheme scheme)
+{
+    static int chosen;
+    static gboolean system_dark;
+    GtkSettings *settings = gtk_settings_get_default();
+    (void)app;
+    if (!settings) return scheme == XXWIDGETS_COLORS_SYSTEM ? XXWIDGETS_OK : XXWIDGETS_UNAVAILABLE;
+    if (scheme == XXWIDGETS_COLORS_SYSTEM && !chosen) return XXWIDGETS_OK;
+    /* What the system said before the first choice, to go back to. */
+    if (!chosen) g_object_get(settings, "gtk-application-prefer-dark-theme", &system_dark, NULL);
+    chosen = 1;
+    g_object_set(settings, "gtk-application-prefer-dark-theme", scheme == XXWIDGETS_COLORS_SYSTEM ? system_dark : scheme == XXWIDGETS_COLORS_DARK, NULL);
+    return XXWIDGETS_OK;
+}
+
 const xxwidgets_backend_ops xxwidgets_native_ops = {"GTK3",
                                                     gtk_init_backend,
                                                     gtk_shutdown_backend,
@@ -6036,4 +6059,7 @@ const xxwidgets_backend_ops xxwidgets_native_ops = {"GTK3",
                                                     NULL /* end_update */,
                                                     gtk_display_capture,
                                                     0,
-                                                    NULL /* popup_menu: the core shows a choice dialog */};
+                                                    NULL /* popup_menu: the core shows a choice dialog */,
+                                                    NULL /* set_fullscreen */,
+                                                    gtk_set_topmost,
+                                                    gtk_set_color_scheme};

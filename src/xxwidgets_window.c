@@ -34,6 +34,25 @@ xxwidgets_status xxwidgets_window_set_accept_file_drops(xxwidgets_widget *window
     return status;
 }
 
+xxwidgets_status xxwidgets_window_set_topmost(xxwidgets_widget *window, int topmost)
+{
+    if (!window || window->kind != XXWIDGETS_WINDOW || (topmost != 0 && topmost != 1)) return XXWIDGETS_INVALID_ARGUMENT;
+    if (!window->app->ops->set_topmost) return XXWIDGETS_UNAVAILABLE;
+    return window->app->ops->set_topmost(window, topmost);
+}
+
+int xxwidgets_app_color_scheme_available(const xxwidgets_app *app)
+{
+    return app && app->ops->set_color_scheme;
+}
+
+xxwidgets_status xxwidgets_app_set_color_scheme(xxwidgets_app *app, xxwidgets_color_scheme scheme)
+{
+    if (!app || (int)scheme < XXWIDGETS_COLORS_SYSTEM || scheme > XXWIDGETS_COLORS_DARK) return XXWIDGETS_INVALID_ARGUMENT;
+    if (!app->ops->set_color_scheme) return scheme == XXWIDGETS_COLORS_SYSTEM ? XXWIDGETS_OK : XXWIDGETS_UNAVAILABLE;
+    return app->ops->set_color_scheme(app, scheme);
+}
+
 xxwidgets_status xxwidgets_window_set_fullscreen(xxwidgets_widget *window, int fullscreen)
 {
     xxwidgets_status status;

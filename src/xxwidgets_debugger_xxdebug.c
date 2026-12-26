@@ -167,6 +167,16 @@ static xxwidgets_status native_get_target(void *context, uint64_t tid, xxwidgets
         result.cpu.regs.ia64.sof = regs.sof;
         result.cpu.regs.ia64.sol = regs.sol;
         result.sp = regs.gr[12];
+    } else if (mode == XXDEBUG_MODE_RISCV32 || mode == XXDEBUG_MODE_RISCV64) {
+        xxdebug_riscv_regs regs;
+        status = xxdebug_get_riscv_regs(adapter->debugger, tid, &regs);
+        if (status != XXDEBUG_OK) return native_result(adapter, status);
+        result.cpu.arch = mode == XXDEBUG_MODE_RISCV64 ? XXWIDGETS_DEBUGGER_ARCH_RISCV64 : XXWIDGETS_DEBUGGER_ARCH_RISCV32;
+        memcpy(result.cpu.regs.riscv.x, regs.x, sizeof(regs.x));
+        memcpy(result.cpu.regs.riscv.f, regs.f, sizeof(regs.f));
+        result.cpu.regs.riscv.fcsr = regs.fcsr;
+        result.pc = result.cpu.regs.riscv.pc = regs.pc;
+        result.sp = regs.x[2];
     } else if (mode == XXDEBUG_MODE_PPC32_BE || mode == XXDEBUG_MODE_PPC32_LE || mode == XXDEBUG_MODE_PPC64_BE || mode == XXDEBUG_MODE_PPC64_LE) {
         xxdebug_ppc_regs regs;
         status = xxdebug_get_ppc_regs(adapter->debugger, tid, &regs);

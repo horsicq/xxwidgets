@@ -123,6 +123,9 @@ typedef struct xxwidgets_backend_ops {
      * monitor and back. NULL (default): xxwidgets_window_set_fullscreen returns
      * UNAVAILABLE. Kept last so positional backend tables zero-fill it. */
     xxwidgets_status (*set_fullscreen)(xxwidgets_widget *window, int fullscreen);
+    /* Both optional: see xxwidgets_window_set_topmost and xxwidgets_app_set_color_scheme. */
+    xxwidgets_status (*set_topmost)(xxwidgets_widget *window, int topmost);
+    xxwidgets_status (*set_color_scheme)(xxwidgets_app *app, xxwidgets_color_scheme scheme);
 } xxwidgets_backend_ops;
 
 #define XXWIDGETS_ABOUT_ITEMS_MAX 64
