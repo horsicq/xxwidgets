@@ -1177,7 +1177,7 @@ static int gtk_has_focus(const xxwidgets_widget *widget);
 
 static int gtk_key_input(GdkEventKey *event, unsigned int *out_key, unsigned int *out_modifiers)
 {
-    unsigned int key = event->keyval, modifiers = 0;
+    unsigned int key = xxwidgets_gtk_navigation_key(event->keyval), modifiers = 0;
     if (key >= GDK_KEY_F1 && key <= GDK_KEY_F24) key = XXWIDGETS_KEY_F1 + key - GDK_KEY_F1;
     else switch (key) {
             case GDK_KEY_Escape: key = XXWIDGETS_KEY_ESCAPE; break;
@@ -1573,9 +1573,9 @@ static void debug_address_items(GtkWidget *menu, xxwidgets_widget *widget, int i
 
 static void debug_history_items(GtkWidget *menu, xxwidgets_widget *widget)
 {
-    debug_follow_item(menu, widget, XXWIDGETS_EVENT_NAVIGATE_BACK, 0);
+    debug_follow_item(menu, widget, XXWIDGETS_EVENT_NAVIGATE_BACK, widget->debugger_back_disabled ? -1 : 0);
     if (widget->debugger_shortcut && widget->debugger_shortcut(widget->debugger_shortcut_data, "Forward"))
-        debug_follow_item(menu, widget, XXWIDGETS_EVENT_NAVIGATE_FORWARD, 0);
+        debug_follow_item(menu, widget, XXWIDGETS_EVENT_NAVIGATE_FORWARD, widget->debugger_forward_disabled ? -1 : 0);
 }
 
 static void debug_table_copy(GtkWidget *item, gpointer text);

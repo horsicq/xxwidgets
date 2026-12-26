@@ -32,6 +32,14 @@ void xxwidgets_debugger_set_target_actions_enabled(xxwidgets_debugger *view, int
     for (size_t i = 0; i < 4; ++i) view->controls[i]->debugger_target_actions_disabled = !enabled;
 }
 
+void xxwidgets_debugger_set_history_available(xxwidgets_debugger *view, xxwidgets_debugger_control_id pane, int back, int forward)
+{
+    if (!view || (pane != XXWIDGETS_DEBUGGER_CONTROL_DISASM && pane != XXWIDGETS_DEBUGGER_CONTROL_HEX &&
+                  pane != XXWIDGETS_DEBUGGER_CONTROL_STACK)) return;
+    view->controls[pane]->debugger_back_disabled = !back;
+    view->controls[pane]->debugger_forward_disabled = !forward;
+}
+
 void xxwidgets_debugger_set_frame_navigation(xxwidgets_debugger *view, int available)
 {
     if (!view) return;

@@ -37,6 +37,9 @@ XXWIDGETS_API void xxwidgets_debugger_set_row_query(xxwidgets_debugger *view, xx
  * keeping the displayed data available for selection, formatting and copying.
  * Enabled by default. The controller must still validate each request. */
 XXWIDGETS_API void xxwidgets_debugger_set_target_actions_enabled(xxwidgets_debugger *view, int enabled);
+/* Set GTK history command availability for a single pane. Both commands
+ * default to enabled for hosts that manage navigation independently. */
+XXWIDGETS_API void xxwidgets_debugger_set_history_available(xxwidgets_debugger *view, xxwidgets_debugger_control_id pane, int back, int forward);
 /* Opt in to Go to FP for GTK Stack and Hex. The controller resolves the
  * current frame pointer again when handling XXWIDGETS_EVENT_GOTO_FP. */
 XXWIDGETS_API void xxwidgets_debugger_set_frame_navigation(xxwidgets_debugger *view, int available);

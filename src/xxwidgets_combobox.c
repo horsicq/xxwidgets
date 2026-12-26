@@ -66,7 +66,7 @@ void xxwidgets_combobox_dispose(xxwidgets_widget *widget)
 }
 
 /* Labels are validated as Unicode, including surrogate pairs on Windows. */
-static char *wide_utf8(const wchar_t *wide, size_t length, xxwidgets_status *status)
+char *xxwidgets_combo_wide_utf8(const wchar_t *wide, size_t length, xxwidgets_status *status)
 {
     size_t i, used = 0;
     char *text;
@@ -199,7 +199,7 @@ static xxwidgets_status prepare_state(const xx_meta_string *records, size_t coun
             status = XXWIDGETS_INVALID_ARGUMENT;
             goto fail;
         }
-        items[i] = wide_utf8(label->data, label->length, &status);
+        items[i] = xxwidgets_combo_wide_utf8(label->data, label->length, &status);
         if (!items[i]) goto fail;
         copy = (xx_str_w_s *)calloc(1, sizeof(*copy));
         if (!copy) {

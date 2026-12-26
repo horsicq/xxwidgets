@@ -3,6 +3,25 @@
 #define XXWIDGETS_GTK_SHORTCUT_H
 #include <gtk/gtk.h>
 
+/* Normalize only navigation keysyms. With Num Lock on, digits and
+ * the decimal separator retain their normal text input behavior. */
+static inline guint xxwidgets_gtk_navigation_key(guint key)
+{
+    switch (key) {
+        case GDK_KEY_KP_Home: return GDK_KEY_Home;
+        case GDK_KEY_KP_End: return GDK_KEY_End;
+        case GDK_KEY_KP_Page_Up: return GDK_KEY_Page_Up;
+        case GDK_KEY_KP_Page_Down: return GDK_KEY_Page_Down;
+        case GDK_KEY_KP_Left: return GDK_KEY_Left;
+        case GDK_KEY_KP_Right: return GDK_KEY_Right;
+        case GDK_KEY_KP_Up: return GDK_KEY_Up;
+        case GDK_KEY_KP_Down: return GDK_KEY_Down;
+        case GDK_KEY_KP_Insert: return GDK_KEY_Insert;
+        case GDK_KEY_KP_Delete: return GDK_KEY_Delete;
+        default: return key;
+    }
+}
+
 /* For Ctrl shortcuts only. Prefer the current layout. If its letter is
  * non-Latin, look for a Latin binding on the same physical key. */
 static inline guint xxwidgets_gtk_shortcut_key(const GdkEventKey *event)

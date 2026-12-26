@@ -101,6 +101,7 @@ typedef struct tui_state {
     tui_cell *cells;
     size_t capacity;
     int columns, rows, dirty;
+    int yield_input; /* Let the owner handle a queued action before the next key. */
     int color_enabled;
     int cursor_x, cursor_y, cursor_visible;
     /* xxwidgets_app_set_tui_mouse: reports on; the image view under the
@@ -1737,7 +1738,10 @@ static int tui_shortcut(xxwidgets_widget *widget, uint32_t key, unsigned int mod
                 break;
             default: break;
         }
-    return xxwidgets_shortcut_dispatch(widget->parent ? widget->parent : widget, key, modifiers);
+    tui_state *state = (tui_state *)widget->app->platform;
+    if (!xxwidgets_shortcut_dispatch(widget->parent ? widget->parent : widget, key, modifiers)) return 0;
+    state->yield_input = 1;
+    return 1;
 }
 
 static xxwidgets_status tui_key(xxwidgets_app *app, uint32_t key, unsigned int modifiers)
@@ -1830,7 +1834,10 @@ static xxwidgets_status tui_key(xxwidgets_app *app, uint32_t key, unsigned int m
         if (!window)
             for (window = app->widgets; window; window = window->next)
                 if (window->kind == XXWIDGETS_WINDOW && window->visible && window->enabled) break;
-        if (window) xxwidgets_emit(window, XXWIDGETS_EVENT_CLOSE, 0);
+        if (window) {
+            state->yield_input = 1;
+            xxwidgets_emit(window, XXWIDGETS_EVENT_CLOSE, 0);
+        }
         return XXWIDGETS_OK;
     }
     if (key == 12) {
@@ -1845,10 +1852,12 @@ static xxwidgets_status tui_key(xxwidgets_app *app, uint32_t key, unsigned int m
     /* A focused dialog button owns Enter. Other controls retain the modal
      * default action, so Enter in a field still accepts the dialog. */
     if (key == TUI_KEY_ENTER && widget && tui_eligible(widget) && widget->kind == XXWIDGETS_BUTTON) {
+        state->yield_input = 1;
         xxwidgets_emit(widget, XXWIDGETS_EVENT_CLICK, 0);
         return XXWIDGETS_OK;
     }
     if (key == TUI_KEY_ENTER && app->modal_default) {
+        state->yield_input = 1;
         xxwidgets_emit(app->modal_default, XXWIDGETS_EVENT_CLICK, 0);
         return XXWIDGETS_OK;
     }
@@ -2543,7 +2552,7 @@ static xxwidgets_status tui_parse(xxwidgets_app *app)
         state->input_length -= consumed;
         if (state->die_paste_active || !key) continue;
         status = tui_key(app, key, modifiers);
-        if (status != XXWIDGETS_OK) return status;
+        if (status != XXWIDGETS_OK || state->yield_input) return status;
     }
     return XXWIDGETS_OK;
 }
@@ -2554,6 +2563,9 @@ static xxwidgets_status tui_poll(xxwidgets_app *app, int timeout_ms)
     tui_state *state = (tui_state *)app->platform;
     xxwidgets_status status = tui_render(app);
     if (status != XXWIDGETS_OK || app->quit) return status;
+    /* A shortcut and text for the dialog it opens can arrive in one read.
+     * Leave the tail in the backend buffer until the next event loop turn. */
+    state->yield_input = 0;
 #ifdef _WIN32
     unsigned int processed = 0;
     if (!state->pending_repeats && state->record_index >= state->record_count) {
@@ -2565,7 +2577,7 @@ static xxwidgets_status tui_poll(xxwidgets_app *app, int timeout_ms)
     }
     /* Retain both the batch and remaining repeats between polls. A repeated
      * key may exceed this work budget without silently losing user input. */
-    while (processed < 128 && !app->quit) {
+    while (processed < 128 && !app->quit && !state->yield_input) {
         INPUT_RECORD *record;
         KEY_EVENT_RECORD *event;
         uint32_t key = 0;
@@ -2644,6 +2656,7 @@ static xxwidgets_status tui_poll(xxwidgets_app *app, int timeout_ms)
     int result, wait = timeout_ms;
     status = tui_parse(app);
     if (status != XXWIDGETS_OK || app->quit) return status;
+    if (state->yield_input) return tui_render(app);
     if (state->escape_since) {
         uint64_t escape_deadline = state->escape_since + 30;
         if (wait_deadline > escape_deadline) wait_deadline = escape_deadline;

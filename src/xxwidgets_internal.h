@@ -294,6 +294,8 @@ struct xxwidgets_widget {
     const char *(*debugger_string_query)(void *, int);
     void *debugger_string_data;
     int (*debugger_bookmark_query)(void *, xxwidgets_widget *, int);
+    unsigned debugger_back_disabled : 1;
+    unsigned debugger_forward_disabled : 1;
     void *debugger_bookmark_data;
     int debugger_target_actions_disabled;
     int debugger_frame_navigation; /* 0 hidden, -1 unavailable, 1 available. */
@@ -449,6 +451,8 @@ xxwidgets_status xxwidgets_debugger_disasm_reformat(xxwidgets_widget *);
 
 int xxwidgets_font_valid(const xxwidgets_font *font);
 int xxwidgets_font_is_monospace(const xxwidgets_font *font);
+char *xxwidgets_combo_wide_utf8(const wchar_t *wide, size_t length, xxwidgets_status *status);
+
 static inline int xxwidgets_combo_kind(const xxwidgets_widget *widget)
 {
     return widget->kind == XXWIDGETS_COMBOBOX || widget->kind == XXWIDGETS_CHECKCOMBOBOX;

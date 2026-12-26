@@ -522,6 +522,29 @@ finish:
     return status;
 }
 
+/* Prefer a typed command name over incidental matches in keywords.
+ * Keep ordinary data lists in their original order. */
+static int command_label_rank(const char *label, const char *filter)
+{
+    filter += strspn(filter, " \t");
+    if (!*filter) return 0;
+    while (*filter) {
+        if (*filter == ' ' || *filter == '\t') {
+            filter += strspn(filter, " \t");
+            if (!*filter) break;
+            size_t gap = strspn(label, " \t");
+            if (!gap) return 0;
+            label += gap;
+            continue;
+        }
+        unsigned char a = (unsigned char)*label++, b = (unsigned char)*filter++;
+        if (a >= 'A' && a <= 'Z') a += 'a' - 'A';
+        if (b >= 'A' && b <= 'Z') b += 'a' - 'A';
+        if (a != b) return 0;
+    }
+    return *label ? 1 : 2;
+}
+
 static xxwidgets_status searchable_dialog(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *items, size_t count, int *action, int *accepted,
                                             int commands, xxwidgets_search_state *state)
 {
@@ -572,17 +595,34 @@ static xxwidgets_status searchable_dialog(xxwidgets_widget *owner, const char *t
             }
             if (status != XXWIDGETS_OK) break;
             visible = 0;
-            for (size_t i = 0; i < count; ++i)
-                if (xxwidgets_command_matches(&items[i], filter)) {
-                    nodes[visible].parent = SIZE_MAX;
-                    nodes[visible].text = items[i].label;
-                    if (items[i].shortcut && *items[i].shortcut) {
-                        snprintf(labels[visible], sizeof(labels[visible]), "%s  |  %s", items[i].label, items[i].shortcut);
-                        nodes[visible].text = labels[visible];
+            size_t best = 0;
+            int priority = 0;
+            for (size_t i = 0; i < count; ++i) {
+                if (!xxwidgets_command_matches(&items[i], filter)) continue;
+                if (commands && *filter) {
+                    int rank = command_label_rank(items[i].label, filter);
+                    if (rank > priority) {
+                        best = visible;
+                        priority = rank;
                     }
-                    if (restore && i == state->index) initial = (int)visible;
-                    mapping[visible++] = i;
                 }
+                mapping[visible++] = i;
+            }
+            if (best) {
+                size_t first = mapping[best];
+                memmove(mapping + 1, mapping, best * sizeof(*mapping));
+                mapping[0] = first;
+            }
+            for (size_t row = 0; row < visible; ++row) {
+                size_t i = mapping[row];
+                nodes[row].parent = SIZE_MAX;
+                nodes[row].text = items[i].label;
+                if (items[i].shortcut && *items[i].shortcut) {
+                    snprintf(labels[row], sizeof(labels[row]), "%s  |  %s", items[i].label, items[i].shortcut);
+                    nodes[row].text = labels[row];
+                }
+                if (restore && i == state->index) initial = (int)row;
+            }
             restore = 0;
             status = xxwidgets_treeview_set_nodes(modal.list, nodes, visible);
             if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(modal.list, visible ? initial : -1);
@@ -594,7 +634,9 @@ static xxwidgets_status searchable_dialog(xxwidgets_widget *owner, const char *t
             }
             if (status != XXWIDGETS_OK) break;
         }
-        status = xxwidgets_app_poll(modal.app, 30);
+        /* After rebuilding for a queued Enter, commit before reading any
+         * text intended for the next dialog. */
+        if (!modal.pending) status = xxwidgets_app_poll(modal.app, 30);
         /* A terminal/native poll may deliver an entire filter plus Enter.
          * Rebuild the filtered mapping before accepting that queued Run. */
         if (status == XXWIDGETS_OK && modal.filter_changed && !modal.done && !modal.app->quit) continue;
