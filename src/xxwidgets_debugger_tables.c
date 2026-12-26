@@ -14,10 +14,32 @@ struct xxwidgets_debugger_table_state {
     const debugger_descriptor *descriptor;
     const xxwidgets_debugger_view_profile *profile;
     int big_endian;
+    xxwidgets_stack_origins origins;
     void *records;
     char **cells;
     size_t count, widths[6];
 };
+
+void xxwidgets_stack_offset(char *out, size_t capacity, const char *name, uint64_t address, uint64_t origin)
+{
+    if (address == origin) snprintf(out, capacity, "%s", name);
+    else snprintf(out, capacity, "%s%c0x%" PRIX64, name, address < origin ? '-' : '+',
+                  address < origin ? origin - address : address - origin);
+}
+
+/* Read the origins captured with these rows, even after scrolling away
+ * from SP. Raw tables have no CPU profile and no inferred origins. */
+int xxwidgets_stack_expression(const xxwidgets_widget *widget, size_t index, int frame, char buffer[64])
+{
+    if (!widget || widget->kind != XXWIDGETS_DEBUGGER_STACK || !buffer) return 0;
+    const struct xxwidgets_debugger_table_state *state = widget->debugger_table;
+    if (!state || !state->profile || index >= state->count) return 0;
+    if (frame && (!state->origins.frame || !state->profile->frame_alias)) return 0;
+    const xxwidgets_debugger_stack_entry *rows = state->records;
+    xxwidgets_stack_offset(buffer, 64, frame ? state->profile->frame_alias : "SP", rows[index].address,
+                           frame ? state->origins.frame : state->origins.sp);
+    return 1;
+}
 
 static const debugger_descriptor *descriptor(xxwidgets_kind kind)
 {
@@ -223,7 +245,8 @@ static xxwidgets_status format_row(const struct xxwidgets_debugger_table_state *
 }
 
 xxwidgets_status xxwidgets_debugger_set_profile_rows(xxwidgets_widget *widget, xxwidgets_kind kind, const void *records, size_t count,
-                                                     const char *const *comments, const xxwidgets_debugger_view_profile *profile, int big_endian)
+                                                     const char *const *comments, const xxwidgets_debugger_view_profile *profile, int big_endian,
+                                                     const xxwidgets_stack_origins *origins)
 {
     const debugger_descriptor *d = descriptor(kind);
     struct xxwidgets_debugger_table_state *state, *previous;
@@ -240,6 +263,7 @@ xxwidgets_status xxwidgets_debugger_set_profile_rows(xxwidgets_widget *widget, x
     state->descriptor = d;
     state->profile = profile;
     state->big_endian = !!big_endian;
+    if (origins) state->origins = *origins;
     state->count = count;
     memcpy(state->widths, d->widths, sizeof(state->widths));
     /* Start narrow on 16/32-bit targets. The cell scan below expands this
@@ -363,7 +387,7 @@ const xxwidgets_debugger_view_profile *xxwidgets_debugger_table_profile(const xx
 
 static xxwidgets_status set_rows(xxwidgets_widget *widget, xxwidgets_kind kind, const void *records, size_t count, const char *const *comments)
 {
-    return xxwidgets_debugger_set_profile_rows(widget, kind, records, count, comments, NULL, 0);
+    return xxwidgets_debugger_set_profile_rows(widget, kind, records, count, comments, NULL, 0, NULL);
 }
 
 xxwidgets_status xxwidgets_debugger_disasm_reformat(xxwidgets_widget *widget)
@@ -374,7 +398,7 @@ xxwidgets_status xxwidgets_debugger_disasm_reformat(xxwidgets_widget *widget)
     if (!widget->debugger_table) return XXWIDGETS_OK;
     selected = widget->value;
     status = xxwidgets_debugger_set_profile_rows(widget, widget->kind, widget->debugger_table->records, widget->debugger_table->count, NULL,
-                                                widget->debugger_table->profile, widget->debugger_table->big_endian);
+                                                widget->debugger_table->profile, widget->debugger_table->big_endian, NULL);
     if (status == XXWIDGETS_OK && selected >= 0 && (size_t)selected < widget->item_count) status = xxwidgets_widget_set_value(widget, selected);
     return status;
 }

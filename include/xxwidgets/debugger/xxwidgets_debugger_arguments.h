@@ -29,6 +29,9 @@ XXWIDGETS_API xxwidgets_status xxwidgets_debugger_arguments_parse(const char *pr
 XXWIDGETS_API size_t xxwidgets_debugger_argument_bytes(int argc, const char *const *argv);
 /* Validate the DOS or Win16 PSP command tail after parsing. argv[0] is the path. */
 XXWIDGETS_API xxwidgets_status xxwidgets_debugger_psp_arguments(int win16, int argc, const char *const *argv, char *error, size_t capacity);
+/* OS/2 LX stores the basename and quoted command as two ASCIIZ strings. */
+XXWIDGETS_API xxwidgets_status xxwidgets_debugger_os2_arguments(const char *program, int argc, const char *const *argv,
+                                                             char *error, size_t capacity);
 XXWIDGETS_API void xxwidgets_debugger_arguments_free(int argc, char **argv);
 
 #ifdef __cplusplus

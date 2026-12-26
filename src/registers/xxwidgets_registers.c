@@ -12,7 +12,7 @@ const debugger_descriptor xxwidgets_registers_columns = {sizeof(xxwidgets_debugg
                                                          offsetof(xxwidgets_debugger_register, flags),
                                                          4,
                                                          XXWIDGETS_DEBUGGER_CHANGED,
-                                                         {"", XXW_N_("Register"), XXW_N_("Value"), XXW_N_("String"), NULL},
+                                                         {"", XXW_N_("Register"), XXW_N_("Value"), XXW_N_("Details"), NULL},
                                                          {1, 8, 18, 22, 0},
                                                          {1, 24, 96, 96, 0}};
 

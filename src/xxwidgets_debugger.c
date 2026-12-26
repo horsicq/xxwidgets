@@ -52,8 +52,16 @@ void xxwidgets_debugger_set_register_string_query(xxwidgets_debugger *view, xxwi
 {
     if (!view) return;
     xxwidgets_widget *regs = view->controls[XXWIDGETS_DEBUGGER_CONTROL_REGISTERS];
-    regs->debugger_register_string = query;
-    regs->debugger_register_data = context;
+    regs->debugger_string_query = query;
+    regs->debugger_string_data = context;
+}
+
+void xxwidgets_debugger_set_stack_string_query(xxwidgets_debugger *view, xxwidgets_debugger_stack_string_fn query, void *context)
+{
+    if (!view) return;
+    xxwidgets_widget *stack = view->controls[XXWIDGETS_DEBUGGER_CONTROL_STACK];
+    stack->debugger_string_query = query;
+    stack->debugger_string_data = context;
 }
 
 void xxwidgets_debugger_set_bookmark_query(xxwidgets_debugger *view, xxwidgets_debugger_row_query_fn query, void *context)

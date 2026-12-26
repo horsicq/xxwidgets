@@ -54,6 +54,38 @@ xxwidgets_status xxwidgets_debugger_psp_arguments(int win16, int argc, const cha
     return XXWIDGETS_OK;
 }
 
+xxwidgets_status xxwidgets_debugger_os2_arguments(const char *program, int argc, const char *const *argv, char *error, size_t capacity)
+{
+    if (error && capacity) error[0] = 0;
+    if (!program || argc < 0 || (argc && !argv)) return XXWIDGETS_INVALID_ARGUMENT;
+    const char *base = program;
+    for (const char *p = program; *p; ++p)
+        if (*p == '/' || *p == '\\') base = p + 1;
+    size_t bytes = strlen(base);
+    if (bytes > 8190) goto full;
+    bytes += 2; /* Both NUL terminators. */
+    for (int i = 1; i < argc; ++i) {
+        const char *value = argv[i];
+        if (!value) return XXWIDGETS_INVALID_ARGUMENT;
+        int quote = !*value || strpbrk(value, " \t\"") != NULL;
+        bytes += (i > 1 ? 1u : 0u) + (quote ? 2u : 0u);
+        size_t slashes = 0;
+        for (; *value; ++value) {
+            if (++bytes > 8192) goto full;
+            if (*value == '\\') ++slashes;
+            else {
+                if (*value == '"') bytes += slashes + 1;
+                slashes = 0;
+            }
+        }
+        if (quote) bytes += slashes;
+        if (bytes > 8192) goto full;
+    }
+    return XXWIDGETS_OK;
+full:
+    return argument_error(XXWIDGETS_INVALID_ARGUMENT, error, capacity, "OS/2 command exceeds 8192 bytes including program name and quoting.");
+}
+
 void xxwidgets_debugger_arguments_free(int argc, char **argv)
 {
     int i;

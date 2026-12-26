@@ -45,6 +45,9 @@ XXWIDGETS_API void xxwidgets_debugger_set_frame_navigation(xxwidgets_debugger *v
  * and context are borrowed, and the result is copied immediately. */
 typedef const char *(*xxwidgets_debugger_register_string_fn)(void *context, int index);
 XXWIDGETS_API void xxwidgets_debugger_set_register_string_query(xxwidgets_debugger *view, xxwidgets_debugger_register_string_fn query, void *context);
+/* Same ownership rules, with a Stack row index instead of a register. */
+typedef xxwidgets_debugger_register_string_fn xxwidgets_debugger_stack_string_fn;
+XXWIDGETS_API void xxwidgets_debugger_set_stack_string_query(xxwidgets_debugger *view, xxwidgets_debugger_stack_string_fn query, void *context);
 /* Optional GTK bookmark action. index is a row, or the selected byte offset in Hex. */
 XXWIDGETS_API void xxwidgets_debugger_set_bookmark_query(xxwidgets_debugger *view, xxwidgets_debugger_row_query_fn query, void *context);
 XXWIDGETS_API void xxwidgets_debugger_set_shortcut_lookup(xxwidgets_debugger *view, xxwidgets_debugger_shortcut_fn lookup, void *context);

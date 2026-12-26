@@ -157,11 +157,13 @@ typedef struct project_state {
     xxwidgets_widget *exitkill, *capture, *auto_pages;
 #endif
     xxwidgets_debugger_project_options options;
+    xxwidgets_debugger_project_exports_fn probe_exports;
+    xxwidgets_debugger_project_exports *exports;
     xxwidgets_debugger_project_info info;
     char probed_program[4096];
-    int backend_values[5], backend_count, preferred_emulate, type_count;
+    int backend_values[10], backend_count, preferred_emulate, type_count;
     xxwidgets_debugger_project_format initial_format;
-    int done, pending, accepted, program_dirty, backend_dirty, probed;
+    int done, pending, accepted, program_dirty, backend_dirty, fields_dirty, probed;
     xxwidgets_status layout_status;
 } project_state;
 
@@ -237,9 +239,30 @@ static void project_event(xxwidgets_app *app, const xxwidgets_event *event, void
         else if (event->widget == state->folder) state->pending = PROJECT_FOLDER;
     } else if (event->type == XXWIDGETS_EVENT_SELECT && event->widget == state->backend) state->backend_dirty = 1;
     else if (event->type == XXWIDGETS_EVENT_CHANGE && event->widget == state->program) state->program_dirty = 1;
+    else if (event->type == XXWIDGETS_EVENT_CHANGE && (event->widget == state->arguments || event->widget == state->directory))
+        state->fields_dirty = 1;
 }
 
 enum { BACKEND_NATIVE, BACKEND_EMULATOR, BACKEND_DOS_EXE, BACKEND_CPM_Z80, BACKEND_CPM_8080, BACKEND_S19_6809, BACKEND_CBM, BACKEND_UNAVAILABLE };
+
+/* Mach-O alternatives use the format ID itself as the backend value. */
+static const struct {
+    const wchar_t *label;
+    const char *profile;
+    xxwidgets_debugger_arch arch;
+} macho_choices[] = {
+    {L"Emulator (i386)", "Universal Mach-O / i386 / CPU only", XXWIDGETS_DEBUGGER_ARCH_X86_32},
+    {L"Emulator (ARM32)", "Universal Mach-O / ARM32 / CPU only", XXWIDGETS_DEBUGGER_ARCH_ARM32},
+    {L"Emulator (x86-64)", "Universal Mach-O / x86-64 / CPU only", XXWIDGETS_DEBUGGER_ARCH_X86_64},
+    {L"Emulator (ARM64)", "Universal Mach-O / ARM64 / macOS", XXWIDGETS_DEBUGGER_ARCH_ARM64},
+    {L"Emulator (ARM64e)", "Universal Mach-O / ARM64e / macOS", XXWIDGETS_DEBUGGER_ARCH_ARM64}
+};
+
+static int macho_choice(int mode)
+{
+    return mode >= XXWIDGETS_DEBUGGER_FORMAT_MACHO_I386 && mode <= XXWIDGETS_DEBUGGER_FORMAT_MACHO_ARM64E
+               ? mode - XXWIDGETS_DEBUGGER_FORMAT_MACHO_I386 : -1;
+}
 
 static int project_mode(project_state *state)
 {
@@ -259,16 +282,21 @@ static xxwidgets_status project_hint(project_state *state, xxwidgets_debugger_ar
     char hint[384];
     const xxwidgets_debugger_view_profile *view = xxwidgets_debugger_view_for_arch(arch);
     int mode = project_mode(state);
-    if (view && (mode == BACKEND_DOS_EXE || mode == BACKEND_CBM || (state->info.backends && !state->info.message[0])))
+    if (view && (macho_choice(mode) >= 0 || mode == BACKEND_DOS_EXE || mode == BACKEND_CBM || (state->info.backends && !state->info.message[0])))
         snprintf(hint, sizeof(hint), "%s   %s / %s%s%s   %u-bit stack", view->name, view->pc, view->sp,
                  view->frame ? " / " : "", view->frame ? view->frame : "", (unsigned)view->word_size * 8);
     else snprintf(hint, sizeof(hint), "%s", state->info.message);
+    if (view && mode == BACKEND_DOS_EXE && !state->info.backends && state->info.message[0]) {
+        size_t used = strlen(hint);
+        snprintf(hint + used, sizeof(hint) - used, "\n%s", state->info.message);
+    }
     return xxwidgets_widget_set_text(state->hint, hint);
 }
 
 static int no_command_line(xxwidgets_debugger_project_format format, xxwidgets_debugger_arch arch)
 {
-    return format == XXWIDGETS_DEBUGGER_FORMAT_CBM_PRG || format == XXWIDGETS_DEBUGGER_FORMAT_S19_6800 ||
+    return (format >= XXWIDGETS_DEBUGGER_FORMAT_MACHO_I386 && format <= XXWIDGETS_DEBUGGER_FORMAT_MACHO_X64) ||
+           format == XXWIDGETS_DEBUGGER_FORMAT_CBM_PRG || format == XXWIDGETS_DEBUGGER_FORMAT_S19_6800 ||
            format == XXWIDGETS_DEBUGGER_FORMAT_S19_6809 || arch == XXWIDGETS_DEBUGGER_ARCH_SPU ||
            format == XXWIDGETS_DEBUGGER_FORMAT_MACHO32 || (format == XXWIDGETS_DEBUGGER_FORMAT_MACHO64 && arch == XXWIDGETS_DEBUGGER_ARCH_X86_64);
 }
@@ -292,7 +320,12 @@ static xxwidgets_status project_apply_mode(project_state *state)
         arch = XXWIDGETS_DEBUGGER_ARCH_MC6809;
         format = XXWIDGETS_DEBUGGER_FORMAT_S19_6809;
     }
-    int detected = state->options.probe && state->info.format != XXWIDGETS_DEBUGGER_FORMAT_AUTO;
+    int slice = macho_choice(mode);
+    if (slice >= 0) {
+        arch = macho_choices[slice].arch;
+        format = (xxwidgets_debugger_project_format)mode;
+    }
+    int detected = (state->options.probe || state->probe_exports) && state->info.format != XXWIDGETS_DEBUGGER_FORMAT_AUTO;
     xxwidgets_status status = XXWIDGETS_OK;
     static const wchar_t *const types[] = {L"Software", L"Hardware", L"Hidden"};
     int count = emulate ? 3 : 2;
@@ -323,6 +356,7 @@ static xxwidgets_status project_apply_mode(project_state *state)
     }
     if (state->probed) {
         const char *profile = dos ? "DOS EXE / x86 / MS-DOS" : state->info.target;
+        if (slice >= 0) profile = macho_choices[slice].profile;
         if (mode == BACKEND_UNAVAILABLE) profile = "Atari PRG unavailable / choose MOS 6502 for code at 0x1A60";
         if (mode == BACKEND_CBM) profile = "Commodore PRG / MOS 6502 / flat memory / PC 0x1A60";
         if (dos && !state->info.backends) profile = "DOS stub only / x86 / MS-DOS";
@@ -350,13 +384,36 @@ static xxwidgets_status project_apply_mode(project_state *state)
         if (status != XXWIDGETS_OK) return status;
     }
 #endif
-    int functions = emulate && state->info.elf_function_count;
+    int functions = emulate && state->function->item_count > 1;
     status = xxwidgets_widget_set_visible(state->function_label, functions);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_visible(state->function, functions);
     if (status != XXWIDGETS_OK) return status;
     if (!emulate || detected) status = xxwidgets_widget_set_value(state->format, emulate ? format : XXWIDGETS_DEBUGGER_FORMAT_AUTO);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->format, state->backend_count && emulate && !detected);
     return status;
+}
+
+/* The selector inserts a name verbatim in --export=NAME. Retain the
+ * original bytes for symbol lookup, independent of the UI locale. */
+int xxwidgets_debugger_project_export_name_valid(const char *name)
+{
+    if (!name || !*name || !xxwidgets_valid_utf8(name)) return 0;
+    const unsigned char *p = (const unsigned char *)name;
+    while (*p) {
+        unsigned c = *p++;
+        if (c < 0x80) {
+            if (!strchr("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.$@", (int)c)) return 0;
+            continue;
+        }
+        /* UTF-8 has already been checked above. Exclude separators and
+         * invisible layout controls from single-line choices. */
+        c &= c < 0xe0 ? 31u : c < 0xf0 ? 15u : 7u;
+        while ((*p & 0xc0) == 0x80) c = (c << 6) | (*p++ & 63u);
+        if (c <= 0xa0 || c == 0xad || c == 0x61c || c == 0x1680 || c == 0x180e ||
+            (c >= 0x2000 && c <= 0x200f) || (c >= 0x2028 && c <= 0x202f) ||
+            (c >= 0x205f && c <= 0x206f) || c == 0x3000 || c == 0xfeff) return 0;
+    }
+    return 1;
 }
 
 static int valid_project_info(const xxwidgets_debugger_project_info *info)
@@ -368,26 +425,37 @@ static int valid_project_info(const xxwidgets_debugger_project_info *info)
             name[strspn(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.$@")]) return 0;
     }
     if ((info->backends & XXWIDGETS_DEBUGGER_PROJECT_CBM_ALTERNATE) && info->format != XXWIDGETS_DEBUGGER_FORMAT_ATARI_PRG) return 0;
-    return !(info->backends & ~(XXWIDGETS_DEBUGGER_PROJECT_NATIVE | XXWIDGETS_DEBUGGER_PROJECT_EMULATOR |
+    if ((info->backends & XXWIDGETS_DEBUGGER_PROJECT_MACHO_MASK) &&
+        (info->format != XXWIDGETS_DEBUGGER_FORMAT_MACHO32 && info->format != XXWIDGETS_DEBUGGER_FORMAT_MACHO64)) return 0;
+    return !(info->backends & ~(XXWIDGETS_DEBUGGER_PROJECT_MACHO_MASK | XXWIDGETS_DEBUGGER_PROJECT_NATIVE | XXWIDGETS_DEBUGGER_PROJECT_EMULATOR |
                                 XXWIDGETS_DEBUGGER_PROJECT_CBM_ALTERNATE)) && info->format >= XXWIDGETS_DEBUGGER_FORMAT_AUTO &&
            info->format <= XXWIDGETS_DEBUGGER_FORMAT_LAST && wmemchr(info->native_label, 0, 64) && wmemchr(info->emulator_label, 0, 64) &&
            memchr(info->target, 0, sizeof(info->target)) && memchr(info->message, 0, sizeof(info->message)) && xxwidgets_valid_utf8(info->target) &&
            xxwidgets_valid_utf8(info->message);
 }
 
+static int compare_export_names(const void *left, const void *right)
+{
+    return strcmp(*(const char *const *)left, *(const char *const *)right);
+}
+
 static xxwidgets_status project_refresh(project_state *state, int *changed)
 {
     char program[4096];
-    const wchar_t *labels[5];
+    const wchar_t *labels[10];
     int selected = 0, old_mode = project_mode(state), old_format = 0, new_format = 0, reset_format;
     int preferred = state->preferred_emulate;
     xxwidgets_debugger_project_info info = {0};
     xxwidgets_status status;
     *changed = 0;
-    if (!state->options.probe) return XXWIDGETS_OK;
+    if (!state->options.probe && !state->probe_exports) return XXWIDGETS_OK;
     status = xxwidgets_widget_get_text(state->program, program, sizeof(program), NULL);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->format, &old_format);
-    if (status == XXWIDGETS_OK) status = state->options.probe(program, &info, state->options.user_data);
+    if (status == XXWIDGETS_OK && state->probe_exports) {
+        state->exports->count = 0;
+        state->exports->manual_required = 0;
+        status = state->probe_exports(program, &info, state->exports);
+    } else if (status == XXWIDGETS_OK) status = state->options.probe(program, &info, state->options.user_data);
     if (status != XXWIDGETS_OK) return status;
     if (!valid_project_info(&info)) return XXWIDGETS_INVALID_ARGUMENT;
     reset_format = info.format == XXWIDGETS_DEBUGGER_FORMAT_AUTO && state->probed && (strcmp(program, state->probed_program) || state->info.format != info.format);
@@ -412,18 +480,27 @@ static xxwidgets_status project_refresh(project_state *state, int *changed)
     }
     if (info.format == XXWIDGETS_DEBUGGER_FORMAT_S19_6800 && requested == XXWIDGETS_DEBUGGER_FORMAT_S19_6809)
         preferred = BACKEND_S19_6809;
-    if (info.elf_function_count && (!state->probed || strcmp(program, state->probed_program) ||
-        info.elf_initializer != state->info.elf_initializer || info.elf_function_count != state->info.elf_function_count ||
-        memcmp(info.elf_functions, state->info.elf_functions, sizeof(info.elf_functions)))) {
-        wchar_t names[16][96];
-        const wchar_t *items[17] = {info.elf_initializer ? L"Initializers only" : L"Choose a function..."};
-        for (unsigned i = 0; i < info.elf_function_count; ++i) {
-            for (size_t j = 0; j <= strlen(info.elf_functions[i]); ++j) names[i][j] = info.elf_functions[i][j];
-            items[i + 1] = names[i];
-        }
-        status = choices(state->function, items, info.elf_function_count + 1);
-        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state->function, 0);
+    /* The combo owns copies of the names. Keep the selection when the
+     * acceptance probe returns the same list, including long exports. */
+    size_t count = state->exports ? state->exports->count : info.elf_function_count;
+    const char *items[1 + sizeof(state->exports->names) / sizeof(state->exports->names[0])];
+    if (count >= sizeof(items) / sizeof(items[0])) return XXWIDGETS_INVALID_ARGUMENT;
+    items[0] = info.elf_initializer ? "Initializers only" : "Choose a function...";
+    size_t total = count ? count + 1 : 0;
+    int refresh = strcmp(program, state->probed_program) || total != state->function->item_count;
+    for (size_t i = 0; i < count; ++i) {
+        const char *name = state->exports ? state->exports->names[i] : info.elf_functions[i];
+        if (state->exports && (!memchr(name, 0, sizeof(state->exports->names[0])) ||
+                               !xxwidgets_debugger_project_export_name_valid(name))) return XXWIDGETS_INVALID_ARGUMENT;
+        items[i + 1] = name;
+    }
+    if (state->exports && count > 1) qsort(items + 1, count, sizeof(items[0]), compare_export_names);
+    for (size_t i = 0; !refresh && i < total; ++i)
+        if (strcmp(items[i], state->function->items[i])) refresh = 1;
+    if (refresh && (total || state->function->item_count)) {
+        status = xxwidgets_combobox_set_items(state->function, total ? items : NULL, total);
         if (status != XXWIDGETS_OK) return status;
+        *changed = state->probed;
     }
     strcpy(state->probed_program, program);
     state->probed = 1;
@@ -449,6 +526,15 @@ static xxwidgets_status project_refresh(project_state *state, int *changed)
             state->backend_values[state->backend_count++] = BACKEND_CPM_8080;
         }
     }
+    /* Keep the same preference order as automatic selection even when the
+     * first slice has no usable entry and only explicit choices remain. */
+    for (int i = (int)(sizeof(macho_choices) / sizeof(macho_choices[0])) - 1; i >= 0; --i) {
+        if (!(info.backends & (XXWIDGETS_DEBUGGER_PROJECT_MACHO_FIRST << i))) continue;
+        int choice = XXWIDGETS_DEBUGGER_FORMAT_MACHO_I386 + i;
+        if (requested == choice) preferred = choice;
+        labels[state->backend_count] = macho_choices[i].label;
+        state->backend_values[state->backend_count++] = choice;
+    }
     if (info.backends & XXWIDGETS_DEBUGGER_PROJECT_CBM_ALTERNATE) {
         if (requested == XXWIDGETS_DEBUGGER_FORMAT_CBM_PRG) preferred = BACKEND_CBM;
         if (!state->backend_count) {
@@ -471,7 +557,7 @@ static xxwidgets_status project_refresh(project_state *state, int *changed)
     if (status == XXWIDGETS_OK) status = project_apply_mode(state);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->format, &new_format);
     if (status != XXWIDGETS_OK) return status;
-    *changed = old_mode != project_mode(state) || old_format != new_format;
+    *changed = *changed || old_mode != project_mode(state) || old_format != new_format;
     return status;
 }
 
@@ -500,8 +586,10 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->syntax, &selected->att_syntax);
     int mode = project_mode(state);
     emulate = mode != BACKEND_NATIVE;
+    int slice = macho_choice(mode);
+    xxwidgets_debugger_arch selected_arch = slice >= 0 ? macho_choices[slice].arch : state->info.arch;
     if (mode == BACKEND_CPM_Z80 || mode == BACKEND_CPM_8080 ||
-        (mode != BACKEND_DOS_EXE && !project_x86_controls(state->info.arch))) {
+        (mode != BACKEND_DOS_EXE && !project_x86_controls(selected_arch))) {
         selected->cpu_profile = 0;
         selected->att_syntax = 0;
     }
@@ -544,10 +632,12 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
         snprintf(error, error_capacity, "Choose a valid backend, format, and debug breakpoint.");
         return XXWIDGETS_INVALID_ARGUMENT;
     }
-    if (emulate && state->info.elf_function_count) {
+    if (emulate && (state->function->item_count > 1 || (state->exports && state->exports->manual_required))) {
         int index = 0;
-        status = xxwidgets_widget_get_value(state->function, &index);
-        if (status != XXWIDGETS_OK || index < 0 || (unsigned)index > state->info.elf_function_count) return XXWIDGETS_INVALID_ARGUMENT;
+        if (state->function->item_count > 1) {
+            status = xxwidgets_widget_get_value(state->function, &index);
+            if (status != XXWIDGETS_OK || index < 0 || (size_t)index >= state->function->item_count) return XXWIDGETS_INVALID_ARGUMENT;
+        }
         const char *args = selected->arguments + strspn(selected->arguments, " \t");
         int manual = !strncmp(args, "--export=", 9);
         if (index) {
@@ -556,7 +646,7 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
                 args += strcspn(args, " \t");
                 args += strspn(args, " \t");
             }
-            int n = snprintf(command, sizeof(command), "--export=%s%s%s", state->info.elf_functions[index - 1], *args ? " " : "", args);
+            int n = snprintf(command, sizeof(command), "--export=%s%s%s", state->function->items[index], *args ? " " : "", args);
             if (n < 0 || (size_t)n >= sizeof(command)) {
                 snprintf(error, error_capacity, "Argument list is too long for the selected export.");
                 return XXWIDGETS_INVALID_ARGUMENT;
@@ -568,6 +658,8 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
         }
     }
     status = xxwidgets_debugger_arguments_parse(selected->program, selected->arguments, &argc, &argv, error, error_capacity);
+    if (status == XXWIDGETS_OK && emulate && selected->format == XXWIDGETS_DEBUGGER_FORMAT_OS2_LX)
+        status = xxwidgets_debugger_os2_arguments(selected->program, argc, (const char *const *)argv, error, error_capacity);
     int win16 = selected->format == XXWIDGETS_DEBUGGER_FORMAT_WINDOWS_NE;
     if (status == XXWIDGETS_OK && emulate && (win16 || selected->format == XXWIDGETS_DEBUGGER_FORMAT_COM ||
         selected->format == XXWIDGETS_DEBUGGER_FORMAT_MZ || selected->format == XXWIDGETS_DEBUGGER_FORMAT_DOS_EXE))
@@ -581,15 +673,15 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
         }
     }
     xxwidgets_debugger_arguments_free(argc, argv);
-    if (status == XXWIDGETS_OK && emulate && argc > 1 && no_command_line(selected->format, state->info.arch)) {
+    if (status == XXWIDGETS_OK && emulate && argc > 1 && no_command_line(selected->format, selected_arch)) {
         snprintf(error, error_capacity, "This target has no command line. Clear the Arguments field.");
         return XXWIDGETS_INVALID_ARGUMENT;
     }
     return status;
 }
 
-xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, xxwidgets_debugger_project_settings *settings,
-                                                      const xxwidgets_debugger_project_options *options, int *accepted)
+static xxwidgets_status project_dialog(xxwidgets_widget *owner, xxwidgets_debugger_project_settings *settings,
+                                       const xxwidgets_debugger_project_options *options, xxwidgets_debugger_project_exports_fn probe, int *accepted)
 {
     static const wchar_t *const breakpoints[] = {L"Program Entry Point", L"None (run immediately)", L"Process creation (loader)"};
     static const wchar_t *const syntax[] = {L"Intel", L"AT&T"};
@@ -597,7 +689,7 @@ xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, x
     const wchar_t *const profiles[] = {host == 1 ? L"Auto (Generic Intel)" : host == 2 ? L"Auto (Generic AMD)" : L"Auto (Generic x86)",
                                       L"Generic Intel", L"Generic AMD", L"Generic x86", L"Intel Skylake", L"AMD Zen 4"};
     static const wchar_t *const backends[] = {L"Native debugger", L"Emulator"};
-    static const wchar_t *const formats[] = {L"auto", L"com", L"mz", L"pe32", L"pe64", L"elf32", L"elf64", L"macho32", L"macho64", L"hunk", L"lx", L"ne", L"dos-exe", L"prg", L"cpm-z80", L"cpm-8080", L"cbm-prg", L"s19-6800", L"s19-6809", L"dex", L"apk", L"cil"};
+    static const wchar_t *const formats[] = {L"auto", L"com", L"mz", L"pe32", L"pe64", L"elf32", L"elf64", L"macho32", L"macho64", L"hunk", L"lx", L"ne", L"dos-exe", L"prg", L"cpm-z80", L"cpm-8080", L"cbm-prg", L"s19-6800", L"s19-6809", L"dex", L"apk", L"cil", L"macho-i386", L"macho-arm", L"macho-x64", L"macho-arm64", L"macho-arm64e"};
     static const xxwidgets_shortcut shortcuts[] = {{"Escape", DIALOG_CANCEL}, {"Ctrl+O", PROJECT_BROWSE}};
     project_state state = {0};
     xxwidgets_debugger_project_settings selected = {0};
@@ -605,6 +697,11 @@ xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, x
     if (accepted) *accepted = 0;
     if (!accepted || !valid_settings(settings)) return XXWIDGETS_INVALID_ARGUMENT;
     if (options) state.options = *options;
+    if (probe) {
+        state.probe_exports = probe;
+        state.exports = calloc(1, sizeof(*state.exports));
+        if (!state.exports) return XXWIDGETS_OUT_OF_MEMORY;
+    }
     state.preferred_emulate = settings->emulate;
     if (settings->emulate && !settings->program[0]) state.initial_format = settings->format;
     state.backend_count = 2;
@@ -677,11 +774,11 @@ xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, x
     }
     /* Reopen a saved selection without passing it to the guest or leaving
      * it in Arguments when switching back to initializers only. */
-    if (status == XXWIDGETS_OK && state.info.elf_function_count && !strncmp(settings->arguments, "--export=", 9)) {
+    if (status == XXWIDGETS_OK && state.function->item_count > 1 && !strncmp(settings->arguments, "--export=", 9)) {
         const char *name = settings->arguments + 9;
         size_t length = strcspn(name, " \t");
-        for (unsigned i = 0; i < state.info.elf_function_count; ++i) {
-            if (strlen(state.info.elf_functions[i]) == length && !strncmp(name, state.info.elf_functions[i], length)) {
+        for (size_t i = 0; i + 1 < state.function->item_count; ++i) {
+            if (strlen(state.function->items[i + 1]) == length && !strncmp(name, state.function->items[i + 1], length)) {
                 const char *args = name + length;
                 status = xxwidgets_widget_set_value(state.function, (int)i + 1);
                 if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_text(state.arguments, args + strspn(args, " \t"));
@@ -708,6 +805,11 @@ xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, x
         if (status == XXWIDGETS_OK && state.backend_dirty) {
             state.backend_dirty = 0;
             status = project_apply_mode(&state);
+            state.fields_dirty = 1;
+        }
+        if (status == XXWIDGETS_OK && state.fields_dirty) {
+            state.fields_dirty = 0;
+            status = xxwidgets_widget_set_text(state.error, "");
         }
         if (status != XXWIDGETS_OK) break;
         if ((pending == PROJECT_BROWSE || pending == PROJECT_FOLDER) && xxwidgets_file_dialog_available(state.modal.app)) {
@@ -740,12 +842,25 @@ xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, x
     }
     if (state.modal.app->quit) state.accepted = 0;
 done:
+    free(state.exports);
     status = modal_finish(&state.modal, status);
     if (status == XXWIDGETS_OK && state.accepted) {
         *settings = selected;
         *accepted = 1;
     }
     return status;
+}
+
+xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, xxwidgets_debugger_project_settings *settings,
+                                                      const xxwidgets_debugger_project_options *options, int *accepted)
+{
+    return project_dialog(owner, settings, options, NULL, accepted);
+}
+
+xxwidgets_status xxwidgets_debugger_project_dialog_exports(xxwidgets_widget *owner, xxwidgets_debugger_project_settings *settings,
+                                                          xxwidgets_debugger_project_exports_fn probe, int *accepted)
+{
+    return project_dialog(owner, settings, NULL, probe, accepted);
 }
 
 xxwidgets_status xxwidgets_debugger_project_dialog(xxwidgets_widget *owner, xxwidgets_debugger_project_settings *settings, int *accepted)

@@ -19,12 +19,14 @@
  * SOFTWARE.
  */
 
+#include "../xxwidgets_debugger_columns.h"
 #include "xxwidgets_internal.h"
 #include "../die_engine/xxwidgets_die_signature_edit_internal.h"
 #include "../codeview/xxwidgets_codeview_internal.h"
 
 #include <gtk/gtk.h>
 #include <xxwidgets/xxwidgets_gtk_shortcut.h>
+#include <xxwidgets/debugger/xxwidgets_debugger_number.h>
 #include <xxwidgets/xxwidgets_debugger_arch.h>
 #include <math.h>
 #include <limits.h>
@@ -1258,9 +1260,13 @@ static gboolean debug_match(xxwidgets_widget *widget, GdkEventKey *event, const 
     return key == expected && mods == mask;
 }
 
-enum { DEBUG_HEX_ADDRESS, DEBUG_HEX_RANGE, DEBUG_HEX_SIZE };
+enum {
+    DEBUG_HEX_ADDRESS, DEBUG_HEX_RANGE, DEBUG_HEX_SIZE,
+    DEBUG_HEX_UNSIGNED_LE, DEBUG_HEX_SIGNED_LE, DEBUG_HEX_UNSIGNED_BE, DEBUG_HEX_SIGNED_BE
+};
 static const char *const debug_hex_copy_names[] = {
-    XXW_N_("Copy address"), XXW_N_("Copy address range"), XXW_N_("Copy selection size")
+    XXW_N_("Copy address"), XXW_N_("Copy address range"), XXW_N_("Copy selection size"),
+    XXW_N_("Copy unsigned (LE)"), XXW_N_("Copy signed (LE)"), XXW_N_("Copy unsigned (BE)"), XXW_N_("Copy signed (BE)")
 };
 
 /* Use the absolute selection, independently of column display mode.
@@ -1269,6 +1275,13 @@ static char *debug_hex_copy_text(const xxwidgets_widget *w, unsigned int action)
 {
     size_t size = w->hex_selection_length;
     if (!size || w->hex_selection >= w->hex_size || size > w->hex_size - w->hex_selection) return NULL;
+    if (action >= DEBUG_HEX_UNSIGNED_LE) {
+        gboolean big = action == DEBUG_HEX_UNSIGNED_BE || action == DEBUG_HEX_SIGNED_BE;
+        gboolean signed_value = action == DEBUG_HEX_SIGNED_LE || action == DEBUG_HEX_SIGNED_BE;
+        char raw[XXNUM_RAW_SIZE], text[XXNUM_TEXT_SIZE];
+        if (!w->hex_data || !xxwidgets_debug_memory_number(w->hex_data + w->hex_selection, size, big, raw)) return NULL;
+        return g_strdup(xxwidgets_debug_number(raw, signed_value ? XXNUM_SIGNED : XXNUM_UNSIGNED, text));
+    }
     if (action == DEBUG_HEX_SIZE) return g_strdup_printf("%" G_GSIZE_FORMAT, (gsize)size);
     if (w->hex_selection > G_MAXUINT64 - w->hex_base) return NULL;
     guint64 start = w->hex_base + w->hex_selection;
@@ -1644,14 +1657,19 @@ static void gtk_hex_menu(xxwidgets_widget *widget, unsigned int column, guint bu
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_COPY_CHANGES, changes);
         }
         debug_address_items(menu, widget, offset);
+        GtkWidget *numbers = gtk_menu_new();
+        GtkWidget *parent = gtk_menu_item_new_with_label(XXW_TR(widget->app, "Copy as integer"));
+        gtk_menu_item_set_submenu(GTK_MENU_ITEM(parent), numbers);
+        gtk_widget_set_sensitive(parent, widget->hex_selection_length > 0 && widget->hex_selection_length <= XXNUM_MAX_BYTES);
         for (unsigned int i = 0; i < G_N_ELEMENTS(debug_hex_copy_names); ++i) {
             GtkWidget *copy = debug_menu_item(widget, debug_hex_copy_names[i]);
             char *text = debug_hex_copy_text(widget, i);
             gtk_widget_set_sensitive(copy, text != NULL);
             g_object_set_data_full(G_OBJECT(copy), "debug-address", text, g_free);
             g_signal_connect(copy, "activate", G_CALLBACK(debug_table_copy), text);
-            gtk_menu_shell_append(GTK_MENU_SHELL(menu), copy);
+            gtk_menu_shell_append(GTK_MENU_SHELL(i >= DEBUG_HEX_UNSIGNED_LE ? numbers : menu), copy);
         }
+        gtk_menu_shell_append(GTK_MENU_SHELL(menu), parent);
         gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
     }
     for (size_t i = 0; i < xxwidgets_hexview_menu_count(column); ++i) {
@@ -1932,30 +1950,76 @@ static void debug_table_copy(GtkWidget *item, gpointer text)
     if (text && *(const char *)text) gtk_clipboard_set_text(gtk_widget_get_clipboard(item, GDK_SELECTION_CLIPBOARD), text, -1);
 }
 
-#include <xxwidgets/debugger/xxwidgets_debugger_number.h>
 #include <xxwidgets/xxwidgets_debugger_tables.h>
+
+static const char *debug_format_number(xxwidgets_widget *widget, const char *name, const char *raw, unsigned mode, char buf[XXNUM_TEXT_SIZE])
+{
+    if (mode == XXNUM_BINARY && widget->kind == XXWIDGETS_DEBUGGER_REGISTERS) {
+        const xxwidgets_debugger_view_profile *profile = xxwidgets_debugger_table_profile(widget, NULL);
+        xxwidgets_debugger_register row = {name, raw, 0};
+        xxwidgets_debugger_register_info info;
+        if (profile && xxwidgets_debugger_describe_register(profile->arch, &row, &info))
+            return xxwidgets_debug_number_bits(raw, mode, info.bits, buf);
+    }
+    return xxwidgets_debug_number(raw, mode, buf);
+}
+
+/* A pane is reused across launches. A name such as C may be a one-bit
+ * carry flag on one CPU and an eight-bit register on another. Share choices
+ * between instruction modes of one architecture (e.g. ARM and Thumb). */
+static GHashTable *debug_number_formats(xxwidgets_widget *widget, gboolean create)
+{
+    GObject *tree = G_OBJECT(widget->native);
+    GHashTable *profiles = g_object_get_data(tree, "debug-number-formats");
+    if (!profiles) {
+        if (!create) return NULL;
+        profiles = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, (GDestroyNotify)g_hash_table_unref);
+        g_object_set_data_full(tree, "debug-number-formats", profiles, (GDestroyNotify)g_hash_table_unref);
+    }
+    const xxwidgets_debugger_view_profile *profile = xxwidgets_debugger_table_profile(widget, NULL);
+    gpointer arch = GUINT_TO_POINTER(profile ? profile->arch : XXWIDGETS_DEBUGGER_ARCH_UNKNOWN);
+    GHashTable *formats = g_hash_table_lookup(profiles, arch);
+    if (!formats && create) {
+        formats = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+        g_hash_table_insert(profiles, arch, formats);
+    }
+    return formats;
+}
 
 /* Store presentation only on the view. Navigation and editing must continue
  * to consume the original hexadecimal model, never a formatted decimal. */
-static const char *debug_display_value(GtkTreeView *tree, const char *name, const char *raw, char buf[XXNUM_TEXT_SIZE])
+static const char *debug_display_value(xxwidgets_widget *widget, const char *name, const char *raw, char buf[XXNUM_TEXT_SIZE])
 {
-    GHashTable *formats = g_object_get_data(G_OBJECT(tree), "debug-number-formats");
+    GHashTable *formats = debug_number_formats(widget, FALSE);
     if (!formats) return raw;
-    const char *key = g_object_get_data(G_OBJECT(tree), "debug-stack-format") ? "" : name;
+    const char *key = widget->kind == XXWIDGETS_DEBUGGER_STACK ? "" : name;
     unsigned mode = key ? GPOINTER_TO_UINT(g_hash_table_lookup(formats, key)) : 0;
-    return xxwidgets_debug_number(raw, mode, buf);
+    return debug_format_number(widget, name, raw, mode, buf);
 }
 
 static void debug_choose_format(GtkWidget *item, gpointer data)
 {
     if (!gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(item))) return;
     GtkTreeView *tree = data;
-    GHashTable *formats = g_object_get_data(G_OBJECT(tree), "debug-number-formats");
+    GHashTable *formats = g_object_get_data(G_OBJECT(item), "debug-number-scope");
     const char *key = g_object_get_data(G_OBJECT(item), "debug-number-key");
     gpointer mode = g_object_get_data(G_OBJECT(item), "debug-number-mode");
     if (mode) g_hash_table_replace(formats, g_strdup(key), mode);
     else g_hash_table_remove(formats, key);
     gtk_widget_queue_draw(GTK_WIDGET(tree));
+}
+
+static void debug_reset_formats(GtkWidget *tree, GHashTable *formats)
+{
+    if (!formats || !g_hash_table_size(formats)) return;
+    g_hash_table_remove_all(formats);
+    gtk_widget_queue_draw(tree);
+}
+
+static void debug_reset_formats_activate(GtkWidget *item, gpointer tree)
+{
+    /* A different CPU can be displayed by the time the menu is activated. */
+    debug_reset_formats(GTK_WIDGET(tree), g_object_get_data(G_OBJECT(item), "debug-number-scope"));
 }
 
 static void debug_number_menu(xxwidgets_widget *widget, GtkWidget *menu, const char *key, const char *raw)
@@ -1964,12 +2028,7 @@ static void debug_number_menu(xxwidgets_widget *widget, GtkWidget *menu, const c
                                          XXW_N_("Hex bytes"), XXW_N_("Hex 16-bit groups"), XXW_N_("Hex 32-bit groups"), XXW_N_("Hex 64-bit groups"),
                                          XXW_N_("Float32"), XXW_N_("Float64")};
     GtkTreeView *tree = GTK_TREE_VIEW(widget->native);
-    GHashTable *formats = g_object_get_data(G_OBJECT(tree), "debug-number-formats");
-    if (!formats) {
-        formats = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-        g_object_set_data_full(G_OBJECT(tree), "debug-number-formats", formats, (GDestroyNotify)g_hash_table_unref);
-        if (widget->kind == XXWIDGETS_DEBUGGER_STACK) g_object_set_data(G_OBJECT(tree), "debug-stack-format", GINT_TO_POINTER(1));
-    }
+    GHashTable *formats = debug_number_formats(widget, TRUE);
     if (widget->kind == XXWIDGETS_DEBUGGER_STACK) key = "";
     unsigned selected = GPOINTER_TO_UINT(g_hash_table_lookup(formats, key));
     char buf[XXNUM_TEXT_SIZE];
@@ -1989,25 +2048,32 @@ static void debug_number_menu(xxwidgets_widget *widget, GtkWidget *menu, const c
         GtkWidget *choice = gtk_radio_menu_item_new_with_label(group, label);
         group = gtk_radio_menu_item_get_group(GTK_RADIO_MENU_ITEM(choice));
         gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(choice), selected == i);
+        g_object_set_data_full(G_OBJECT(choice), "debug-number-scope", g_hash_table_ref(formats), (GDestroyNotify)g_hash_table_unref);
         g_object_set_data_full(G_OBJECT(choice), "debug-number-key", g_strdup(key), g_free);
         g_object_set_data(G_OBJECT(choice), "debug-number-mode", GUINT_TO_POINTER(i));
         g_signal_connect_object(choice, "toggled", G_CALLBACK(debug_choose_format), tree, 0);
         gtk_menu_shell_append(GTK_MENU_SHELL(options), choice);
         GtkWidget *item = gtk_menu_item_new_with_label(label);
-        char *text = g_strdup(xxwidgets_debug_number(raw, i, buf));
+        char *text = g_strdup(debug_format_number(widget, key, raw, i, buf));
         g_object_set_data_full(G_OBJECT(item), "debug-table-text", text, g_free);
         g_signal_connect(item, "activate", G_CALLBACK(debug_table_copy), text);
         gtk_menu_shell_append(GTK_MENU_SHELL(copies), item);
     }
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), display);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), copy);
+    GtkWidget *reset = debug_menu_item(widget, XXW_N_("Reset display formats"));
+    gtk_widget_set_sensitive(reset, g_hash_table_size(formats) != 0);
+    g_object_set_data_full(G_OBJECT(reset), "debug-number-scope", g_hash_table_ref(formats), (GDestroyNotify)g_hash_table_unref);
+    g_signal_connect_object(reset, "activate", G_CALLBACK(debug_reset_formats_activate), tree, 0);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), reset);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
 }
 
 /* Capture the displayed row when the menu opens. A session refresh may
  * replace the model before the user activates an item. */
-static char *debug_table_text(GtkTreeView *tree, int column, gboolean display)
+static char *debug_table_text(xxwidgets_widget *widget, int column, gboolean display)
 {
+    GtkTreeView *tree = GTK_TREE_VIEW(widget->native);
     GtkTreeModel *model;
     GtkTreeIter iter;
     if (!gtk_tree_selection_get_selected(gtk_tree_view_get_selection(tree), &model, &iter)) return NULL;
@@ -2021,7 +2087,7 @@ static char *debug_table_text(GtkTreeView *tree, int column, gboolean display)
             if (i == 2 && display) {
                 char *name = NULL, buf[XXNUM_TEXT_SIZE];
                 gtk_tree_model_get(model, &iter, 1, &name, -1);
-                g_string_append(text, debug_display_value(tree, name, value, buf));
+                g_string_append(text, debug_display_value(widget, name, value, buf));
                 g_free(name);
             } else g_string_append(text, value);
         }
@@ -2030,11 +2096,34 @@ static char *debug_table_text(GtkTreeView *tree, int column, gboolean display)
     return g_string_free(text, FALSE);
 }
 
-static char *debug_copy_text(xxwidgets_widget *widget, int column)
+static char *debug_stack_bytes(xxwidgets_widget *widget, const char *raw, gboolean label)
 {
-    if (column == 3 && widget->kind == XXWIDGETS_DEBUGGER_REGISTERS && widget->debugger_register_string)
-        return g_strdup(widget->debugger_register_string(widget->debugger_register_data, widget->value));
-    return debug_table_text(GTK_TREE_VIEW(widget->native), column, TRUE);
+    if (widget->kind != XXWIDGETS_DEBUGGER_STACK) return NULL;
+    int big = 0;
+    const xxwidgets_debugger_view_profile *profile = xxwidgets_debugger_table_profile(widget, &big);
+    char bytes[24];
+    if (!profile || !xxwidgets_debug_memory_bytes(raw, profile->word_size, big, bytes)) return NULL;
+    if (!label) return g_strdup(bytes);
+    return g_strdup_printf("%s (%s)  %s", XXW_TR(widget->app, "Memory bytes"), big ? "BE" : "LE", bytes);
+}
+
+static char *debug_selected_stack_bytes(xxwidgets_widget *widget)
+{
+    char *raw = debug_table_text(widget, 2, FALSE);
+    char *bytes = debug_stack_bytes(widget, raw, FALSE);
+    g_free(raw);
+    return bytes;
+}
+
+static char *debug_stack_expression(xxwidgets_widget *widget, int frame)
+{
+    char text[64];
+    return xxwidgets_stack_expression(widget, widget->value, frame, text) ? g_strdup(text) : NULL;
+}
+
+static char *debug_string_preview(xxwidgets_widget *widget)
+{
+    return g_strdup(widget->debugger_string_query(widget->debugger_string_data, widget->value));
 }
 
 /* Use the named fields already supplied by the CPU formatter. The summary
@@ -2056,13 +2145,15 @@ static char *debug_flag_tip(xxwidgets_widget *widget, const char *name)
     };
     if (!name) return NULL;
     const xxwidgets_debugger_view_profile *profile = xxwidgets_debugger_table_profile(widget, NULL);
+    /* This dictionary only describes the x86, ARM and M68K status bits.
+     * Other CPUs reuse the same names for unrelated registers (A, D, F). */
+    if (profile && profile->arch != XXWIDGETS_DEBUGGER_ARCH_X86_16 && profile->arch != XXWIDGETS_DEBUGGER_ARCH_X86_32 &&
+        profile->arch != XXWIDGETS_DEBUGGER_ARCH_X86_64 && profile->arch != XXWIDGETS_DEBUGGER_ARCH_ARM32 &&
+        profile->arch != XXWIDGETS_DEBUGGER_ARCH_ARM64 && profile->arch != XXWIDGETS_DEBUGGER_ARCH_M68K) return NULL;
     gboolean m68k = profile && profile->arch == XXWIDGETS_DEBUGGER_ARCH_M68K;
     gboolean summary = (m68k && !strcmp(name, "SR")) || !strcmp(name, "CPSR") || !strcmp(name, "RFLAGS") || !strcmp(name, "EFLAGS") || !strcmp(name, "FLAGS");
     if (!summary) {
-        if (m68k && !strcmp(name, "T")) return g_strdup(XXW_TR(widget->app, "T — Trace"));
-        if (m68k && !strcmp(name, "S")) return g_strdup(XXW_TR(widget->app, "S — Supervisor"));
-        if (m68k && !strcmp(name, "IPL")) return g_strdup(XXW_TR(widget->app, "IPL — Interrupt priority mask"));
-        if (m68k && !strcmp(name, "X")) return g_strdup(XXW_TR(widget->app, "X — Extend"));
+        if (m68k) return NULL; /* The register summary already describes each SR field. */
         for (size_t i = 0; i < G_N_ELEMENTS(fields); ++i)
             if (!strcmp(fields[i].name, name)) return g_strdup_printf("%s — %s", name, XXW_TR(widget->app, fields[i].description));
         return NULL;
@@ -2113,6 +2204,16 @@ static gboolean debug_register_summary(xxwidgets_widget *widget, const char *nam
     return profile && xxwidgets_debugger_register_summary(profile->arch, &row, summary, 192) == XXWIDGETS_OK;
 }
 
+static gboolean debug_summary_contains(const char *summary, const char *comment)
+{
+    if (!comment || !*comment) return FALSE;
+    const char *detail = strchr(summary, '\n');
+    if (detail && !strcmp(detail + 1, comment)) return TRUE;
+    if (!g_str_has_prefix(summary, comment)) return FALSE;
+    const char *suffix = summary + strlen(comment);
+    return !strcmp(suffix, " (1-bit)") || !strcmp(suffix, " (3-bit)");
+}
+
 static char *debug_value_details(xxwidgets_widget *widget)
 {
     GtkTreeView *tree = GTK_TREE_VIEW(widget->native);
@@ -2124,10 +2225,11 @@ static char *debug_value_details(xxwidgets_widget *widget)
     GString *text = g_string_new(NULL);
     if (name && *name && raw && *raw) {
         g_string_append_printf(text, "%s\t%s", name, raw);
-        if (comment && *comment) g_string_append_printf(text, "\n%s", comment);
+        char summary[192] = {0};
+        gboolean described = widget->kind == XXWIDGETS_DEBUGGER_REGISTERS && debug_register_summary(widget, name, raw, summary);
+        if (comment && *comment && !debug_summary_contains(summary, comment)) g_string_append_printf(text, "\n%s", comment);
         if (widget->kind == XXWIDGETS_DEBUGGER_REGISTERS) {
-            char summary[192];
-            if (debug_register_summary(widget, name, raw, summary)) g_string_append_printf(text, "\n%s", summary);
+            if (described) g_string_append_printf(text, "\n%s", summary);
             char *flags = debug_flag_tip(widget, name);
             if (flags) {
                 const char *fields = strchr(flags, '\n');
@@ -2135,6 +2237,9 @@ static char *debug_value_details(xxwidgets_widget *widget)
             }
             g_free(flags);
         }
+        char *memory = debug_stack_bytes(widget, raw, TRUE);
+        if (memory) g_string_append_printf(text, "\n%s", memory);
+        g_free(memory);
         static const struct { unsigned format; const char *label; } formats[] = {
             {XXNUM_HEX8, XXW_N_("Hex bytes")}, {XXNUM_SIGNED, XXW_N_("Signed decimal")},
             {XXNUM_UNSIGNED, XXW_N_("Unsigned decimal")}, {XXNUM_FLOAT32, XXW_N_("Float32")},
@@ -2142,7 +2247,7 @@ static char *debug_value_details(xxwidgets_widget *widget)
         };
         for (size_t i = 0; i < G_N_ELEMENTS(formats); ++i) {
             char buf[XXNUM_TEXT_SIZE];
-            if (xxwidgets_debug_number(raw, formats[i].format, buf) == buf)
+            if (debug_format_number(widget, name, raw, formats[i].format, buf) == buf)
                 g_string_append_printf(text, "\n%s\t%s", XXW_TR(widget->app, formats[i].label), buf);
         }
     }
@@ -2150,6 +2255,30 @@ static char *debug_value_details(xxwidgets_widget *widget)
     g_free(raw);
     g_free(comment);
     return g_string_free(text, FALSE);
+}
+
+static char *debug_instruction_heading(xxwidgets_widget *widget, GtkTreePath *path)
+{
+    xxwidgets_debugger_instruction row;
+    if (gtk_tree_path_get_depth(path) != 1 ||
+        xxwidgets_debugger_disasm_get_row(widget, gtk_tree_path_get_indices(path)[0], &row) != XXWIDGETS_OK)
+        return NULL;
+    const xxwidgets_debugger_view_profile *profile = xxwidgets_debugger_table_profile(widget, NULL);
+    if (profile && profile->arch == XXWIDGETS_DEBUGGER_ARCH_IA64)
+        return g_strdup_printf("IP 0x%" G_GINT64_MODIFIER "X    Slot %u\nBundle 0x%" G_GINT64_MODIFIER "X    16 bytes",
+                               (guint64)row.address, (unsigned)(row.address & 15), (guint64)(row.address & ~UINT64_C(15)));
+    /* Only infer a size for complete, space-separated byte cells. */
+    const char *p = row.bytes;
+    size_t count = 0;
+    while (p && *p) {
+        if (!g_ascii_isxdigit(p[0]) || !g_ascii_isxdigit(p[1])) break;
+        p += 2;
+        ++count;
+        if (!*p) return g_strdup_printf("0x%" G_GINT64_MODIFIER "X    %" G_GSIZE_FORMAT " %s",
+                                        (guint64)row.address, (gsize)count, count == 1 ? "byte" : "bytes");
+        if (*p++ != ' ') break;
+    }
+    return g_strdup_printf("0x%" G_GINT64_MODIFIER "X", (guint64)row.address);
 }
 
 static gboolean debug_row_tooltip(GtkWidget *native, gint x, gint y, gboolean keyboard, GtkTooltip *tip, gpointer data)
@@ -2176,15 +2305,35 @@ static gboolean debug_row_tooltip(GtkWidget *native, gint x, gint y, gboolean ke
         }
         char summary[192];
         if (widget->kind == XXWIDGETS_DEBUGGER_REGISTERS && debug_register_summary(widget, name, value, summary)) {
-            char *combined = g_strjoin("\n", summary, comment && *comment ? comment : NULL, NULL);
+            gboolean included = debug_summary_contains(summary, comment);
+            /* The compact SR annotation lists active flags. Keep the full
+             * table, including cleared bits, available on hover. */
+            if (included && !strcmp(name, "SR")) {
+                g_free(comment);
+                comment = debug_flag_tip(widget, name);
+                included = FALSE;
+            }
+            char *combined = g_strjoin("\n", summary, comment && *comment && !included ? comment : NULL, NULL);
             g_free(comment);
             comment = combined;
         }
-        if (debug_display_value(tree, name, value, buf) == buf) {
+        char *memory = debug_stack_bytes(widget, value, TRUE);
+        if (debug_display_value(widget, name, value, buf) == buf) {
             const char *prefix = g_ascii_strncasecmp(value, "0x", 2) == 0 ? "\n" : "\n0x";
             char *both = g_strconcat(buf, prefix, value, NULL);
             g_free(value);
             value = both;
+        }
+        if (name && *name) {
+            char *heading = g_strconcat(name, "  ", value, NULL);
+            g_free(value);
+            value = heading;
+        }
+        if (memory) {
+            char *details = g_strjoin("\n", memory, comment && *comment ? comment : NULL, NULL);
+            g_free(comment);
+            comment = details;
+            g_free(memory);
         }
         g_free(name);
     }
@@ -2192,10 +2341,19 @@ static gboolean debug_row_tooltip(GtkWidget *native, gint x, gint y, gboolean ke
                     (widget->kind == XXWIDGETS_DEBUGGER_REGISTERS && value && strlen(value) > 16);
     if (show) {
         char *instruction = NULL;
-        if (code) gtk_tree_model_get(model, &iter, 3, &instruction, -1);
+        if (code) {
+            gtk_tree_model_get(model, &iter, 3, &instruction, -1);
+            char *heading = debug_instruction_heading(widget, path);
+            if (heading) {
+                char *bytes = g_strjoin("\n", heading, value, NULL);
+                g_free(heading);
+                g_free(value);
+                value = bytes;
+            }
+        }
         char *text = code ? g_strjoin("\n", value ? value : "", instruction ? instruction : "",
                                       comment && *comment ? comment : NULL, NULL) :
-                            g_strjoin("  ", value, comment && *comment ? comment : NULL, NULL);
+                            g_strjoin("\n", value, comment && *comment ? comment : NULL, NULL);
         g_free(instruction);
         gtk_tooltip_set_text(tip, text);
         gtk_tree_view_set_tooltip_row(tree, tip, path);
@@ -2210,7 +2368,7 @@ static gboolean debug_row_tooltip(GtkWidget *native, gint x, gint y, gboolean ke
 static const char *const *debug_copy_labels(xxwidgets_widget *widget)
 {
     static const char *const code[] = {XXW_N_("Copy line"), XXW_N_("Copy address"), XXW_N_("Copy bytes"), XXW_N_("Copy instruction"), XXW_N_("Copy comment")};
-    static const char *const regs[] = {XXW_N_("Copy line"), XXW_N_("Copy register"), XXW_N_("Copy value"), XXW_N_("Copy string")};
+    static const char *const regs[] = {XXW_N_("Copy line"), XXW_N_("Copy register"), XXW_N_("Copy value"), XXW_N_("Copy comment")};
     static const char *const stack[] = {XXW_N_("Copy line"), XXW_N_("Copy address"), XXW_N_("Copy value"), XXW_N_("Copy comment")};
     return widget->kind == XXWIDGETS_DEBUGGER_REGISTERS ? regs : widget->kind == XXWIDGETS_DEBUGGER_STACK ? stack : code;
 }
@@ -2290,7 +2448,7 @@ static char *debug_value_block(xxwidgets_widget *widget, gboolean changed_only)
         char buf[XXNUM_TEXT_SIZE];
         const char *name = xxwidgets_debugger_table_cell(widget, i, 1);
         const char *value = xxwidgets_debugger_table_cell(widget, i, 2);
-        g_string_append_printf(all, "%s\t%s", name, debug_display_value(GTK_TREE_VIEW(widget->native), name, value, buf));
+        g_string_append_printf(all, "%s\t%s", name, debug_display_value(widget, name, value, buf));
     }
     return g_string_free(all, FALSE);
 }
@@ -2308,6 +2466,16 @@ static int debug_edit_row(xxwidgets_widget *widget, const char *value)
     int row = widget->value;
     if (widget->debugger_target_actions_disabled || row < 0 || !widget->debugger_row_query || !debug_scalar_value(value)) return -1;
     return widget->debugger_row_query(widget->debugger_row_data, widget, row) ? row : -1;
+}
+
+/* Own the snapshot until the popup closes, even if the selection changes. */
+static void debug_copy_item(GtkWidget *menu, xxwidgets_widget *widget, const char *label, char *text)
+{
+    GtkWidget *item = debug_menu_item(widget, label);
+    gtk_widget_set_sensitive(item, text && *text);
+    g_object_set_data_full(G_OBJECT(item), "debug-table-text", text, g_free);
+    g_signal_connect(item, "activate", G_CALLBACK(debug_table_copy), text);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
 }
 
 static gboolean debug_table_popup(GtkWidget *native, gpointer data)
@@ -2342,10 +2510,10 @@ static gboolean debug_table_popup(GtkWidget *native, gpointer data)
             gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
         }
     } else {
-        char *value = debug_table_text(GTK_TREE_VIEW(native), 2, FALSE);
+        char *value = debug_table_text(widget, 2, FALSE);
         gboolean valid = debug_scalar_value(value);
         if (widget->debugger_navigation) {
-            char *key = debug_table_text(GTK_TREE_VIEW(native), 1, FALSE);
+            char *key = debug_table_text(widget, 1, FALSE);
             debug_number_menu(widget, menu, key, value);
             if (widget->debugger_row_query) {
                 int row = debug_edit_row(widget, value);
@@ -2371,41 +2539,25 @@ static gboolean debug_table_popup(GtkWidget *native, gpointer data)
         }
         gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
     }
-    for (guint i = 0; i < count; ++i) {
-        char *text = debug_copy_text(widget, (int)i);
-        GtkWidget *item = debug_menu_item(widget, labels[i]);
-        gtk_widget_set_sensitive(item, text && *text);
-        g_object_set_data_full(G_OBJECT(item), "debug-table-text", text, g_free);
-        g_signal_connect(item, "activate", G_CALLBACK(debug_table_copy), text);
-        gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+    for (guint i = 0; i < count; ++i)
+        debug_copy_item(menu, widget, labels[i], debug_table_text(widget, (int)i, TRUE));
+    if (widget->kind == XXWIDGETS_DEBUGGER_STACK && xxwidgets_debugger_table_profile(widget, NULL)) {
+        debug_copy_item(menu, widget, XXW_N_("Copy memory bytes"), debug_selected_stack_bytes(widget));
+        debug_copy_item(menu, widget, XXW_N_("Copy SP expression"), debug_stack_expression(widget, 0));
+        debug_copy_item(menu, widget, XXW_N_("Copy frame expression"), debug_stack_expression(widget, 1));
     }
+    if (widget->debugger_string_query)
+        debug_copy_item(menu, widget, XXW_N_("Copy string"), debug_string_preview(widget));
     if (widget->kind == XXWIDGETS_DEBUGGER_DISASM) {
         gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
-        for (unsigned int i = 0; i < G_N_ELEMENTS(debug_code_copy_names); ++i) {
-            GtkWidget *item = debug_menu_item(widget, debug_code_copy_names[i]);
-            char *text = debug_visible_code(GTK_TREE_VIEW(native), i);
-            gtk_widget_set_sensitive(item, text && *text);
-            g_object_set_data_full(G_OBJECT(item), "debug-table-text", text, g_free);
-            g_signal_connect(item, "activate", G_CALLBACK(debug_table_copy), text);
-            gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
-        }
+        for (unsigned int i = 0; i < G_N_ELEMENTS(debug_code_copy_names); ++i)
+            debug_copy_item(menu, widget, debug_code_copy_names[i], debug_visible_code(GTK_TREE_VIEW(native), i));
     }
     const char *const *blocks = debug_block_labels(widget);
     if (blocks) {
-        char *text = debug_value_details(widget);
-        GtkWidget *item = debug_menu_item(widget, XXW_N_("Copy value details"));
-        gtk_widget_set_sensitive(item, text && *text);
-        g_object_set_data_full(G_OBJECT(item), "debug-table-text", text, g_free);
-        g_signal_connect(item, "activate", G_CALLBACK(debug_table_copy), text);
-        gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
-    }
-    for (unsigned i = 0; blocks && i < 2; ++i) {
-        GtkWidget *item = debug_menu_item(widget, blocks[i]);
-        char *text = debug_value_block(widget, i != 0);
-        gtk_widget_set_sensitive(item, text && *text);
-        g_object_set_data_full(G_OBJECT(item), "debug-table-text", text, g_free);
-        g_signal_connect(item, "activate", G_CALLBACK(debug_table_copy), text);
-        gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+        debug_copy_item(menu, widget, XXW_N_("Copy value details"), debug_value_details(widget));
+        for (unsigned i = 0; i < 2; ++i)
+            debug_copy_item(menu, widget, blocks[i], debug_value_block(widget, i != 0));
     }
     show_table_menu(GTK_TREE_VIEW(native), menu, TRUE, 0, gtk_get_current_event_time());
     return TRUE;
@@ -2429,6 +2581,11 @@ static gboolean debug_table_key(GtkWidget *native, GdkEventKey *event, gpointer 
     if (event->keyval == GDK_KEY_Menu || debug_match(data, event, "Context menu")) return debug_table_popup(native, data);
     xxwidgets_widget *widget = data;
     if ((widget->kind == XXWIDGETS_DEBUGGER_REGISTERS || widget->kind == XXWIDGETS_DEBUGGER_STACK) &&
+        widget->debugger_navigation && xxwidgets_focusable(widget) && debug_match(widget, event, "Reset display formats")) {
+        debug_reset_formats(native, debug_number_formats(widget, FALSE));
+        return TRUE;
+    }
+    if ((widget->kind == XXWIDGETS_DEBUGGER_REGISTERS || widget->kind == XXWIDGETS_DEBUGGER_STACK) &&
         widget->debugger_navigation && widget->debugger_row_query && xxwidgets_focusable(widget)) {
         static const struct {
             const char *name;
@@ -2437,7 +2594,7 @@ static gboolean debug_table_key(GtkWidget *native, GdkEventKey *event, gpointer 
                      {"Decrement", XXWIDGETS_EVENT_DECREMENT_VALUE}};
         for (size_t i = 0; i < G_N_ELEMENTS(edits); ++i) {
             if (!debug_match(widget, event, edits[i].name)) continue;
-            char *raw = debug_table_text(GTK_TREE_VIEW(native), 2, FALSE);
+            char *raw = debug_table_text(widget, 2, FALSE);
             int row = debug_edit_row(widget, raw);
             g_free(raw);
             if (row >= 0) xxwidgets_emit(widget, edits[i].type, row);
@@ -2455,7 +2612,15 @@ static gboolean debug_table_key(GtkWidget *native, GdkEventKey *event, gpointer 
     }
     char *text = NULL;
     const char *const *blocks = debug_block_labels(widget);
-    if (blocks && debug_match(widget, event, "Copy value details")) text = debug_value_details(widget);
+    if (widget->debugger_string_query && debug_match(widget, event, "Copy string"))
+        text = debug_string_preview(widget);
+    else if (widget->kind == XXWIDGETS_DEBUGGER_STACK && debug_match(widget, event, "Copy memory bytes"))
+        text = debug_selected_stack_bytes(widget);
+    else if (widget->kind == XXWIDGETS_DEBUGGER_STACK && debug_match(widget, event, "Copy SP expression"))
+        text = debug_stack_expression(widget, 0);
+    else if (widget->kind == XXWIDGETS_DEBUGGER_STACK && debug_match(widget, event, "Copy frame expression"))
+        text = debug_stack_expression(widget, 1);
+    else if (blocks && debug_match(widget, event, "Copy value details")) text = debug_value_details(widget);
     else if (blocks && debug_match(widget, event, blocks[0])) text = debug_value_block(widget, FALSE);
     else if (blocks && debug_match(widget, event, blocks[1])) text = debug_value_block(widget, TRUE);
     else {
@@ -2468,7 +2633,7 @@ static gboolean debug_table_key(GtkWidget *native, GdkEventKey *event, gpointer 
             return widget->debugger_navigation && widget->debugger_shortcut && event->keyval == GDK_KEY_F10 &&
                    (event->state & gtk_accelerator_get_default_mod_mask()) == GDK_SHIFT_MASK;
         }
-        text = debug_copy_text(widget, (int)i);
+        text = debug_table_text(widget, (int)i, TRUE);
     }
     debug_table_copy(native, text);
     g_free(text);
@@ -2486,7 +2651,7 @@ static void debug_value_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, G
                                 xxwidgets_debugger_table_cell(w, row, 1), xxwidgets_debugger_table_cell(w, row, 3), -1, 0, 0};
     char buf[XXNUM_TEXT_SIZE];
     if (col == 2) {
-        info.text = debug_display_value(GTK_TREE_VIEW(w->native), info.name, info.text, buf);
+        info.text = debug_display_value(w, info.name, info.text, buf);
         g_object_set(cell, "text", info.text, NULL);
     }
     gboolean changed = col == 2 && strchr(info.marker, '*');

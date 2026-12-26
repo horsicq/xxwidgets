@@ -288,8 +288,8 @@ struct xxwidgets_widget {
     void *debugger_shortcut_data;
     int (*debugger_row_query)(void *, xxwidgets_widget *, int);
     void *debugger_row_data;
-    const char *(*debugger_register_string)(void *, int);
-    void *debugger_register_data;
+    const char *(*debugger_string_query)(void *, int);
+    void *debugger_string_data;
     int (*debugger_bookmark_query)(void *, xxwidgets_widget *, int);
     void *debugger_bookmark_data;
     int debugger_target_actions_disabled;

@@ -461,7 +461,10 @@ xxwidgets_status xxwidgets_memory_map_create(xxwidgets_widget *owner, xxwidgets_
     if (s == XXWIDGETS_OK) s = active_field(v, 0);
     if (s == XXWIDGETS_OK) s = xxwidgets_memory_map_set_rect(v, bounds);
     if (s == XXWIDGETS_OK) {
-        xxwidgets_memory_map_data empty = {"", "Binary", 0, UINT64_MAX, UINT64_MAX, NULL, 0};
+        xxwidgets_memory_map_data empty = {0};
+        empty.path = "";
+        empty.format = "Binary";
+        empty.module_address = empty.entry_point_address = UINT64_MAX;
         s = xxwidgets_memory_map_set_data(v, &empty);
     }
     if (s != XXWIDGETS_OK) goto fail;

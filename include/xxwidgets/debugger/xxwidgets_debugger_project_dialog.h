@@ -39,7 +39,12 @@ typedef enum xxwidgets_debugger_project_format {
     XXWIDGETS_DEBUGGER_FORMAT_DEX,
     XXWIDGETS_DEBUGGER_FORMAT_APK,
     XXWIDGETS_DEBUGGER_FORMAT_CIL,
-    XXWIDGETS_DEBUGGER_FORMAT_LAST = XXWIDGETS_DEBUGGER_FORMAT_CIL
+    XXWIDGETS_DEBUGGER_FORMAT_MACHO_I386,
+    XXWIDGETS_DEBUGGER_FORMAT_MACHO_ARM,
+    XXWIDGETS_DEBUGGER_FORMAT_MACHO_X64,
+    XXWIDGETS_DEBUGGER_FORMAT_MACHO_ARM64,
+    XXWIDGETS_DEBUGGER_FORMAT_MACHO_ARM64E,
+    XXWIDGETS_DEBUGGER_FORMAT_LAST = XXWIDGETS_DEBUGGER_FORMAT_MACHO_ARM64E
 } xxwidgets_debugger_project_format;
 
 typedef struct xxwidgets_debugger_project_settings {
@@ -60,6 +65,9 @@ typedef struct xxwidgets_debugger_project_settings {
 /* Explicit alternate interpretation of a .prg with Atari magic 60 1A.
  * A standalone bit does not enable automatic launch of a damaged Atari file. */
 #define XXWIDGETS_DEBUGGER_PROJECT_CBM_ALTERNATE 4u
+/* Additional validated universal slices, in MACHO_I386 .. MACHO_ARM64E order. */
+#define XXWIDGETS_DEBUGGER_PROJECT_MACHO_FIRST 8u
+#define XXWIDGETS_DEBUGGER_PROJECT_MACHO_MASK (31u * XXWIDGETS_DEBUGGER_PROJECT_MACHO_FIRST)
 
 typedef struct xxwidgets_debugger_project_info {
     unsigned backends;                        /* Bitwise OR of the available PROJECT_* backends. */
@@ -108,6 +116,23 @@ XXWIDGETS_API xxwidgets_status xxwidgets_debugger_project_dialog(xxwidgets_widge
  * NULL options/probe has the same behavior as project_dialog(). */
 XXWIDGETS_API xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, xxwidgets_debugger_project_settings *settings,
                                                                     const xxwidgets_debugger_project_options *options, int *accepted);
+
+/* A UTF-8 name that can be shown and passed as one unquoted --export argument. */
+XXWIDGETS_API int xxwidgets_debugger_project_export_name_valid(const char *name);
+
+/* Extended probe for the project dialog. The dialog owns this scratch
+ * space and resets count and manual_required before each probe. Supply UTF-8 names
+ * here instead of the short preview in project_info. */
+typedef struct xxwidgets_debugger_project_exports {
+    size_t count;
+    int manual_required; /* No initializer or listed function, use --export=NAME. */
+    char names[512][256];
+} xxwidgets_debugger_project_exports;
+
+typedef xxwidgets_status (*xxwidgets_debugger_project_exports_fn)(const char *program, xxwidgets_debugger_project_info *info,
+                                                                 xxwidgets_debugger_project_exports *exports);
+XXWIDGETS_API xxwidgets_status xxwidgets_debugger_project_dialog_exports(xxwidgets_widget *owner, xxwidgets_debugger_project_settings *settings,
+                                                                        xxwidgets_debugger_project_exports_fn probe, int *accepted);
 
 /* Displays running processes plus an editable decimal PID. Refresh never
  * attaches to, suspends, or modifies any process. Only accepting changes pid.

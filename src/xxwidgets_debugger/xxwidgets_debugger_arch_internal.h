@@ -4,6 +4,8 @@
 
 #include "xxwidgets/xxwidgets_debugger_arch.h"
 
+int xxwidgets_debugger_retro_detail(xxwidgets_debugger_arch arch, const xxwidgets_debugger_register *row, char text[32]);
+
 /* Append a row with flags zero. Scalars use the low digits * 4 bits, with
  * 1..16 uppercase hexadecimal digits. Vectors contain little-endian bytes. */
 xxwidgets_status xxwidgets_debugger_add_scalar(xxwidgets_debugger_register_rows *rows, const char *name, uint64_t value, unsigned digits);

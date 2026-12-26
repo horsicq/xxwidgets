@@ -32,6 +32,9 @@ typedef struct xxwidgets_debugger_xxdebug xxwidgets_debugger_xxdebug;
  * Native errors are available through the session diagnostic callbacks.
  */
 xxwidgets_status xxwidgets_debugger_xxdebug_create(xxdebug *debugger, xxwidgets_debugger_xxdebug **output);
+/* Inspect ARM/Thumb code in a different mode without changing the CPU. */
+xxwidgets_status xxwidgets_debugger_xxdebug_disassemble_arm32(const xxwidgets_debugger_session *session, uint64_t address, int thumb,
+                                                             char *text, size_t text_size, uint32_t *length);
 const xxwidgets_debugger_session *xxwidgets_debugger_xxdebug_session(xxwidgets_debugger_xxdebug *adapter);
 /* Borrowed native metadata. Read immediately after a successful poll, before resuming. */
 const xxdebug_event *xxwidgets_debugger_xxdebug_last_event(const xxwidgets_debugger_xxdebug *adapter);
@@ -52,6 +55,8 @@ void xxwidgets_debugger_xxdebug_destroy(xxwidgets_debugger_xxdebug *adapter);
  * when available (for example, a script executed by the host loader).
  * user_data is unused and may be NULL. */
 xxwidgets_status xxwidgets_debugger_xxdebug_probe_project(const char *program, xxwidgets_debugger_project_info *info, void *user_data);
+xxwidgets_status xxwidgets_debugger_xxdebug_probe_exports(const char *program, xxwidgets_debugger_project_info *info,
+                                                         xxwidgets_debugger_project_exports *exports);
 
 /* Compatibility wrapper over xxwidgets_debugger_refresh_session; a temporary
  * provider is borrowed only for this call. NULL options use all defaults.

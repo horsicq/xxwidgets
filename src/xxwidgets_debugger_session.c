@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>. SPDX-License-Identifier: MIT */
 #include "xxwidgets/xxwidgets_debugger_session.h"
+#include "xxwidgets_debugger/xxwidgets_debugger_arch_internal.h"
 #include "xxwidgets_debugger_columns.h"
 
 #include <inttypes.h>
@@ -388,11 +389,14 @@ typedef struct debugger_snapshot {
     char instruction_text[XXWIDGETS_DEBUGGER_MAX_INSTRUCTIONS][DEBUGGER_INSTRUCTION_TEXT];
     size_t instruction_count;
     xxwidgets_debugger_register_rows registers;
+    char register_details[XXWIDGETS_DEBUGGER_REGISTER_ROW_CAPACITY][32];
     const char *register_comments[XXWIDGETS_DEBUGGER_REGISTER_ROW_CAPACITY];
     xxwidgets_debugger_stack_entry stack[XXWIDGETS_DEBUGGER_MAX_STACK];
     char stack_values[XXWIDGETS_DEBUGGER_MAX_STACK][17];
     char stack_comments[XXWIDGETS_DEBUGGER_MAX_STACK][192];
+    char *extended_comments[XXWIDGETS_DEBUGGER_MAX_STACK];
     size_t stack_count;
+    xxwidgets_stack_origins origins;
     unsigned char memory[XXWIDGETS_DEBUGGER_MAX_MEMORY];
     size_t memory_size;
     uint64_t memory_address;
@@ -509,13 +513,6 @@ static void read_memory(debugger_snapshot *snapshot, const xxwidgets_debugger_se
         debugger_error(snapshot, XXWIDGETS_DEBUGGER_CONTROL_HEX, provider_failure ? session : NULL, status, snapshot->memory_size, size);
 }
 
-static void stack_offset(char *out, size_t capacity, const char *name, uint64_t address, uint64_t origin)
-{
-    if (address == origin) snprintf(out, capacity, "%s", name);
-    else snprintf(out, capacity, "%s%c0x%" PRIX64, name, address < origin ? '-' : '+',
-                  address < origin ? origin - address : address - origin);
-}
-
 static void read_stack(xxwidgets_widget *table, debugger_snapshot *snapshot, const xxwidgets_debugger_session *session, uint64_t address, const xxwidgets_debugger_target *target, size_t count,
                        xxwidgets_debugger_change_mode changes)
 {
@@ -538,6 +535,8 @@ static void read_stack(xxwidgets_widget *table, debugger_snapshot *snapshot, con
     uint64_t frame = 0;
     int show_frame = xxwidgets_debugger_frame_pointer(&target->cpu, &frame) && frame && frame >= address &&
                      got >= word_size && frame - address <= got - word_size && (frame - address) % word_size == 0;
+    snapshot->origins.sp = target->sp;
+    snapshot->origins.frame = show_frame ? frame : 0;
     snapshot->stack_count = got ? (got + word_size - 1u) / word_size : 1u;
     for (i = 0; i < snapshot->stack_count; ++i) {
         xxwidgets_debugger_stack_entry *row = &snapshot->stack[i];
@@ -552,11 +551,11 @@ static void read_stack(xxwidgets_widget *table, debugger_snapshot *snapshot, con
         else {
             char *label = snapshot->stack_comments[i];
             size_t capacity = sizeof(snapshot->stack_comments[i]);
-            stack_offset(label, capacity, "SP", row->address, target->sp);
+            xxwidgets_stack_offset(label, capacity, "SP", row->address, target->sp);
             if (show_frame) {
                 size_t used = strlen(label);
                 label[used++] = ' ';
-                stack_offset(label + used, capacity - used, snapshot->profile->frame_alias,
+                xxwidgets_stack_offset(label + used, capacity - used, snapshot->profile->frame_alias,
                              row->address, frame);
             }
             xxwidgets_debugger_stack_entry first, old;
@@ -583,17 +582,17 @@ static xxwidgets_status apply_snapshot(xxwidgets_debugger *view, const debugger_
         switch (pane) {
             case XXWIDGETS_DEBUGGER_CONTROL_DISASM:
                 status = xxwidgets_debugger_set_profile_rows(xxwidgets_debugger_control(view, XXWIDGETS_DEBUGGER_CONTROL_DISASM),
-                    XXWIDGETS_DEBUGGER_DISASM, snapshot->instructions, snapshot->instruction_count, NULL, snapshot->profile, snapshot->big_endian);
+                    XXWIDGETS_DEBUGGER_DISASM, snapshot->instructions, snapshot->instruction_count, NULL, snapshot->profile, snapshot->big_endian, NULL);
                 break;
             case XXWIDGETS_DEBUGGER_CONTROL_REGISTERS:
                 status = xxwidgets_debugger_set_profile_rows(xxwidgets_debugger_control(view, XXWIDGETS_DEBUGGER_CONTROL_REGISTERS),
                     XXWIDGETS_DEBUGGER_REGISTERS, snapshot->registers.rows, snapshot->registers.count, snapshot->register_comments,
-                    snapshot->profile, snapshot->big_endian);
+                    snapshot->profile, snapshot->big_endian, NULL);
                 break;
             case XXWIDGETS_DEBUGGER_CONTROL_HEX: status = xxwidgets_debugger_set_memory(view, snapshot->memory_address, snapshot->memory, snapshot->memory_size); break;
             default:
                 status = xxwidgets_debugger_set_profile_rows(xxwidgets_debugger_control(view, XXWIDGETS_DEBUGGER_CONTROL_STACK),
-                    XXWIDGETS_DEBUGGER_STACK, snapshot->stack, snapshot->stack_count, NULL, snapshot->profile, snapshot->big_endian);
+                    XXWIDGETS_DEBUGGER_STACK, snapshot->stack, snapshot->stack_count, NULL, snapshot->profile, snapshot->big_endian, &snapshot->origins);
                 break;
         }
         if (status == XXWIDGETS_OK) status = xxwidgets_debugger_set_pane_status(view, (xxwidgets_debugger_control_id)pane, snapshot->pane_status[pane]);
@@ -725,15 +724,35 @@ static xxwidgets_status refresh_panes(unsigned mask, xxwidgets_debugger_change_m
             const char *text = options->row_comment(options->comment_context, XXWIDGETS_DEBUGGER_CONTROL_STACK, i);
             char *label = snapshot->stack_comments[i];
             size_t used = strlen(label);
-            if (text && *text && used + strlen(text) + 3 <= sizeof(snapshot->stack_comments[i])) {
-                if (used) strcat(label, "  ");
-                strcat(label, text);
+            if (!text || !*text) continue;
+            if (!used) {
+                snapshot->stack[i].comment = text;
+                continue;
             }
+            /* Long exported names must survive the stack offset prefix.
+             * Allocate only for rows that exceed the inline buffer. */
+            size_t length = strlen(text);
+            if (length > SIZE_MAX - used - 3) continue;
+            if (used + length + 3 > sizeof(snapshot->stack_comments[i])) {
+                char *combined = malloc(used + length + 3);
+                if (!combined) continue;
+                memcpy(combined, label, used);
+                snapshot->extended_comments[i] = combined;
+                snapshot->stack[i].comment = label = combined;
+            }
+            memcpy(label + used, "  ", 2);
+            memcpy(label + used + 2, text, length + 1);
         }
+    }
+    for (size_t i = 0; i < snapshot->registers.count; ++i) {
+        if (snapshot->register_comments[i] && *snapshot->register_comments[i]) continue;
+        if (xxwidgets_debugger_retro_detail(snapshot->profile->arch, &snapshot->registers.rows[i], snapshot->register_details[i]))
+            snapshot->register_comments[i] = snapshot->register_details[i];
     }
     if (error) *error = snapshot->first_error;
     display_status = apply_snapshot(view, snapshot);
     if (display_status == XXWIDGETS_OK) display_status = snapshot->first_error.status;
+    for (size_t i = 0; i < snapshot->stack_count; ++i) free(snapshot->extended_comments[i]);
     free(snapshot);
     return display_status;
 }

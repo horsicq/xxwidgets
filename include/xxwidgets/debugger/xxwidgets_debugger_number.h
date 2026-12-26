@@ -10,6 +10,41 @@
 enum { XXNUM_HEX, XXNUM_SIGNED, XXNUM_UNSIGNED, XXNUM_BINARY, XXNUM_HEX8, XXNUM_HEX16, XXNUM_HEX32, XXNUM_HEX64, XXNUM_FLOAT32, XXNUM_FLOAT64, XXNUM_COUNT };
 #define XXNUM_TEXT_SIZE 129
 
+/* Keep the exact selection width, including leading zeroes and odd byte
+ * counts, so the signed conversion uses the correct sign bit. */
+#define XXNUM_MAX_BYTES 16u
+#define XXNUM_RAW_SIZE (2 * XXNUM_MAX_BYTES + 3)
+static inline int xxwidgets_debug_memory_number(const unsigned char *data, size_t width, int big_endian, char out[XXNUM_RAW_SIZE])
+{
+    static const char digits[] = "0123456789ABCDEF";
+    if (!data || !out || !width || width > XXNUM_MAX_BYTES) return 0;
+    out[0] = '0';
+    out[1] = 'x';
+    for (size_t i = 0; i < width; ++i) {
+        unsigned byte = data[big_endian ? i : width - 1 - i];
+        out[2 + 2 * i] = digits[byte >> 4];
+        out[3 + 2 * i] = digits[byte & 15];
+    }
+    out[2 + 2 * width] = 0;
+    return 1;
+}
+
+/* Render a complete stack word in increasing address order. Grouped
+ * number formats instead keep the most significant digit on the left. */
+static inline int xxwidgets_debug_memory_bytes(const char *raw, size_t width, int big_endian, char out[24])
+{
+    if (!raw || !out || !width || width > 8) return 0;
+    if (raw[0] == '0' && (raw[1] == 'x' || raw[1] == 'X')) raw += 2;
+    if (strlen(raw) != width * 2 || strspn(raw, "0123456789abcdefABCDEF") != width * 2) return 0;
+    for (size_t i = 0; i < width; ++i) {
+        size_t source = 2 * (big_endian ? i : width - 1 - i);
+        out[3 * i] = raw[source];
+        out[3 * i + 1] = raw[source + 1];
+        out[3 * i + 2] = i + 1 == width ? 0 : ' ';
+    }
+    return 1;
+}
+
 /* The integer is already in host byte order. Inspect special values before
  * loading a float so even signaling NaNs can be displayed safely. */
 static inline int xxwidgets_debug_float(uint64_t bits, size_t width, char *out, size_t capacity)
@@ -138,5 +173,18 @@ static inline const char *xxwidgets_debug_number(const char *raw, unsigned forma
     while (used) *at++ = (char)('0' + decimal[--used]);
     *at = 0;
     return out;
+}
+
+/* Hex text rounds the width up to whole nibbles. Trim only padding
+ * in binary output when the provider knows the exact field width. */
+static inline const char *xxwidgets_debug_number_bits(const char *raw, unsigned format, unsigned bits, char out[XXNUM_TEXT_SIZE])
+{
+    const char *result = xxwidgets_debug_number(raw, format, out);
+    if (format == XXNUM_BINARY && bits && result == out) {
+        size_t length = strlen(out);
+        if (length > bits && strspn(out, "0") >= length - bits)
+            memmove(out, out + length - bits, bits + 1);
+    }
+    return result;
 }
 #endif

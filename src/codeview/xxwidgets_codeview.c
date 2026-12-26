@@ -1294,7 +1294,7 @@ void xxwidgets_codeview_render_line(const xxwidgets_widget *w, size_t line, size
     code_state *s = state(w);
     size_t p, end, col = 0, lo, hi;
     if (!cells) return;
-    for (size_t i = 0; i < count; ++i) cells[i] = (xxwidgets_codeview_cell){' ', XXWIDGETS_CODE_STYLE_TEXT, 0, 0};
+    for (size_t i = 0; i < count; ++i) cells[i] = (xxwidgets_codeview_cell){' ', XXWIDGETS_CODE_STYLE_TEXT, 0, 0, 0};
     if (!s || line >= s->line_count) return;
     ensure_highlighted(w, line);
     p = s->lines[line];

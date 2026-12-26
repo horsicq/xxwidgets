@@ -322,17 +322,18 @@ static xxwidgets_status native_write_memory(void *context, uint64_t address, con
     return native_result(adapter, status);
 }
 
-static xxwidgets_status native_disassemble(void *context, uint64_t tid, uint64_t address, char *text, size_t text_size, uint32_t *length)
+static xxwidgets_status native_disassemble_mode(xxwidgets_debugger_xxdebug *adapter, uint64_t tid, xxdebug_mode mode,
+                                                 uint64_t address, char *text, size_t text_size, uint32_t *length)
 {
-    xxwidgets_debugger_xxdebug *adapter = (xxwidgets_debugger_xxdebug *)context;
-    xxdebug_mode mode = XXDEBUG_MODE_UNKNOWN;
     xxdebug_status status;
     size_t window;
     if (length) *length = 0;
     if (text && text_size) text[0] = '\0';
     if (!length || !text || !text_size) return native_result(adapter, XXDEBUG_E_INVALID_ARGUMENT);
-    status = xxdebug_get_mode(adapter->debugger, tid, &mode);
-    if (status != XXDEBUG_OK) return native_result(adapter, status);
+    if (mode == XXDEBUG_MODE_UNKNOWN) {
+        status = xxdebug_get_mode(adapter->debugger, tid, &mode);
+        if (status != XXDEBUG_OK) return native_result(adapter, status);
+    }
     window = mode == XXDEBUG_MODE_X86_16 || mode == XXDEBUG_MODE_X86_32 || mode == XXDEBUG_MODE_X86_64 ? 16u : 4u;
     if (!native_range_valid(address, window)) return native_result(adapter, XXDEBUG_E_ACCESS);
     status = xxdebug_disassemble(adapter->debugger, address, mode, text, text_size, length);
@@ -342,6 +343,11 @@ static xxwidgets_status native_disassemble(void *context, uint64_t tid, uint64_t
         status = XXDEBUG_E_IO;
     }
     return native_result(adapter, status);
+}
+
+static xxwidgets_status native_disassemble(void *context, uint64_t tid, uint64_t address, char *text, size_t text_size, uint32_t *length)
+{
+    return native_disassemble_mode(context, tid, XXDEBUG_MODE_UNKNOWN, address, text, text_size, length);
 }
 
 static int native_execute_breakpoint(const xxdebug_breakpoint *bp)
@@ -693,6 +699,13 @@ static const xxwidgets_debugger_session_ops native_ops = {XXWIDGETS_DEBUGGER_SES
                                                           native_get_breakpoint_encoding,
                                                           native_set_breakpoint_ex,
                                                           native_range_end};
+
+xxwidgets_status xxwidgets_debugger_xxdebug_disassemble_arm32(const xxwidgets_debugger_session *session, uint64_t address, int thumb,
+                                                             char *text, size_t text_size, uint32_t *length)
+{
+    if (!session || session->ops != &native_ops || !session->context) return XXWIDGETS_UNAVAILABLE;
+    return native_disassemble_mode(session->context, 0, thumb ? XXDEBUG_MODE_ARM_T32 : XXDEBUG_MODE_ARM_A32, address, text, text_size, length);
+}
 
 static void native_init(xxwidgets_debugger_xxdebug *adapter, xxdebug *debugger)
 {

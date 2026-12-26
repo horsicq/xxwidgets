@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>. SPDX-License-Identifier: MIT */
 #include "xxwidgets_debugger_arch_internal.h"
+#include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -78,6 +79,9 @@ static const xxwidgets_debugger_field x86_fields[] = {
 
 static const xxwidgets_debugger_field riscv_fields[] = {
     {"FRM", 5, 7}, {"NV", 4, 1}, {"DZ", 3, 1}, {"OF", 2, 1}, {"UF", 1, 1}, {"NX", 0, 1}
+};
+static const xxwidgets_debugger_field ppc_xer_fields[] = {
+    {"SO", 31, 1}, {"OV", 30, 1}, {"CA", 29, 1}, {"BC", 0, 127}
 };
 static const xxwidgets_debugger_field ppc_fields[] = {
     {"CR0", 28, 15}, {"CR1", 24, 15}, {"CR2", 20, 15}, {"CR3", 16, 15},
@@ -335,7 +339,13 @@ static xxwidgets_status ppc_rows(const xxwidgets_debugger_cpu_snapshot *cpu, xxw
         xxwidgets_status status = xxwidgets_debugger_add_scalar(rows, names[i], values[i], i < 3 ? width : 8);
         if (status != XXWIDGETS_OK) return status;
     }
-    return xxwidgets_debugger_add_fields(rows, cpu->regs.ppc.cr, cpu->arch);
+    xxwidgets_status status = xxwidgets_debugger_add_fields(rows, cpu->regs.ppc.cr, cpu->arch);
+    for (size_t i = 0; status == XXWIDGETS_OK && i < sizeof(ppc_xer_fields) / sizeof(*ppc_xer_fields); ++i) {
+        const xxwidgets_debugger_field *field = &ppc_xer_fields[i];
+        status = xxwidgets_debugger_add_scalar(rows, field->name, (cpu->regs.ppc.xer >> field->shift) & field->mask,
+                                               field->mask > 15 ? 2 : 1);
+    }
+    return status;
 }
 
 static xxwidgets_status z80_rows(const xxwidgets_debugger_cpu_snapshot *cpu, xxwidgets_debugger_register_rows *rows)
@@ -487,6 +497,7 @@ int xxwidgets_debugger_describe_gpr(xxwidgets_debugger_arch arch, const char *na
         case XXWIDGETS_DEBUGGER_ARCH_PPC32:
         case XXWIDGETS_DEBUGGER_ARCH_PPC64:
             if (!strcmp(key, "SP")) strcpy(key, "R1");
+            if (arch == XXWIDGETS_DEBUGGER_ARCH_PPC64 && !strcmp(key, "TOC")) strcpy(key, "R2");
             if (*key != 'R' || !register_number(key + 1, 31, &index)) return 0;
             result.index = index;
             strcpy(result.row_name, key);
@@ -810,6 +821,11 @@ int xxwidgets_debugger_describe_register(xxwidgets_debugger_arch arch, const xxw
     size_t count;
     const xxwidgets_debugger_field *fields = status_fields(arch, &count, &parent);
     xxwidgets_debugger_register_info info = {XXWIDGETS_REG_GENERAL, (unsigned)profile->word_size * 8, 0, NULL, 1};
+    if ((arch == XXWIDGETS_DEBUGGER_ARCH_PPC32 || arch == XXWIDGETS_DEBUGGER_ARCH_PPC64) && strncmp(name, "CR", 2)) {
+        fields = ppc_xer_fields;
+        count = sizeof(ppc_xer_fields) / sizeof(*ppc_xer_fields);
+        parent = "XER";
+    }
     for (size_t i = 0; i < count; ++i) {
         if (strcmp(name, fields[i].name)) continue;
         info.kind = XXWIDGETS_REG_FIELD;
@@ -884,9 +900,8 @@ int xxwidgets_debugger_describe_register(xxwidgets_debugger_arch arch, const xxw
         info.kind = XXWIDGETS_REG_FLOAT;
         info.bits = 64;
     } else if ((arch == XXWIDGETS_DEBUGGER_ARCH_PPC32 || arch == XXWIDGETS_DEBUGGER_ARCH_PPC64) &&
-               (!strcmp(name, "LR") || !strcmp(name, "CTR") || !strcmp(name, "XER"))) {
+               (!strcmp(name, "LR") || !strcmp(name, "CTR"))) {
         info.kind = XXWIDGETS_REG_CONTROL;
-        if (!strcmp(name, "XER")) info.bits = 32;
     } else if ((arch == XXWIDGETS_DEBUGGER_ARCH_Z80 || arch == XXWIDGETS_DEBUGGER_ARCH_8080) &&
                xxwidgets_debugger_describe_gpr(arch, name, &gpr) && gpr.bits == 8) {
         info.parent = z80_pairs[gpr.index];
@@ -931,6 +946,169 @@ int xxwidgets_debugger_describe_register(xxwidgets_debugger_arch arch, const xxw
     return 1;
 }
 
+/* Short annotations for the narrow Registers column and row inspector.
+ * Work from raw hexadecimal rows, independently of the display radix. */
+static int ppc_detail(xxwidgets_debugger_arch arch, const xxwidgets_debugger_register *row, char text[32])
+{
+    const char *name = row->name;
+    if (!strcmp(name, "R1")) strcpy(text, "Stack pointer");
+    else if (!strcmp(name, "R2") && arch == XXWIDGETS_DEBUGGER_ARCH_PPC64) strcpy(text, "TOC pointer");
+    else if (!strcmp(name, "LR")) strcpy(text, "Link register");
+    else if (!strcmp(name, "CTR")) strcpy(text, "Count register");
+    else if (!strcmp(name, "SO")) strcpy(text, "XER[31] Summary overflow");
+    else if (!strcmp(name, "OV")) strcpy(text, "XER[30] Overflow");
+    else if (!strcmp(name, "CA")) strcpy(text, "XER[29] Carry");
+    else if (!strcmp(name, "BC")) strcpy(text, "XER[6:0] Byte count");
+    else if (!strcmp(name, "XER")) {
+        unsigned value = (unsigned)strtoul(row->value, NULL, 16);
+        snprintf(text, 32, "%s%s%sBC=%u", value & 0x80000000u ? "SO " : "", value & 0x40000000u ? "OV " : "",
+                 value & 0x20000000u ? "CA " : "", value & 127u);
+    } else if (!strcmp(name, "CR")) strcpy(text, "Condition register");
+    else if (!strncmp(name, "CR", 2) && name[2] >= '0' && name[2] <= '7' && !name[3]) {
+        unsigned bit = 28u - 4u * (unsigned)(name[2] - '0');
+        unsigned value = (unsigned)strtoul(row->value, NULL, 16);
+        snprintf(text, 32, "CR[%u:%u]%s%s%s%s", bit + 3, bit, value & 8 ? " LT" : "", value & 4 ? " GT" : "",
+                 value & 2 ? " EQ" : "", value & 1 ? " SO" : "");
+    } else return 0;
+    return 1;
+}
+
+int xxwidgets_debugger_retro_detail(xxwidgets_debugger_arch arch, const xxwidgets_debugger_register *row, char text[32])
+{
+    if (arch == XXWIDGETS_DEBUGGER_ARCH_PPC32 || arch == XXWIDGETS_DEBUGGER_ARCH_PPC64) return ppc_detail(arch, row, text);
+    int cpm = arch == XXWIDGETS_DEBUGGER_ARCH_Z80 || arch == XXWIDGETS_DEBUGGER_ARCH_8080;
+    int motorola = arch == XXWIDGETS_DEBUGGER_ARCH_MC6800 || arch == XXWIDGETS_DEBUGGER_ARCH_MC6809;
+    int m68k = arch == XXWIDGETS_DEBUGGER_ARCH_M68K;
+    if (!cpm && !motorola && !m68k && arch != XXWIDGETS_DEBUGGER_ARCH_MOS6502) return 0;
+    const char *name = row->name, *value = row->value, *parent;
+    size_t count;
+    const xxwidgets_debugger_field *fields = status_fields(arch, &count, &parent);
+    if (!strcmp(name, parent)) {
+        size_t digits = m68k ? 4 : 2;
+        if (strlen(value) != digits || strspn(value, "0123456789ABCDEFabcdef") != digits) return 0;
+        unsigned flags = (unsigned)strtoul(value, NULL, 16);
+        size_t used = 0;
+        for (size_t i = 0; i < count; ++i) {
+            unsigned field = (flags >> fields[i].shift) & fields[i].mask;
+            if (fields[i].mask == 1 && !field) continue;
+            const char *separator = used ? " " : "";
+            int n = fields[i].mask == 1 ? snprintf(text + used, 32 - used, "%s%s", separator, fields[i].name)
+                                        : snprintf(text + used, 32 - used, "%s%s=%u", separator, fields[i].name, field);
+            if (n < 0 || (size_t)n >= 32 - used) return 0;
+            used += (size_t)n;
+        }
+        if (!used) strcpy(text, "No flags set");
+        return 1;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (strcmp(name, fields[i].name)) continue;
+        /* Index by physical bit position, independent of row ordering. */
+        static const char *const z80[8] = {"Carry", "Subtract", "Parity/overflow", NULL, "Half carry", NULL, "Zero", "Sign"};
+        static const char *const i8080[8] = {"Carry", NULL, "Parity", NULL, "Auxiliary carry", NULL, "Zero", "Sign"};
+        static const char *const mos[8] = {"Carry", "Zero", "Interrupt disable", "Decimal mode", NULL, NULL, "Overflow", "Negative"};
+        static const char *const m680x[8] = {"Carry", "Overflow", "Zero", "Negative", "IRQ mask", "Half carry", "FIRQ mask", "Entire state"};
+        if (m68k) {
+            static const char *const meanings[16] = {
+                "Carry", "Overflow", "Zero", "Negative", "Extend", NULL, NULL, NULL,
+                "Interrupt priority", NULL, NULL, NULL, NULL, "Supervisor", NULL, "Trace"
+            };
+            unsigned bit = fields[i].shift;
+            if (bit >= 16 || !meanings[bit]) return 0;
+            if (fields[i].mask == 7) snprintf(text, 32, "SR[10:8] %s", meanings[bit]);
+            else snprintf(text, 32, "SR[%u] %s", bit, meanings[bit]);
+            return 1;
+        }
+        const char *const *labels = fields == z80_fields ? z80 : fields == i8080_fields ? i8080 : motorola ? m680x : mos;
+        unsigned bit = fields[i].shift;
+        if (bit >= 8 || !labels[bit]) return 0;
+        snprintf(text, 32, "%s[%u] %s", parent, bit, labels[bit]);
+        return 1;
+    }
+    if (m68k) {
+        if (!strcmp(name, "USP")) strcpy(text, "User stack");
+        else if (!strcmp(name, "SSP")) strcpy(text, "Supervisor stack");
+        else return 0;
+        return 1;
+    }
+    const char *pair = NULL;
+    if (cpm) {
+        for (unsigned i = 0; i < 4; ++i)
+            if (!strcmp(name, z80_pairs[i])) pair = z80_pairs[i];
+    } else if (arch == XXWIDGETS_DEBUGGER_ARCH_MC6809 && !strcmp(name, "D")) pair = "AB";
+    if (pair && strlen(value) == 4 && strspn(value, "0123456789ABCDEFabcdef") == 4) {
+        snprintf(text, 32, "%c=%.2s %c=%.2s", pair[0], value, pair[1], value + 2);
+        return 1;
+    }
+    if (!strcmp(name, "S") && !cpm) {
+        strcpy(text, arch == XXWIDGETS_DEBUGGER_ARCH_MC6809 ? "System stack" : "Next push slot");
+        return 1;
+    }
+    if (arch == XXWIDGETS_DEBUGGER_ARCH_MC6809 && (!strcmp(name, "U") || !strcmp(name, "DP"))) {
+        strcpy(text, *name == 'U' ? "User stack" : "Direct page");
+        return 1;
+    }
+    return 0;
+}
+
+const char *xxwidgets_debugger_riscv_alias(xxwidgets_debugger_arch arch, const char *row_name)
+{
+    static const char *const integer[] = {
+        "X0", "X1", "X2", "X3", "X4", "X5", "X6", "X7", "X8", "X9", "X10", "X11", "X12", "X13", "X14", "X15",
+        "X16", "X17", "X18", "X19", "X20", "X21", "X22", "X23", "X24", "X25", "X26", "X27", "X28", "X29", "X30", "X31"
+    };
+    static const char *const floating[] = {
+        "FT0", "FT1", "FT2", "FT3", "FT4", "FT5", "FT6", "FT7", "FS0", "FS1", "FA0", "FA1", "FA2", "FA3", "FA4", "FA5",
+        "FA6", "FA7", "FS2", "FS3", "FS4", "FS5", "FS6", "FS7", "FS8", "FS9", "FS10", "FS11", "FT8", "FT9", "FT10", "FT11"
+    };
+    if (!row_name || (arch != XXWIDGETS_DEBUGGER_ARCH_RISCV32 && arch != XXWIDGETS_DEBUGGER_ARCH_RISCV64)) return NULL;
+    unsigned index;
+    if (*row_name == 'F' && register_number(row_name + 1, 31, &index)) return floating[index];
+    for (index = 0; index < 32; ++index)
+        if (!strcmp(row_name, riscv_names[index])) return integer[index];
+    return NULL;
+}
+
+static void riscv_summary(xxwidgets_debugger_arch arch, const xxwidgets_debugger_register *row, char text[48])
+{
+    static const char *const rounding[] = {"RNE", "RTZ", "RDN", "RUP", "RMM", "Reserved 5", "Reserved 6", "Reserved 7"};
+    static const char *const exceptions[] = {"Inexact", "Underflow", "Overflow", "Divide by zero", "Invalid operation"};
+    const char *name = row->name;
+    xxwidgets_debugger_gpr gpr;
+    unsigned index;
+    if (xxwidgets_debugger_describe_gpr(arch, name, &gpr)) {
+        const char *role;
+        switch (gpr.index) {
+            case 0: role = "constant zero"; break;
+            case 1: role = "return address"; break;
+            case 2: role = NULL; break; /* Already described as the stack pointer. */
+            case 3: role = "global pointer"; break;
+            case 4: role = "thread pointer"; break;
+            case 8: role = "FP / saved"; break;
+            case 10: case 11: role = "argument / return value"; break;
+            default:
+                if (gpr.index >= 12 && gpr.index <= 17) role = "argument";
+                else if (gpr.index == 9 || (gpr.index >= 18 && gpr.index <= 27)) role = "saved";
+                else role = "temporary";
+        }
+        snprintf(text, 48, "X%u%s%s", gpr.index, role ? " / " : "", role ? role : "");
+    } else if (*name == 'F' && register_number(name + 1, 31, &index)) {
+        const char *alias = xxwidgets_debugger_riscv_alias(arch, name);
+        const char *role = alias[1] == 'T' ? "temporary" : alias[1] == 'S' ? "saved" :
+                           index < 12 ? "argument / return value" : "argument";
+        snprintf(text, 48, "%s / %s", alias, role);
+    } else if (!strcmp(name, "FCSR") || !strcmp(name, "FRM")) {
+        unsigned value = (unsigned)strtoul(row->value, NULL, 16);
+        if (!strcmp(name, "FRM")) snprintf(text, 48, "Rounding mode %s", rounding[value & 7]);
+        else snprintf(text, 48, "FRM=%s%s%s%s%s%s", rounding[(value >> 5) & 7], value & 16 ? " NV" : "",
+                      value & 8 ? " DZ" : "", value & 4 ? " OF" : "", value & 2 ? " UF" : "", value & 1 ? " NX" : "");
+    } else {
+        for (size_t i = 0; i < sizeof(riscv_fields) / sizeof(*riscv_fields); ++i) {
+            if (!strcmp(name, riscv_fields[i].name) && riscv_fields[i].shift < 5)
+                snprintf(text, 48, "%s", exceptions[riscv_fields[i].shift]);
+        }
+    }
+}
+
 xxwidgets_status xxwidgets_debugger_register_summary(xxwidgets_debugger_arch arch, const xxwidgets_debugger_register *row,
                                                     char *text, size_t capacity)
 {
@@ -969,6 +1147,16 @@ xxwidgets_status xxwidgets_debugger_register_summary(xxwidgets_debugger_arch arc
                 if (high) n += snprintf(result + n, sizeof(result) - n, "  %s=0x%.2s", high, row->value + length - 4);
             }
         }
+    }
+    if (arch == XXWIDGETS_DEBUGGER_ARCH_RISCV32 || arch == XXWIDGETS_DEBUGGER_ARCH_RISCV64) {
+        char abi[48] = {0};
+        riscv_summary(arch, row, abi);
+        if (*abi && n >= 0 && (size_t)n < sizeof(result)) n += snprintf(result + n, sizeof(result) - n, "\n%s", abi);
+    }
+    char detail[32];
+    if (n >= 0 && (size_t)n < sizeof(result) && xxwidgets_debugger_retro_detail(arch, row, detail)) {
+        if (info.kind == XXWIDGETS_REG_FIELD) n = snprintf(result, sizeof(result), "%s (%u-bit)", detail, (unsigned)info.bits);
+        else n += snprintf(result + n, sizeof(result) - n, "\n%s", detail);
     }
     if (n < 0 || (size_t)n >= capacity || (size_t)n >= sizeof(result)) return XXWIDGETS_BUFFER_TOO_SMALL;
     memcpy(text, result, (size_t)n + 1);

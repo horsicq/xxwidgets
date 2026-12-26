@@ -120,6 +120,10 @@ typedef struct tui_state {
     unsigned int pending_repeats;
 #else
     struct termios original_termios;
+    tui_cell *presented;
+    size_t presented_capacity;
+    int frame_valid, presented_color;
+    int presented_x, presented_y, presented_cursor;
     unsigned char input[256];
     size_t input_length;
     uint64_t escape_since;
@@ -1397,6 +1401,9 @@ static xxwidgets_status tui_dimensions(tui_state *state)
             state->cells = cells;
             state->capacity = needed;
         }
+#ifndef _WIN32
+        state->frame_valid = 0;
+#endif
         state->columns = columns;
         state->rows = rows;
         state->dirty = 1;
@@ -1474,20 +1481,48 @@ static xxwidgets_status tui_present(tui_state *state)
                                    "\033[0;93m", "\033[0;96m", "\033[0;37m",    "\033[0;97;41m", "\033[0;90;44m", "\033[0;95m"};
     static const char *monochrome[] = {"\033[0m", "\033[0;2m", "\033[0;7m", "\033[0;1m",   "\033[0;1m",   "\033[0m", "\033[0m",
                                        "\033[0m", "\033[0m",   "\033[0;2m", "\033[0;1;7m", "\033[0;2;7m", "\033[0m"};
-    size_t capacity = (size_t)state->columns * (size_t)state->rows * 64 + (size_t)state->rows * 32 + 128, length = 0;
+    /* Render complete rows for wide glyphs and overlays, but send only
+     * those that differ from the last successful terminal write. Compare
+     * the fields explicitly because tui_cell may contain padding. */
+    unsigned char changed[500]; /* See tui_dimensions. */
+    size_t columns = (size_t)state->columns, cells = columns * (size_t)state->rows;
+    if (cells > state->presented_capacity) {
+        tui_cell *buffer = realloc(state->presented, cells * sizeof(*buffer));
+        if (!buffer) return XXWIDGETS_OUT_OF_MEMORY;
+        state->presented = buffer;
+        state->presented_capacity = cells;
+        state->frame_valid = 0;
+    }
+    int full = !state->frame_valid || state->presented_color != state->color_enabled;
+    size_t lines = 0;
+    for (int row = 0; row < state->rows; ++row) {
+        const tui_cell *now = state->cells + row * columns;
+        const tui_cell *old = state->presented + row * columns;
+        changed[row] = full;
+        for (size_t col = 0; !full && col < columns; ++col) {
+            if (now[col].glyph != old[col].glyph || now[col].background != old[col].background ||
+                now[col].style != old[col].style || now[col].bold != old[col].bold) {
+                changed[row] = 1;
+                break;
+            }
+        }
+        lines += changed[row];
+    }
+    int paste = state->focus && xxwidgets_codeview_kind(state->focus) && tui_eligible(state->focus);
+    if (!lines && paste == state->die_paste_enabled && state->cursor_visible == state->presented_cursor &&
+        (!state->cursor_visible || (state->cursor_x == state->presented_x && state->cursor_y == state->presented_y)))
+        return XXWIDGETS_OK;
+    size_t capacity = columns * lines * 64 + lines * 32 + 128, length = 0;
     char *output = (char *)malloc(capacity);
     int x, y, previous_style = -1, previous_bold = -1;
     uint32_t previous_background = UINT32_MAX;
     if (!output) return XXWIDGETS_OUT_OF_MEMORY;
-    {
-        int enabled = state->focus && xxwidgets_codeview_kind(state->focus) && tui_eligible(state->focus);
-        if (enabled != state->die_paste_enabled) {
-            length += (size_t)snprintf(output + length, capacity - length, enabled ? "\033[?2004h" : "\033[?2004l");
-            state->die_paste_enabled = enabled;
-        }
-    }
+    if (paste != state->die_paste_enabled)
+        length += (size_t)snprintf(output + length, capacity - length, paste ? "\033[?2004h" : "\033[?2004l");
     length += (size_t)snprintf(output + length, capacity - length, "\033[?25l");
     for (y = 0; y < state->rows; ++y) {
+        if (!changed[y]) continue;
+        previous_style = -1;
         length += (size_t)snprintf(output + length, capacity - length, "\033[%d;1H", y + 1);
         for (x = 0; x < state->columns; ++x) {
             const tui_cell *cell = state->cells + (size_t)y * (size_t)state->columns + (size_t)x;
@@ -1525,11 +1560,23 @@ static xxwidgets_status tui_present(tui_state *state)
         }
     }
     length += (size_t)snprintf(output + length, capacity - length, "\033[0m");
+    /* Cancel pending autowrap at the right edge before restoring the cursor. */
+    if (lines) length += (size_t)snprintf(output + length, capacity - length, "\033[%d;1H", state->rows);
     if (state->cursor_visible) length += (size_t)snprintf(output + length, capacity - length, "\033[%d;%dH\033[?25h", state->cursor_y + 1, state->cursor_x + 1);
     if (!tui_write(output, length)) {
+        state->frame_valid = 0;
+        state->die_paste_enabled = -1;
         free(output);
         return XXWIDGETS_PLATFORM_ERROR;
     }
+    for (int row = 0; row < state->rows; ++row)
+        if (changed[row]) memcpy(state->presented + row * columns, state->cells + row * columns, columns * sizeof(tui_cell));
+    state->die_paste_enabled = paste;
+    state->presented_cursor = state->cursor_visible;
+    state->presented_x = state->cursor_x;
+    state->presented_y = state->cursor_y;
+    state->presented_color = state->color_enabled;
+    state->frame_valid = 1;
     free(output);
 #endif
     return XXWIDGETS_OK;
@@ -1859,6 +1906,20 @@ static xxwidgets_status tui_key(xxwidgets_app *app, uint32_t key, unsigned int m
                 /* As in the native backends: Enter in a field is its default action. */
                 xxwidgets_emit(widget, XXWIDGETS_EVENT_ACTIVATE, 0);
                 return XXWIDGETS_OK;
+            /* Terminal line editing, after window shortcuts have had priority.
+             * The caret is a UTF-8 byte offset. Keep the suffix unchanged. */
+            case 21: /* Ctrl+U */
+            case 23: { /* Ctrl+W */
+                if (!edit->caret || (modifiers & ~XXWIDGETS_MOD_CTRL)) return XXWIDGETS_OK;
+                size_t start = 0;
+                if (key == 23) {
+                    start = edit->caret;
+                    while (start && (widget->text[start - 1] == ' ' || widget->text[start - 1] == '\t')) --start;
+                    while (start && widget->text[start - 1] != ' ' && widget->text[start - 1] != '\t')
+                        start = tui_previous(widget->text, start);
+                }
+                return tui_change_edit(widget, start, edit->caret, NULL, 0);
+            }
             case TUI_KEY_BACKSPACE:
                 if (edit->caret) return tui_change_edit(widget, tui_previous(widget->text, edit->caret), edit->caret, NULL, 0);
                 break;
@@ -2161,6 +2222,7 @@ static void tui_shutdown(xxwidgets_app *app)
 #endif
     free(state->cells);
 #ifndef _WIN32
+    free(state->presented);
     free(state->die_paste);
 #endif
     free(state);

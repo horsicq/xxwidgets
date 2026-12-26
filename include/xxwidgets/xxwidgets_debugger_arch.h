@@ -155,6 +155,10 @@ typedef struct xxwidgets_debugger_gpr {
     int zero_extend;
 } xxwidgets_debugger_gpr;
 
+/* Alternate spelling of a displayed RISC-V register, e.g. A0 -> X10 or F10 -> FA0.
+ * The returned name is static. Other rows and architectures return NULL. */
+XXWIDGETS_API const char *xxwidgets_debugger_riscv_alias(xxwidgets_debugger_arch arch, const char *row_name);
+
 /* ASCII names are case-insensitive. Unknown or unavailable aliases return
  * zero and leave the output untouched. read_gpr returns the raw subfield,
  * without address translation (e.g. SP on a segmented target). */
