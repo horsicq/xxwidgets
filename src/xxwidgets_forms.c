@@ -546,7 +546,7 @@ static int command_label_rank(const char *label, const char *filter)
 }
 
 static xxwidgets_status searchable_dialog(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *items, size_t count, int *action, int *accepted,
-                                            int commands, xxwidgets_search_state *state)
+                                            int commands, xxwidgets_search_state *state, xxwidgets_list_match_fn match, void *user)
 {
     form_modal modal = {0};
     xxwidgets_status status;
@@ -598,7 +598,8 @@ static xxwidgets_status searchable_dialog(xxwidgets_widget *owner, const char *t
             size_t best = 0;
             int priority = 0;
             for (size_t i = 0; i < count; ++i) {
-                if (!xxwidgets_command_matches(&items[i], filter)) continue;
+                int include = match ? match(&items[i], filter, user) : xxwidgets_command_matches(&items[i], filter);
+                if (!include) continue;
                 if (commands && *filter) {
                     int rank = command_label_rank(items[i].label, filter);
                     if (rank > priority) {
@@ -670,18 +671,25 @@ finish:
 
 xxwidgets_status xxwidgets_command_palette(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *items, size_t count, int *action, int *accepted)
 {
-    return searchable_dialog(owner, title, items, count, action, accepted, 1, NULL);
+    return searchable_dialog(owner, title, items, count, action, accepted, 1, NULL, NULL, NULL);
 }
 
 xxwidgets_status xxwidgets_searchable_list(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *items, size_t count, int *action, int *accepted)
 {
-    return searchable_dialog(owner, title, items, count, action, accepted, 0, NULL);
+    return searchable_dialog(owner, title, items, count, action, accepted, 0, NULL, NULL, NULL);
 }
 
 xxwidgets_status xxwidgets_searchable_list_ex(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *items, size_t count,
                                                 int *action, int *accepted, xxwidgets_search_state *state)
 {
-    return searchable_dialog(owner, title, items, count, action, accepted, 0, state);
+    return searchable_dialog(owner, title, items, count, action, accepted, 0, state, NULL, NULL);
+}
+
+xxwidgets_status xxwidgets_searchable_list_filtered(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *items,
+                                                     size_t count, int *action, int *accepted, xxwidgets_search_state *state,
+                                                     xxwidgets_list_match_fn match, void *user)
+{
+    return searchable_dialog(owner, title, items, count, action, accepted, 0, state, match, user);
 }
 
 xxwidgets_status xxwidgets_canvas_dialog(xxwidgets_widget *owner, const char *title, const uint32_t *pixels, unsigned width, unsigned height,

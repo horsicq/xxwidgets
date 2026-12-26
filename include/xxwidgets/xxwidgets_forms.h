@@ -72,6 +72,13 @@ typedef struct xxwidgets_search_state {
 XXWIDGETS_API xxwidgets_status xxwidgets_searchable_list_ex(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *, size_t count,
                                                            int *action, int *accepted, xxwidgets_search_state *state);
 
+/* Called synchronously for each item on each filter change. Return nonzero
+ * to include the item. NULL selects the default word matcher. */
+typedef int (*xxwidgets_list_match_fn)(const xxwidgets_command_item *item, const char *filter, void *user);
+XXWIDGETS_API xxwidgets_status xxwidgets_searchable_list_filtered(xxwidgets_widget *owner, const char *title, const xxwidgets_command_item *items,
+                                                     size_t count, int *action, int *accepted, xxwidgets_search_state *state,
+                                                     xxwidgets_list_match_fn match, void *user);
+
 /* Graph/image preview with a selectable pixel or a region list. Regions and
  * labels are copied for the modal lifetime. A selection with no regions is a
  * pixel index; with regions it is a region index. Cancel preserves selection. */
