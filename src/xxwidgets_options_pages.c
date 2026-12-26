@@ -1193,3 +1193,141 @@ xxwidgets_status xxwidgets_options_page_form(xxwidgets_options_page *page, const
     page->user = values;
     return XXWIDGETS_OK;
 }
+
+/* Shortcuts page. */
+#define SHORTCUTS_PAGE_MAX 256
+#define SHORTCUTS_PAGE_HEIGHT 18
+typedef struct shortcuts_page {
+    xxwidgets_shortcuts_page_values *values;
+    xxwidgets_shortcut_edit *edits; /* the page's own copy until OK */
+    const char **cells;
+    xxwidgets_widget *table, *edit;
+    int open;
+} shortcuts_page;
+
+static xxwidgets_status shortcuts_page_fill(shortcuts_page *page)
+{
+    size_t i;
+    for (i = 0; i < page->values->count; ++i) {
+        page->cells[i * 2] = page->edits[i].name;
+        page->cells[i * 2 + 1] = page->edits[i].key;
+    }
+    return xxwidgets_table_set_rows(page->table, page->cells, page->values->count);
+}
+
+static xxwidgets_status shortcuts_page_destroy(void *state)
+{
+    shortcuts_page *page = (shortcuts_page *)state;
+    xxwidgets_status status = XXWIDGETS_OK, second = XXWIDGETS_OK;
+    if (page->table) status = xxwidgets_widget_destroy(page->table);
+    if (page->edit) second = xxwidgets_widget_destroy(page->edit);
+    free((void *)page->cells);
+    free(page->edits);
+    free(page);
+    return status == XXWIDGETS_OK ? second : status;
+}
+
+/* The canonical text of a key; 0 when it is none. */
+static int shortcuts_page_key(const char *text, char *key)
+{
+    unsigned int code = 0, modifiers = 0;
+    key[0] = 0;
+    return !text || (xxwidgets_shortcut_parse(text, &code, &modifiers) == XXWIDGETS_OK &&
+                     xxwidgets_shortcut_format(code, modifiers, key, XXWIDGETS_SHORTCUT_TEXT_MAX) == XXWIDGETS_OK);
+}
+
+static xxwidgets_status shortcuts_page_create(xxwidgets_widget *dialog, xxwidgets_rect bounds, void *user, void **out)
+{
+    xxwidgets_shortcuts_page_values *values = (xxwidgets_shortcuts_page_values *)user;
+    shortcuts_page *page = (shortcuts_page *)calloc(1, sizeof(*page));
+    xxwidgets_app *app = dialog->app;
+    const char *titles[2];
+    xxwidgets_rect frame = bounds;
+    xxwidgets_status status = XXWIDGETS_OUT_OF_MEMORY;
+    size_t i;
+    if (!page) return status;
+    page->values = values;
+    page->edits = (xxwidgets_shortcut_edit *)malloc(values->count * sizeof(*page->edits));
+    page->cells = (const char **)calloc(values->count * 2, sizeof(*page->cells));
+    if (page->edits && page->cells) {
+        memcpy(page->edits, values->entries, values->count * sizeof(*page->edits));
+        for (i = 0; i < values->count; ++i) (void)shortcuts_page_key(values->entries[i].key, page->edits[i].key);
+        titles[0] = XXW_TR(app, XXW_N_("Name"));
+        titles[1] = XXW_TR(app, XXW_N_("Shortcut"));
+        frame.height = SHORTCUTS_PAGE_HEIGHT - 2;
+        status = xxwidgets_table_create(dialog, frame, titles, 2, &page->table);
+        frame.y += SHORTCUTS_PAGE_HEIGHT - 1;
+        frame.width = 26;
+        frame.height = 1;
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_create(app, dialog, XXWIDGETS_BUTTON, XXW_TR(app, XXW_N_("Change shortcuts...")), frame, &page->edit);
+        if (status == XXWIDGETS_OK) status = shortcuts_page_fill(page);
+    }
+    if (status != XXWIDGETS_OK) {
+        (void)shortcuts_page_destroy(page);
+        return status;
+    }
+    *out = page;
+    return XXWIDGETS_OK;
+}
+
+static void shortcuts_page_event(void *state, const xxwidgets_event *event)
+{
+    shortcuts_page *page = (shortcuts_page *)state;
+    if ((event->widget == page->edit && event->type == XXWIDGETS_EVENT_CLICK) || (event->widget == page->table && event->type == XXWIDGETS_EVENT_ACTIVATE)) page->open = 1;
+}
+
+static xxwidgets_status shortcuts_page_process(void *state)
+{
+    shortcuts_page *page = (shortcuts_page *)state;
+    int accepted = 0;
+    xxwidgets_status status;
+    if (!page->open) return XXWIDGETS_OK;
+    page->open = 0;
+    status = xxwidgets_shortcuts_editor(page->table->parent, page->edits, page->values->count, &accepted);
+    return status == XXWIDGETS_OK && accepted ? shortcuts_page_fill(page) : status;
+}
+
+static xxwidgets_status shortcuts_page_reset(void *state)
+{
+    shortcuts_page *page = (shortcuts_page *)state;
+    size_t i;
+    for (i = 0; i < page->values->count; ++i) (void)shortcuts_page_key(page->edits[i].default_key, page->edits[i].key);
+    return shortcuts_page_fill(page);
+}
+
+static int shortcuts_page_apply(void *state, char *error, size_t capacity)
+{
+    shortcuts_page *page = (shortcuts_page *)state;
+    size_t i;
+    (void)error;
+    (void)capacity;
+    for (i = 0; i < page->values->count; ++i) strcpy(page->values->entries[i].key, page->edits[i].key);
+    return 1;
+}
+
+xxwidgets_status xxwidgets_options_page_shortcuts(xxwidgets_options_page *page, const char *title, xxwidgets_shortcuts_page_values *values)
+{
+    char key[XXWIDGETS_SHORTCUT_TEXT_MAX], other[XXWIDGETS_SHORTCUT_TEXT_MAX];
+    size_t i, j;
+    if (!page || !title || !values || !values->entries || !values->count || values->count > SHORTCUTS_PAGE_MAX) return XXWIDGETS_INVALID_ARGUMENT;
+    for (i = 0; i < values->count; ++i) {
+        const xxwidgets_shortcut_edit *entry = &values->entries[i];
+        if (!entry->name || !xxwidgets_valid_utf8(entry->name) || !memchr(entry->key, 0, sizeof(entry->key)) || !shortcuts_page_key(entry->default_key, key) ||
+            !shortcuts_page_key(entry->key, key))
+            return XXWIDGETS_INVALID_ARGUMENT;
+        for (j = 0; key[0] && j < i; ++j)
+            if (shortcuts_page_key(values->entries[j].key, other) && !strcmp(key, other)) return XXWIDGETS_INVALID_ARGUMENT;
+    }
+    memset(page, 0, sizeof(*page));
+    page->title = title;
+    page->width = 60;
+    page->height = SHORTCUTS_PAGE_HEIGHT;
+    page->create = shortcuts_page_create;
+    page->event = shortcuts_page_event;
+    page->process = shortcuts_page_process;
+    page->reset = shortcuts_page_reset;
+    page->apply = shortcuts_page_apply;
+    page->destroy = shortcuts_page_destroy;
+    page->user = values;
+    return XXWIDGETS_OK;
+}

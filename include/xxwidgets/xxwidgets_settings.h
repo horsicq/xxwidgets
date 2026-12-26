@@ -119,6 +119,11 @@ const char *xxwidgets_shortcut_set_key(const xxwidgets_shortcut_set *set, int ac
  * NULL); the caller then installs it. A failed save keeps the new keys for
  * this run and returns its status with *accepted 1. */
 xxwidgets_status xxwidgets_shortcut_set_edit(xxwidgets_shortcut_set *set, xxwidgets_widget *owner, xx_settings *settings, const char *prefix, int *accepted);
+/* The same through an options dialog: get_edits fills set->count entries for
+ * xxwidgets_options_page_shortcuts, set_edits takes them back (it saves
+ * nothing) and returns whether a key changed. */
+void xxwidgets_shortcut_set_get_edits(const xxwidgets_shortcut_set *set, xxwidgets_shortcut_edit *edits);
+int xxwidgets_shortcut_set_set_edits(xxwidgets_shortcut_set *set, const xxwidgets_shortcut_edit *edits);
 /* A caption that names a command's standard key, "Scan (Ctrl+R)" or
  * "Reset / Ctrl+R", with the key in use instead; without a key the brackets
  * or the slash go too. text is already translated. */

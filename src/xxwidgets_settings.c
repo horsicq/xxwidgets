@@ -370,23 +370,40 @@ const char *xxwidgets_shortcut_set_key(const xxwidgets_shortcut_set *set, int ac
     return "";
 }
 
-xxwidgets_status xxwidgets_shortcut_set_edit(xxwidgets_shortcut_set *set, xxwidgets_widget *owner, xx_settings *settings, const char *prefix, int *accepted)
+void xxwidgets_shortcut_set_get_edits(const xxwidgets_shortcut_set *set, xxwidgets_shortcut_edit *edits)
 {
-    xxwidgets_shortcut_edit *edits;
-    xxwidgets_status status;
     size_t i;
-    if (!set || !set->commands || !accepted || (settings && !prefix)) return XXWIDGETS_INVALID_ARGUMENT;
-    *accepted = 0;
-    edits = (xxwidgets_shortcut_edit *)calloc(set->count, sizeof(*edits));
-    if (!edits) return XXWIDGETS_OUT_OF_MEMORY;
     for (i = 0; i < set->count; ++i) {
         edits[i].name = xxwidgets_tr(set->commands[i].name);
         edits[i].default_key = set->commands[i].sequence;
         strcpy(edits[i].key, set->keys[i]);
     }
+}
+
+int xxwidgets_shortcut_set_set_edits(xxwidgets_shortcut_set *set, const xxwidgets_shortcut_edit *edits)
+{
+    int changed = 0;
+    size_t i;
+    for (i = 0; i < set->count; ++i) {
+        if (!strcmp(set->keys[i], edits[i].key)) continue;
+        strcpy(set->keys[i], edits[i].key);
+        changed = 1;
+    }
+    return changed;
+}
+
+xxwidgets_status xxwidgets_shortcut_set_edit(xxwidgets_shortcut_set *set, xxwidgets_widget *owner, xx_settings *settings, const char *prefix, int *accepted)
+{
+    xxwidgets_shortcut_edit *edits;
+    xxwidgets_status status;
+    if (!set || !set->commands || !accepted || (settings && !prefix)) return XXWIDGETS_INVALID_ARGUMENT;
+    *accepted = 0;
+    edits = (xxwidgets_shortcut_edit *)calloc(set->count, sizeof(*edits));
+    if (!edits) return XXWIDGETS_OUT_OF_MEMORY;
+    xxwidgets_shortcut_set_get_edits(set, edits);
     status = xxwidgets_shortcuts_editor(owner, edits, set->count, accepted);
     if (status == XXWIDGETS_OK && *accepted) {
-        for (i = 0; i < set->count; ++i) strcpy(set->keys[i], edits[i].key);
+        (void)xxwidgets_shortcut_set_set_edits(set, edits);
         if (settings) status = xxwidgets_shortcut_set_save(set, settings, prefix);
     }
     free(edits);

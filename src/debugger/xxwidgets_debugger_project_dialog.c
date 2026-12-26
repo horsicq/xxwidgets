@@ -160,6 +160,7 @@ typedef struct project_state {
     xxwidgets_debugger_project_info info;
     char probed_program[4096];
     int backend_values[5], backend_count, preferred_emulate, type_count;
+    xxwidgets_debugger_project_format initial_format;
     int done, pending, accepted, program_dirty, backend_dirty, probed;
     xxwidgets_status layout_status;
 } project_state;
@@ -257,11 +258,17 @@ static xxwidgets_status project_hint(project_state *state, xxwidgets_debugger_ar
 {
     char hint[384];
     const xxwidgets_debugger_view_profile *view = xxwidgets_debugger_view_for_arch(arch);
-    if (view && state->info.backends && !state->info.message[0])
+    if (view && (project_mode(state) == BACKEND_DOS_EXE || (state->info.backends && !state->info.message[0])))
         snprintf(hint, sizeof(hint), "%s   %s / %s%s%s   %u-bit stack", view->name, view->pc, view->sp,
                  view->frame ? " / " : "", view->frame ? view->frame : "", (unsigned)view->word_size * 8);
     else snprintf(hint, sizeof(hint), "%s", state->info.message);
     return xxwidgets_widget_set_text(state->hint, hint);
+}
+
+static int no_command_line(xxwidgets_debugger_project_format format, xxwidgets_debugger_arch arch)
+{
+    return format == XXWIDGETS_DEBUGGER_FORMAT_CBM_PRG || format == XXWIDGETS_DEBUGGER_FORMAT_S19_6800 ||
+           format == XXWIDGETS_DEBUGGER_FORMAT_S19_6809 || arch == XXWIDGETS_DEBUGGER_ARCH_SPU;
 }
 
 static xxwidgets_status project_apply_mode(project_state *state)
@@ -310,8 +317,12 @@ static xxwidgets_status project_apply_mode(project_state *state)
     }
     if (state->probed) {
         const char *profile = dos ? "DOS EXE / x86 / MS-DOS" : state->info.target;
+        if (dos && !state->info.backends) profile = "DOS stub only / x86 / MS-DOS";
         if (cpm) profile = mode == BACKEND_CPM_Z80 ? "COM / Z80 / CP/M" : "COM / Intel 8080 / CP/M";
         status = project_hint(state, arch);
+        if (status == XXWIDGETS_OK)
+            status = xxwidgets_widget_set_text(state->arguments_label, emulate && no_command_line(format, arch)
+                ? XXW_TR(state->modal.app, "Arguments (leave empty for this target)") : XXW_TR(state->modal.app, "Arguments"));
         if (status != XXWIDGETS_OK) return status;
         char heading[224];
         snprintf(heading, sizeof(heading), "%s%s%s", XXW_TR(state->modal.app, "Program"), *profile ? "   —   " : "", profile);
@@ -368,17 +379,27 @@ static xxwidgets_status project_refresh(project_state *state, int *changed)
     if (status != XXWIDGETS_OK) return status;
     if (!valid_project_info(&info)) return XXWIDGETS_INVALID_ARGUMENT;
     reset_format = info.format == XXWIDGETS_DEBUGGER_FORMAT_AUTO && state->probed && (strcmp(program, state->probed_program) || state->info.format != info.format);
-    /* A DOS override applies only to the same file, including the final re-probe. */
-    if (old_format == XXWIDGETS_DEBUGGER_FORMAT_DOS_EXE &&
-        ((!state->probed && old_mode == BACKEND_EMULATOR) ||
-         (old_mode == BACKEND_DOS_EXE && !strcmp(program, state->probed_program))))
-        preferred = BACKEND_DOS_EXE;
-    if (info.cpm_available && (!state->probed || !strcmp(program, state->probed_program))) {
-        if (old_format == XXWIDGETS_DEBUGGER_FORMAT_CPM_Z80) preferred = BACKEND_CPM_Z80;
-        if (old_format == XXWIDGETS_DEBUGGER_FORMAT_CPM_8080) preferred = BACKEND_CPM_8080;
+    /* Preserve an explicit alternate backend through partial edits of a
+     * blank path. Consume the preference on the first recognized file,
+     * then keep an override only for re-probes of that same program. */
+    int requested = XXWIDGETS_DEBUGGER_FORMAT_AUTO;
+    if (state->initial_format != XXWIDGETS_DEBUGGER_FORMAT_AUTO && program[0] && (info.backends || info.dos_exe_available) &&
+        info.format != XXWIDGETS_DEBUGGER_FORMAT_AUTO) {
+        requested = state->initial_format;
+        state->initial_format = XXWIDGETS_DEBUGGER_FORMAT_AUTO;
+    } else if ((!state->probed && old_mode == BACKEND_EMULATOR) ||
+               (state->probed && !strcmp(program, state->probed_program))) {
+        requested = old_format;
     }
-    if (info.format == XXWIDGETS_DEBUGGER_FORMAT_S19_6800 && old_format == XXWIDGETS_DEBUGGER_FORMAT_S19_6809 &&
-        (!state->probed || !strcmp(program, state->probed_program))) preferred = BACKEND_S19_6809;
+    if (info.dos_exe_available && requested == XXWIDGETS_DEBUGGER_FORMAT_DOS_EXE) preferred = BACKEND_DOS_EXE;
+    int cpm_only = info.cpm_available && info.format == XXWIDGETS_DEBUGGER_FORMAT_CPM_Z80;
+    int offer_cpm = cpm_only || (info.cpm_available && info.format == XXWIDGETS_DEBUGGER_FORMAT_COM);
+    if (offer_cpm) {
+        if (requested == XXWIDGETS_DEBUGGER_FORMAT_CPM_Z80) preferred = BACKEND_CPM_Z80;
+        if (requested == XXWIDGETS_DEBUGGER_FORMAT_CPM_8080) preferred = BACKEND_CPM_8080;
+    }
+    if (info.format == XXWIDGETS_DEBUGGER_FORMAT_S19_6800 && requested == XXWIDGETS_DEBUGGER_FORMAT_S19_6809)
+        preferred = BACKEND_S19_6809;
     if (info.elf_function_count && (!state->probed || strcmp(program, state->probed_program) ||
         info.elf_initializer != state->info.elf_initializer || info.elf_function_count != state->info.elf_function_count ||
         memcmp(info.elf_functions, state->info.elf_functions, sizeof(info.elf_functions)))) {
@@ -401,22 +422,24 @@ static xxwidgets_status project_refresh(project_state *state, int *changed)
         state->backend_values[state->backend_count++] = BACKEND_NATIVE;
     }
     if (info.backends & XXWIDGETS_DEBUGGER_PROJECT_EMULATOR) {
-        labels[state->backend_count] = info.emulator_label[0] ? info.emulator_label : L"Emulator";
-        state->backend_values[state->backend_count++] = BACKEND_EMULATOR;
+        if (!cpm_only) {
+            labels[state->backend_count] = info.emulator_label[0] ? info.emulator_label : L"Emulator";
+            state->backend_values[state->backend_count++] = BACKEND_EMULATOR;
+        }
         if (info.format == XXWIDGETS_DEBUGGER_FORMAT_S19_6800) {
             labels[state->backend_count] = L"Emulator (MC6809)";
             state->backend_values[state->backend_count++] = BACKEND_S19_6809;
         }
-        if (info.cpm_available && info.format == XXWIDGETS_DEBUGGER_FORMAT_COM) {
+        if (offer_cpm) {
             labels[state->backend_count] = L"Emulator (CP/M Z80)";
             state->backend_values[state->backend_count++] = BACKEND_CPM_Z80;
             labels[state->backend_count] = L"Emulator (CP/M 8080)";
             state->backend_values[state->backend_count++] = BACKEND_CPM_8080;
         }
-        if (info.dos_exe_available) {
-            labels[state->backend_count] = L"Emulator (MS-DOS EXE)";
-            state->backend_values[state->backend_count++] = BACKEND_DOS_EXE;
-        }
+    }
+    if (info.dos_exe_available) {
+        labels[state->backend_count] = L"Emulator (MS-DOS EXE)";
+        state->backend_values[state->backend_count++] = BACKEND_DOS_EXE;
     }
     for (int i = 0; i < state->backend_count; ++i)
         if (state->backend_values[i] == preferred) selected = i;
@@ -526,6 +549,10 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
     }
     status = xxwidgets_debugger_arguments_parse(selected->program, selected->arguments, &argc, &argv, error, error_capacity);
     xxwidgets_debugger_arguments_free(argc, argv);
+    if (status == XXWIDGETS_OK && emulate && argc > 1 && no_command_line(selected->format, state->info.arch)) {
+        snprintf(error, error_capacity, "This target has no command line. Clear the Arguments field.");
+        return XXWIDGETS_INVALID_ARGUMENT;
+    }
     return status;
 }
 
@@ -547,6 +574,7 @@ xxwidgets_status xxwidgets_debugger_project_dialog_ex(xxwidgets_widget *owner, x
     if (!accepted || !valid_settings(settings)) return XXWIDGETS_INVALID_ARGUMENT;
     if (options) state.options = *options;
     state.preferred_emulate = settings->emulate;
+    if (settings->emulate && !settings->program[0]) state.initial_format = settings->format;
     state.backend_count = 2;
     state.backend_values[0] = 0;
     state.backend_values[1] = 1;

@@ -3020,4 +3020,5 @@ const xxwidgets_backend_ops xxwidgets_tui_ops = {
     /* Cells: the core lays frames out as rects (no metrics, measure,
      * place, native_frame or minimum_frame). */
     NULL, NULL, NULL, NULL, NULL, tui_supports_kind, NULL /* set_icon: text only */, NULL /* begin_update */, NULL /* end_update */,
-    NULL /* display_capture */, 0 /* display_relative */, NULL /* popup_menu: the core shows a choice dialog */};
+    NULL /* display_capture */, 0 /* display_relative */, NULL /* popup_menu: the core shows a choice dialog */,
+    NULL /* set_fullscreen */, NULL /* set_topmost */, NULL /* set_color_scheme */};

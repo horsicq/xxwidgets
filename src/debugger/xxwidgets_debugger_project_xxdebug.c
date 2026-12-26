@@ -3,6 +3,7 @@
 #include "xxfclib/fs/xx_fs.h"
 #include "xxfclib/io/xx_io.h"
 #include "xxfclib/formats/firmware/srec/xx_srec.h"
+#include "xxfclib/formats/executable/com/xx_com.h"
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
@@ -157,10 +158,22 @@ static void probe_elf(const char *program, xx_io_device *device, int64_t size, c
         unsigned flags = read32(header + (bits == 64 ? 48 : 36), little);
         info->arch = bits == 64 ? XXWIDGETS_DEBUGGER_ARCH_RISCV64 : XXWIDGETS_DEBUGGER_ARCH_RISCV32;
         snprintf(info->target, sizeof(info->target), "ELF%d / RISC-V %d%s / Linux", bits, bits, flags & 1 ? " (RVC)" : "");
-        if (!linux_abi || !little || type != 2 || (flags & ~7u) || !static_elf_programs(device, size, header, bits, little))
+        int available = emulator_available && (xxdebug_backend_emul()->caps & XXDEBUG_CAP_RISCV_ELF);
+        if (!linux_abi || !little || (flags & ~7u) || (type != 2 && type != 3))
             snprintf(info->message, sizeof(info->message), "Choose a static little-endian Linux RV32 or RV64 executable.");
-        else if (emulator_available && (xxdebug_backend_emul()->caps & XXDEBUG_CAP_RISCV_ELF))
+        else if (!available)
+            snprintf(info->message, sizeof(info->message), "RISC-V emulation is unavailable in this build.");
+        else if (type == 3) {
+            uint64_t entry = 0;
+            int executable = 0;
+            if (elf_program_flags(device, size, header, bits, little) == (ELF_HAS_LOAD | ELF_HAS_DYNAMIC) &&
+                xxdebug_probe_elf_image(program, (xxdebug_format)info->format, &entry, NULL, NULL, &executable) == XXDEBUG_OK && executable) {
+                snprintf(info->target, sizeof(info->target), "ELF%d / RISC-V %d%s / Linux PIE", bits, bits, flags & 1 ? " (RVC)" : "");
+                info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+            } else snprintf(info->message, sizeof(info->message), "Expected a static RISC-V PIE without an interpreter or dependencies.");
+        } else if (static_elf_programs(device, size, header, bits, little))
             info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+        else snprintf(info->message, sizeof(info->message), "Expected a static RISC-V executable.");
         return;
     }
     if (machine == 23) {
@@ -308,7 +321,7 @@ static void probe_legacy_x86(xx_io_device *device, int64_t size, uint32_t offset
 }
 
 /* A PE/NE/LX signature alone does not imply a runnable DOS image. */
-static int dos_entry_available(const unsigned char *header, size_t got, int64_t size)
+static int dos_entry_available(xx_io_device *device, const unsigned char *header, size_t got, int64_t size)
 {
     if (got < 28) return 0;
     uint32_t pages = read16(header + 4, 1), last = read16(header + 2, 1);
@@ -317,8 +330,27 @@ static int dos_entry_available(const unsigned char *header, size_t got, int64_t 
     uint32_t declared = (pages - 1) * 512u + (last ? last : 512u);
     uint32_t entry = bytes + read16(header + 22, 1) * 16u + read16(header + 20, 1);
     uint32_t relocations = read16(header + 6, 1);
-    return entry < declared && declared <= size &&
-           (!relocations || read16(header + 24, 1) + relocations * 4u <= bytes);
+    if (entry >= declared || declared > size) return 0;
+    if (!relocations) return 1;
+    uint32_t offset = read16(header + 24, 1);
+    if (offset + relocations * 4u > bytes) return 0;
+    /* The DOS loader relocates words in the resident pages, never the
+     * surrounding container or the zero-filled allocation beyond them. */
+    uint32_t end = pages * 512u;
+    if (end > size) end = (uint32_t)size;
+    while (relocations) {
+        unsigned char block[1024];
+        uint32_t count = relocations > sizeof(block) / 4 ? sizeof(block) / 4 : relocations;
+        if (!xx_io_read_at(device, offset, block, count * 4u)) return 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            const unsigned char *record = block + i * 4u;
+            uint32_t position = read16(record + 2, 1) * 16u + read16(record, 1);
+            if (position + 2u > end - bytes) return 0;
+        }
+        offset += count * 4u;
+        relocations -= count;
+    }
+    return 1;
 }
 
 /* An IA-64 PE entry points to two 64-bit words (code and GP), not
@@ -368,7 +400,7 @@ static void probe_mz(const char *program, xx_io_device *device, int64_t size, co
         info->arch = XXWIDGETS_DEBUGGER_ARCH_X86_16;
         wcscpy(info->emulator_label, L"Emulator (DOS loader)");
         snprintf(info->target, sizeof(info->target), "MZ / x86 / DOS loader for %s", extender ? "NE" : "LE");
-        if (!dos_entry_available(header, got, size))
+        if (!info->dos_exe_available)
             snprintf(info->message, sizeof(info->message), "No usable DOS loader entry point.");
         else if (emulator_available) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
         return;
@@ -500,6 +532,37 @@ static void probe_macho(xx_io_device *device, int64_t size, const unsigned char 
     if (!arm64) snprintf(info->message, sizeof(info->message), "Choose a macOS ARM64 executable or a universal image containing an ARM64 slice.");
 }
 
+static int compiled_target(const xxwidgets_debugger_project_info *info)
+{
+    xxdebug_mode mode;
+    switch (info->arch) {
+        case XXWIDGETS_DEBUGGER_ARCH_X86_16: mode = XXDEBUG_MODE_X86_16; break;
+        case XXWIDGETS_DEBUGGER_ARCH_X86_32: mode = XXDEBUG_MODE_X86_32; break;
+        case XXWIDGETS_DEBUGGER_ARCH_X86_64: mode = XXDEBUG_MODE_X86_64; break;
+        case XXWIDGETS_DEBUGGER_ARCH_ARM32: mode = XXDEBUG_MODE_ARM_A32; break;
+        case XXWIDGETS_DEBUGGER_ARCH_ARM64: mode = XXDEBUG_MODE_ARM64; break;
+        case XXWIDGETS_DEBUGGER_ARCH_M68K: mode = XXDEBUG_MODE_M68K; break;
+        case XXWIDGETS_DEBUGGER_ARCH_MIPS32: mode = XXDEBUG_MODE_MIPS32; break;
+        case XXWIDGETS_DEBUGGER_ARCH_MIPS64: mode = XXDEBUG_MODE_MIPS64; break;
+        case XXWIDGETS_DEBUGGER_ARCH_Z80: mode = XXDEBUG_MODE_Z80; break;
+        case XXWIDGETS_DEBUGGER_ARCH_8080: mode = XXDEBUG_MODE_8080; break;
+        case XXWIDGETS_DEBUGGER_ARCH_PPC32: mode = XXDEBUG_MODE_PPC32_BE; break;
+        case XXWIDGETS_DEBUGGER_ARCH_PPC64: mode = XXDEBUG_MODE_PPC64_BE; break;
+        case XXWIDGETS_DEBUGGER_ARCH_IA64: mode = XXDEBUG_MODE_IA64; break;
+        case XXWIDGETS_DEBUGGER_ARCH_SPU: mode = XXDEBUG_MODE_SPU; break;
+        case XXWIDGETS_DEBUGGER_ARCH_MOS6502: mode = XXDEBUG_MODE_MOS6502; break;
+        case XXWIDGETS_DEBUGGER_ARCH_MC6800: mode = XXDEBUG_MODE_MC6800; break;
+        case XXWIDGETS_DEBUGGER_ARCH_MC6809: mode = XXDEBUG_MODE_MC6809; break;
+        case XXWIDGETS_DEBUGGER_ARCH_DALVIK: mode = XXDEBUG_MODE_DALVIK; break;
+        case XXWIDGETS_DEBUGGER_ARCH_CIL32: mode = XXDEBUG_MODE_CIL32; break;
+        case XXWIDGETS_DEBUGGER_ARCH_CIL64: mode = XXDEBUG_MODE_CIL64; break;
+        case XXWIDGETS_DEBUGGER_ARCH_RISCV32: mode = XXDEBUG_MODE_RISCV32; break;
+        case XXWIDGETS_DEBUGGER_ARCH_RISCV64: mode = XXDEBUG_MODE_RISCV64; break;
+        default: return 0;
+    }
+    return xxdebug_emulator_supports_target((xxdebug_format)info->format, mode);
+}
+
 xxwidgets_status xxwidgets_debugger_xxdebug_probe_project(const char *program, xxwidgets_debugger_project_info *info, void *user_data)
 {
     unsigned char header[64];
@@ -532,8 +595,12 @@ xxwidgets_status xxwidgets_debugger_xxdebug_probe_project(const char *program, x
     magic = got >= 4 ? read32(header, 0) : 0;
     if (got >= 4 && !memcmp(header, "\177ELF", 4)) probe_elf(program, device, size, header, got, native_available, emulator_available, info);
     else if (got >= 2 && ((!memcmp(header, "MZ", 2)) || !memcmp(header, "ZM", 2))) {
+        /* A real-mode stub has its own CPU, entry and loader. The extended
+         * image may need an entirely different guest platform. */
+        info->dos_exe_available = dos_entry_available(device, header, got, size);
         probe_mz(program, device, size, header, got, native_available, emulator_available, info);
-        info->dos_exe_available = (info->backends & XXWIDGETS_DEBUGGER_PROJECT_EMULATOR) && dos_entry_available(header, got, size);
+        if (!emulator_available || !xxdebug_emulator_supports_target(XXDEBUG_FORMAT_DOS_EXE, XXDEBUG_MODE_X86_16))
+            info->dos_exe_available = 0;
     } else if (got >= 2 && !memcmp(header, "LX", 2)) probe_legacy_x86(device, size, 0, 0, emulator_available, info);
     else if (magic == UINT32_C(0xfeedface) || magic == UINT32_C(0xcefaedfe) || magic == UINT32_C(0xfeedfacf) || magic == UINT32_C(0xcffaedfe) ||
              magic == UINT32_C(0xcafebabe) || magic == UINT32_C(0xbebafeca) || magic == UINT32_C(0xcafebabf) || magic == UINT32_C(0xbfbafeca))
@@ -597,16 +664,38 @@ xxwidgets_status xxwidgets_debugger_xxdebug_probe_project(const char *program, x
     } else if (com_suffix(program)) {
         info->format = XXWIDGETS_DEBUGGER_FORMAT_COM;
         info->arch = XXWIDGETS_DEBUGGER_ARCH_X86_16;
-        info->cpm_available = emulator_available && (xxdebug_backend_emul()->caps & XXDEBUG_CAP_CPM) && size > 0 && size <= 0xeefe;
-        wcscpy(info->emulator_label, L"Emulator (DOS)");
-        snprintf(info->target, sizeof(info->target), "COM / x86 / DOS");
-        if (emulator_available) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+        /* CP/M reserves the command page and 256 stack bytes below BDOS. */
+        const unsigned cpm_limit = 0xf100u - 2u - 0x100u - 256u;
+        int cpm = emulator_available && (xxdebug_backend_emul()->caps & XXDEBUG_CAP_CPM);
+        int cpm_only = cpm && !compiled_target(info);
+        unsigned limit = cpm_only ? cpm_limit : XX_COM_MAX_FILE_SIZE;
+        info->cpm_available = cpm && size <= cpm_limit;
+        if (cpm_only) {
+            info->format = XXWIDGETS_DEBUGGER_FORMAT_CPM_Z80;
+            info->arch = XXWIDGETS_DEBUGGER_ARCH_Z80;
+            wcscpy(info->emulator_label, L"Emulator (CP/M Z80)");
+            snprintf(info->target, sizeof(info->target), "COM / Z80 / CP/M");
+        } else {
+            wcscpy(info->emulator_label, L"Emulator (DOS)");
+            snprintf(info->target, sizeof(info->target), "COM / x86 / DOS");
+        }
+        if (size > limit)
+            snprintf(info->message, sizeof(info->message), "The %s COM file exceeds the limit of %u bytes.", cpm_only ? "CP/M" : "DOS", limit);
+        else if (emulator_available) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
     } else {
         snprintf(info->target, sizeof(info->target), "%s", got >= 2 && !memcmp(header, "#!", 2) ? "Host script" : "Unknown executable format");
         if (native_available) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_NATIVE;
         snprintf(info->message, sizeof(info->message), "The host loader will validate this file; no emulator format was detected.");
     }
     xx_io_close(device);
+    /* Header recognition is independent of the compiled CPU and OS set.
+     * Keep native launch available when only the guest engine is absent. */
+    if ((info->backends & XXWIDGETS_DEBUGGER_PROJECT_EMULATOR) && !compiled_target(info)) {
+        info->backends &= ~XXWIDGETS_DEBUGGER_PROJECT_EMULATOR;
+        info->elf_function_count = 0;
+        info->elf_initializer = 0;
+        if (!info->backends) snprintf(info->message, sizeof(info->message), "Emulation of this target is disabled in this build.");
+    }
     if (!info->backends && !info->message[0]) snprintf(info->message, sizeof(info->message), "No compiled debugger backend supports this target on this host.");
     return XXWIDGETS_OK;
 }

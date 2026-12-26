@@ -29,6 +29,7 @@
 #include "xxwidgets/xxwidgets_hex_options.h"
 #include "xxwidgets/xxwidgets_optimization_options.h"
 #include "xxwidgets/xxwidgets_scan_options.h"
+#include "xxwidgets/xxwidgets_shortcuts_dialog.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -166,6 +167,18 @@ typedef struct xxwidgets_form_page_values {
     size_t count;
 } xxwidgets_form_page_values;
 XXWIDGETS_API xxwidgets_status xxwidgets_options_page_form(xxwidgets_options_page *page, const char *title, xxwidgets_form_page_values *values);
+
+/* Keyboard shortcuts: the commands with their keys, and a button (or a double
+ * click) that opens the Shortcuts Editor over the options window. OK writes
+ * the keys into entries; Default brings back every default_key. The rules for
+ * entries are those of xxwidgets_shortcuts_editor; 1..256 of them, borrowed
+ * until the dialog returns. xxwidgets_shortcut_set_get_edits
+ * (xxwidgets_settings.h) fills entries from a stored set. */
+typedef struct xxwidgets_shortcuts_page_values {
+    xxwidgets_shortcut_edit *entries;
+    size_t count;
+} xxwidgets_shortcuts_page_values;
+XXWIDGETS_API xxwidgets_status xxwidgets_options_page_shortcuts(xxwidgets_options_page *page, const char *title, xxwidgets_shortcuts_page_values *values);
 
 /* Explorer context menu. OK registers or removes the menu when the checkbox
  * differs from the actual registration; Default unchecks it. Returns

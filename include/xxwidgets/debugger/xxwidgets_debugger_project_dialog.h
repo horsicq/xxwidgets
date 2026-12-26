@@ -66,8 +66,8 @@ typedef struct xxwidgets_debugger_project_info {
     char target[160];
     char message[192];
     xxwidgets_debugger_arch arch; /* Header hint only. Live views use the stopped CPU snapshot. */
-    int dos_exe_available; /* Optional real-mode entry in an MZ container. */
-    int cpm_available; /* Optional COM interpretations, DOS remains the default. */
+    int dos_exe_available; /* Independent real-mode entry, even when backends == 0. */
+    int cpm_available; /* Offer both CP/M CPUs. Prefer DOS when available. */
     /* Optional standalone ELF entry choices. Only simple ASCII names
      * are offered here. Longer names can be supplied in Arguments. */
     int elf_initializer;
