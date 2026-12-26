@@ -463,6 +463,7 @@ if(XXWIDGETS_BUILD_SIGNATURE_DEBUGGER)
         add_library(xxwidgets_signature_js STATIC
             "${XXWIDGETS_XXFCLIB_DIR}/src/js/xx_js_builtins.c"
             "${XXWIDGETS_XXFCLIB_DIR}/src/js/xx_js_bytecode.c"
+            "${XXWIDGETS_XXFCLIB_DIR}/src/js/xx_js_code.c"
             "${XXWIDGETS_XXFCLIB_DIR}/src/js/xx_js_deps.c"
             "${XXWIDGETS_XXFCLIB_DIR}/src/js/xx_js_engine.c"
             "${XXWIDGETS_XXFCLIB_DIR}/src/js/xx_js_interp.c"

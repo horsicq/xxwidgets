@@ -46,7 +46,7 @@ int xxwidgets_debugger_x86_gpr(const char *name, xxwidgets_debugger_gpr *out)
 
 static xxwidgets_status format_fp(const uint8_t fx[512], unsigned xmm_count, xxwidgets_debugger_register_rows *rows)
 {
-    char name[12];
+    char name[16];
     xxwidgets_status status = xxwidgets_debugger_add_bytes(rows, "FCW", fx, 2);
     if (status == XXWIDGETS_OK) status = xxwidgets_debugger_add_bytes(rows, "FSW", fx + 2, 2);
     if (status == XXWIDGETS_OK) status = xxwidgets_debugger_add_scalar(rows, "FTW", fx[4], 2);
