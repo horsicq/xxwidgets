@@ -35,6 +35,10 @@ typedef enum xxwidgets_die_signature_debug_command {
 typedef struct xxwidgets_die_signature_debug_breakpoint {
     const char *source_name; /* NULL/empty means the session's primary source. */
     size_t line;             /* 1-based. */
+    /* Optional JavaScript: pause only when it is true in the current frame. A
+     * condition that fails to evaluate pauses and says so in the log. */
+    const char *condition;
+    size_t ignore_count; /* Pass this many hits before pausing. */
 } xxwidgets_die_signature_debug_breakpoint;
 
 typedef struct xxwidgets_die_signature_debug_frame {
@@ -104,8 +108,20 @@ XXWIDGETS_API xxwidgets_status xxwidgets_die_signature_debug_session_set_source(
 XXWIDGETS_API xxwidgets_status xxwidgets_die_signature_debug_session_source(xxwidgets_die_signature_debug_session *session, const char *name, char **out_source);
 XXWIDGETS_API xxwidgets_status xxwidgets_die_signature_debug_session_set_breakpoints(xxwidgets_die_signature_debug_session *session,
                                                                                      const xxwidgets_die_signature_debug_breakpoint *breakpoints, size_t count);
-/* Watches are lexical identifiers (including "this"), never expressions;
- * display formatting never invokes JavaScript getters or toString(). */
+/* Runs until the line is reached, as Continue with a breakpoint that is gone
+ * after the next pause. NULL/empty name is the primary source. Paused only. */
+XXWIDGETS_API xxwidgets_status xxwidgets_die_signature_debug_session_run_to(xxwidgets_die_signature_debug_session *session, const char *source_name, size_t line);
+/* Whether a thrown exception pauses the run; may change at any time. */
+XXWIDGETS_API xxwidgets_status xxwidgets_die_signature_debug_session_set_pause_on_exception(xxwidgets_die_signature_debug_session *session, int enabled);
+/* Queues JavaScript to run in the selected frame of the paused program, with
+ * its variables; assignments and calls take effect. The expression and its
+ * value or error are appended to the log, then the snapshot is refreshed. */
+XXWIDGETS_API xxwidgets_status xxwidgets_die_signature_debug_session_evaluate(xxwidgets_die_signature_debug_session *session, const char *expression);
+/* Times the breakpoint was hit (its condition true) in this run. */
+XXWIDGETS_API size_t xxwidgets_die_signature_debug_session_breakpoint_hits(xxwidgets_die_signature_debug_session *session, size_t index);
+/* A watch is an identifier (including "this") or a one-line expression. An
+ * identifier is only read; an expression runs again at every pause, so one
+ * with side effects changes the program. Objects show their first members. */
 XXWIDGETS_API xxwidgets_status xxwidgets_die_signature_debug_session_set_watches(xxwidgets_die_signature_debug_session *session, const char *const *identifiers,
                                                                                  size_t count);
 XXWIDGETS_API xxwidgets_status xxwidgets_die_signature_debug_session_select_frame(xxwidgets_die_signature_debug_session *session, size_t frame_index);

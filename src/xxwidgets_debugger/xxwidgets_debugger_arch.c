@@ -848,6 +848,16 @@ size_t xxwidgets_debugger_arch_word_size(xxwidgets_debugger_arch arch)
 
 size_t xxwidgets_debugger_stack_window(const xxwidgets_debugger_cpu_snapshot *cpu, uint64_t address, size_t count)
 {
+    if (cpu && cpu->arch == XXWIDGETS_DEBUGGER_ARCH_X86_16) {
+        /* A linear mapping may extend beyond SS:FFFF. Limit only the
+         * automatic SS:SP preview, leaving explicit memory browsing alone. */
+        uint64_t base = cpu->regs.x86.seg_base[2];
+        uint16_t sp = (uint16_t)cpu->regs.x86.gpr[4];
+        if (address >= base && address - base == sp) {
+            size_t slots = (65536u - sp) / 2;
+            return slots < count ? slots : count;
+        }
+    }
     if (cpu && (cpu->arch == XXWIDGETS_DEBUGGER_ARCH_CIL32 || cpu->arch == XXWIDGETS_DEBUGGER_ARCH_CIL64) && address == cpu->regs.cil.sp)
         return count < cpu->regs.cil.stack_words ? count : cpu->regs.cil.stack_words;
     if (cpu && cpu->arch == XXWIDGETS_DEBUGGER_ARCH_DALVIK && address == cpu->regs.dalvik.sp)

@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>. SPDX-License-Identifier: MIT */
 #include "../xxwidgets_internal.h"
 #include "xxwidgets/die_engine/xxwidgets_die_signature_debugger.h"
+#include "xxwidgets/xxwidgets_forms.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +23,7 @@ struct xxwidgets_die_signature_debugger {
     xxwidgets_die_signature_debug_state state;
     size_t last_line, last_column, last_frame;
     int pending, pending_value, refreshing, source_available;
+    size_t shown_hits;
 };
 static int outside(const xxwidgets_die_signature_debugger *view)
 {
@@ -53,12 +55,16 @@ static void rects(xxwidgets_rect b, xxwidgets_rect *r)
     r[XXWIDGETS_DIE_DEBUGGER_LOCALS] = (xxwidgets_rect){x + left + 1, y + 4 + stack, right, locals - 1};
     r[XXWIDGETS_DIE_DEBUGGER_WATCH_LABEL] = (xxwidgets_rect){x + left + 1, y + 3 + stack + locals, right, 1};
     r[XXWIDGETS_DIE_DEBUGGER_WATCHES] = (xxwidgets_rect){x + left + 1, y + 4 + stack + locals, right, watch - 3};
-    r[XXWIDGETS_DIE_DEBUGGER_WATCH_INPUT] = (xxwidgets_rect){x + left + 1, y + body + 1, right - 12, 2};
+    r[XXWIDGETS_DIE_DEBUGGER_WATCH_INPUT] = (xxwidgets_rect){x + left + 1, y + body + 1, right - 18, 2};
+    r[XXWIDGETS_DIE_DEBUGGER_EVALUATE] = (xxwidgets_rect){x + w - 17, y + body + 1, 5, 2};
     r[XXWIDGETS_DIE_DEBUGGER_ADD_WATCH] = (xxwidgets_rect){x + w - 11, y + body + 1, 5, 2};
     r[XXWIDGETS_DIE_DEBUGGER_REMOVE_WATCH] = (xxwidgets_rect){x + w - 5, y + body + 1, 5, 2};
     r[XXWIDGETS_DIE_DEBUGGER_BREAKPOINTS] = (xxwidgets_rect){x, y + body + 3, left, 4};
     r[XXWIDGETS_DIE_DEBUGGER_OUTPUT] = (xxwidgets_rect){x + left + 1, y + body + 3, right, 4};
-    r[XXWIDGETS_DIE_DEBUGGER_STATUS] = (xxwidgets_rect){x, y + h - 1, w, 1};
+    r[XXWIDGETS_DIE_DEBUGGER_STATUS] = (xxwidgets_rect){x, y + h - 1, w - 31, 1};
+    r[XXWIDGETS_DIE_DEBUGGER_EXCEPTIONS] = (xxwidgets_rect){x + w - 30, y + h - 1, 30, 1};
+    r[XXWIDGETS_DIE_DEBUGGER_RUN_TO] = (xxwidgets_rect){x + offset, y, 8, 2};
+    r[XXWIDGETS_DIE_DEBUGGER_CONDITION] = (xxwidgets_rect){x + offset + 9, y, 11, 2};
 }
 static char *label_escape(const char *text)
 {
@@ -80,7 +86,8 @@ static char *label_escape(const char *text)
 }
 static const char *state_name(xxwidgets_die_signature_debug_state s)
 {
-    static const char *const names[] = {"Ready", "Running", "Paused", "Stopping", "Finished", "Error", "Stopped"};
+    static const char *const names[] = {XXW_N_("Ready"),    XXW_N_("Running"), XXW_N_("Paused"), XXW_N_("Stopping"),
+                                         XXW_N_("Finished"), XXW_N_("Error"),   XXW_N_("Stopped")};
     return s >= XXWIDGETS_DIE_DEBUG_IDLE && s <= XXWIDGETS_DIE_DEBUG_STOPPED ? names[s] : "Unknown";
 }
 static xxwidgets_status notice(xxwidgets_die_signature_debugger *v, const char *text)
@@ -96,6 +103,12 @@ static xxwidgets_status update_enabled(xxwidgets_die_signature_debugger *v, xxwi
         t = xxwidgets_widget_set_enabled(v->controls[i], enabled);
         if (r == XXWIDGETS_OK) r = t;
     }
+    t = xxwidgets_widget_set_enabled(v->controls[XXWIDGETS_DIE_DEBUGGER_RUN_TO], paused && v->source_available);
+    if (r == XXWIDGETS_OK) r = t;
+    t = xxwidgets_widget_set_enabled(v->controls[XXWIDGETS_DIE_DEBUGGER_CONDITION], v->source_available);
+    if (r == XXWIDGETS_OK) r = t;
+    t = xxwidgets_widget_set_enabled(v->controls[XXWIDGETS_DIE_DEBUGGER_EVALUATE], paused);
+    if (r == XXWIDGETS_OK) r = t;
     t = xxwidgets_widget_set_enabled(v->controls[XXWIDGETS_DIE_DEBUGGER_STACK], paused);
     if (r == XXWIDGETS_OK) r = t;
     t = xxwidgets_widget_set_enabled(v->controls[XXWIDGETS_DIE_DEBUGGER_LOCALS], paused);
@@ -104,7 +117,10 @@ static xxwidgets_status update_enabled(xxwidgets_die_signature_debugger *v, xxwi
 }
 static void free_breakpoints(xxwidgets_die_signature_debug_breakpoint *bp, size_t n)
 {
-    for (size_t i = 0; i < n; ++i) free((char *)bp[i].source_name);
+    for (size_t i = 0; i < n; ++i) {
+        free((char *)bp[i].source_name);
+        free((char *)bp[i].condition);
+    }
     free(bp);
 }
 static void free_watches(char **w, size_t n)
@@ -132,11 +148,21 @@ static xxwidgets_status render_breakpoints(xxwidgets_die_signature_debugger *v)
     xxwidgets_widget *list = v->controls[XXWIDGETS_DIE_DEBUGGER_BREAKPOINTS];
     xxwidgets_status r = xxwidgets_listbox_clear(list);
     for (size_t i = 0; i < v->breakpoint_count && r == XXWIDGETS_OK; ++i) {
-        char line[1200];
+        char line[2400];
+        size_t hits = xxwidgets_die_signature_debug_session_breakpoint_hits(v->session, i), used;
+        char *condition = label_escape(v->breakpoints[i].condition);
         char *name = label_escape(*v->breakpoints[i].source_name ? v->breakpoints[i].source_name : v->primary_name);
-        if (!name) return XXWIDGETS_OUT_OF_MEMORY;
-        snprintf(line, sizeof(line), "BP %s:%zu", name, v->breakpoints[i].line);
+        if (!name || !condition) {
+            free(name);
+            free(condition);
+            return XXWIDGETS_OUT_OF_MEMORY;
+        }
+        snprintf(line, sizeof(line), "BP %.900s:%zu%s%.900s", name, v->breakpoints[i].line, *condition ? " if " : "", condition);
         free(name);
+        free(condition);
+        used = strlen(line);
+        if (v->breakpoints[i].ignore_count) used += (size_t)snprintf(line + used, sizeof(line) - used, ", skip %zu", v->breakpoints[i].ignore_count);
+        if (hits) snprintf(line + used, sizeof(line) - used, ", hits %zu", hits);
         r = xxwidgets_listbox_add(list, line);
     }
     return r;
@@ -259,7 +285,8 @@ static xxwidgets_status refresh(xxwidgets_die_signature_debugger *v, int force)
         char title[1400];
         if (!safe) r = XXWIDGETS_OUT_OF_MEMORY;
         else {
-            snprintf(title, sizeof(title), "Source: %s%s", safe, v->source_available ? "" : " (source unavailable)");
+            snprintf(title, sizeof(title), "%s: %s%s%s%s", XXW_TR(v->owner->app, "Source"), safe, v->source_available ? "" : " (",
+                     v->source_available ? "" : XXW_TR(v->owner->app, "source unavailable"), v->source_available ? "" : ")");
             r = xxwidgets_widget_set_text(v->controls[XXWIDGETS_DIE_DEBUGGER_SOURCE_NAME], title);
             free(safe);
         }
@@ -315,11 +342,21 @@ static xxwidgets_status refresh(xxwidgets_die_signature_debugger *v, int force)
     if (r == XXWIDGETS_OK) r = update_enabled(v, snap.state);
     if (r == XXWIDGETS_OK) {
         char text[400];
+        xxwidgets_app *app = v->owner->app;
+        const char *state = XXW_TR(app, state_name(snap.state));
         if (snap.state == XXWIDGETS_DIE_DEBUG_PAUSED)
-            snprintf(text, sizeof(text), "%s%s | Line %zu, column %zu | %zu breakpoint(s)%s", state_name(snap.state), snap.exception ? " on exception" : "", line, column,
-                     v->breakpoint_count, snap.truncated ? " | Display truncated" : "");
-        else snprintf(text, sizeof(text), "%s | %zu breakpoint(s)%s", state_name(snap.state), v->breakpoint_count, snap.truncated ? " | Display truncated" : "");
+            snprintf(text, sizeof(text), "%s%s%s | %s %zu:%zu | %s: %zu%s%s", state, snap.exception ? ": " : "",
+                     snap.exception ? XXW_TR(app, "exception") : "", XXW_TR(app, "Line"), line, column, XXW_TR(app, "Breakpoints"), v->breakpoint_count,
+                     snap.truncated ? " | " : "", snap.truncated ? XXW_TR(app, "Display truncated") : "");
+        else snprintf(text, sizeof(text), "%s | %s: %zu%s%s", state, XXW_TR(app, "Breakpoints"), v->breakpoint_count, snap.truncated ? " | " : "",
+                      snap.truncated ? XXW_TR(app, "Display truncated") : "");
         r = notice(v, text);
+    }
+    if (r == XXWIDGETS_OK) {
+        size_t hits = 0;
+        for (size_t i = 0; i < v->breakpoint_count; ++i) hits += xxwidgets_die_signature_debug_session_breakpoint_hits(v->session, i);
+        if (hits != v->shown_hits) r = render_breakpoints(v);
+        v->shown_hits = hits;
     }
     if (r == XXWIDGETS_OK) {
         v->revision = snap.revision;
@@ -360,7 +397,11 @@ xxwidgets_status xxwidgets_die_signature_debugger_create(xxwidgets_widget *owner
                                            XXWIDGETS_BUTTON,
                                            XXWIDGETS_LISTBOX,
                                            XXWIDGETS_DIE_SIGNATURE_EDIT,
-                                           XXWIDGETS_LABEL};
+                                           XXWIDGETS_LABEL,
+                                           XXWIDGETS_BUTTON,
+                                           XXWIDGETS_BUTTON,
+                                           XXWIDGETS_BUTTON,
+                                           XXWIDGETS_CHECKBOX};
     static const char *const labels[] = {XXW_N_("Start/Continue"),
                                          XXW_N_("Pause"),
                                          XXW_N_("Stop"),
@@ -382,7 +423,11 @@ xxwidgets_status xxwidgets_die_signature_debugger_create(xxwidgets_widget *owner
                                          "-",
                                          "",
                                          "",
-                                         XXW_N_("Ready")};
+                                         XXW_N_("Ready"),
+                                         XXW_N_("Run to"),
+                                         XXW_N_("Condition"),
+                                         "=",
+                                         XXW_N_("Pause on exceptions")};
     xxwidgets_die_signature_debugger *v;
     xxwidgets_rect r[XXWIDGETS_DIE_DEBUGGER_CONTROL_COUNT];
     xxwidgets_status result;
@@ -411,7 +456,9 @@ xxwidgets_status xxwidgets_die_signature_debugger_create(xxwidgets_widget *owner
     if (result != XXWIDGETS_OK) goto failed;
     result = xxwidgets_die_signature_edit_set_read_only(v->controls[XXWIDGETS_DIE_DEBUGGER_OUTPUT], 1);
     if (result != XXWIDGETS_OK) goto failed;
-    result = refresh(v, 1);
+    result = xxwidgets_widget_set_value(v->controls[XXWIDGETS_DIE_DEBUGGER_EXCEPTIONS], 1);
+    if (result == XXWIDGETS_OK) result = xxwidgets_die_signature_debug_session_set_pause_on_exception(session, 1);
+    if (result == XXWIDGETS_OK) result = refresh(v, 1);
     if (result != XXWIDGETS_OK) goto failed;
     *out = v;
     return XXWIDGETS_OK;
@@ -500,13 +547,16 @@ xxwidgets_status xxwidgets_die_signature_debugger_set_breakpoints(xxwidgets_die_
         copy = calloc(count, sizeof(*copy));
         if (!copy) return XXWIDGETS_OUT_OF_MEMORY;
         for (size_t i = 0; i < count; ++i) {
-            if (!breakpoints[i].line || !xxwidgets_valid_utf8(breakpoints[i].source_name ? breakpoints[i].source_name : "")) {
+            if (!breakpoints[i].line || !xxwidgets_valid_utf8(breakpoints[i].source_name ? breakpoints[i].source_name : "") ||
+                !xxwidgets_valid_utf8(breakpoints[i].condition ? breakpoints[i].condition : "")) {
                 free_breakpoints(copy, count);
                 return XXWIDGETS_INVALID_ARGUMENT;
             }
             copy[i].source_name = xxwidgets_strdup(breakpoints[i].source_name ? breakpoints[i].source_name : "");
+            copy[i].condition = xxwidgets_strdup(breakpoints[i].condition ? breakpoints[i].condition : "");
             copy[i].line = breakpoints[i].line;
-            if (!copy[i].source_name) {
+            copy[i].ignore_count = breakpoints[i].ignore_count;
+            if (!copy[i].source_name || !copy[i].condition) {
                 free_breakpoints(copy, count);
                 return XXWIDGETS_OUT_OF_MEMORY;
             }
@@ -547,8 +597,47 @@ xxwidgets_status xxwidgets_die_signature_debugger_toggle_breakpoint(xxwidgets_di
     }
     if (!found) {
         if (n == DEBUG_MAX_BREAKPOINTS) return XXWIDGETS_INVALID_ARGUMENT;
-        copy[n++] = (xxwidgets_die_signature_debug_breakpoint){v->displayed_name, line};
+        copy[n++] = (xxwidgets_die_signature_debug_breakpoint){v->displayed_name, line, NULL, 0};
     }
+    return xxwidgets_die_signature_debugger_set_breakpoints(v, copy, n);
+}
+/* Asks for the condition and ignore count of the breakpoint chosen in the
+ * list, or of the cursor line, which gets a breakpoint if it has none. */
+static xxwidgets_status edit_condition(xxwidgets_die_signature_debugger *v)
+{
+    xxwidgets_die_signature_debug_breakpoint copy[DEBUG_MAX_BREAKPOINTS];
+    xxwidgets_form_field fields[2] = {{0}};
+    char condition[1024], ignore[24], *end;
+    int selected = -1, accepted = 0;
+    size_t at, n = v->breakpoint_count, line = 0, column;
+    unsigned long long count;
+    xxwidgets_status r = xxwidgets_die_signature_edit_position(v->controls[XXWIDGETS_DIE_DEBUGGER_SOURCE], &line, &column);
+    if (r != XXWIDGETS_OK) return r;
+    if (n) memcpy(copy, v->breakpoints, n * sizeof(*copy));
+    for (at = 0; at < n; ++at)
+        if (copy[at].line == line && !strcmp(*copy[at].source_name ? copy[at].source_name : v->primary_name, v->displayed_name)) break;
+    if (at == n && xxwidgets_widget_has_focus(v->controls[XXWIDGETS_DIE_DEBUGGER_SOURCE]) != 1) {
+        (void)xxwidgets_widget_get_value(v->controls[XXWIDGETS_DIE_DEBUGGER_BREAKPOINTS], &selected);
+        if (selected >= 0 && (size_t)selected < n) at = (size_t)selected;
+    }
+    if (at == n) {
+        if (n == DEBUG_MAX_BREAKPOINTS) return XXWIDGETS_INVALID_ARGUMENT;
+        copy[n++] = (xxwidgets_die_signature_debug_breakpoint){v->displayed_name, line, NULL, 0};
+    }
+    snprintf(condition, sizeof(condition), "%s", copy[at].condition ? copy[at].condition : "");
+    snprintf(ignore, sizeof(ignore), "%zu", copy[at].ignore_count);
+    fields[0].label = XXW_TR(v->owner->app, "Pause when true (empty: always)");
+    fields[0].value = condition;
+    fields[0].capacity = sizeof(condition);
+    fields[1].label = XXW_TR(v->owner->app, "Hits to skip first");
+    fields[1].value = ignore;
+    fields[1].capacity = sizeof(ignore);
+    r = xxwidgets_form_dialog(v->owner, XXW_TR(v->owner->app, "Breakpoint condition"), fields, 2, &accepted);
+    if (r != XXWIDGETS_OK || !accepted) return r;
+    count = strtoull(ignore, &end, 10);
+    if (*end || ignore[0] == '-' || count > INT_MAX) return XXWIDGETS_INVALID_ARGUMENT;
+    copy[at].condition = condition;
+    copy[at].ignore_count = (size_t)count;
     return xxwidgets_die_signature_debugger_set_breakpoints(v, copy, n);
 }
 xxwidgets_status xxwidgets_die_signature_debugger_set_watches(xxwidgets_die_signature_debugger *v, const char *const *identifiers, size_t count)
@@ -597,6 +686,17 @@ xxwidgets_status xxwidgets_die_signature_debugger_handle_event(xxwidgets_die_sig
 {
     if (!v || !event) return XXWIDGETS_INVALID_ARGUMENT;
     if (v->refreshing) return XXWIDGETS_OK;
+    if (event->widget == v->controls[XXWIDGETS_DIE_DEBUGGER_EXCEPTIONS] && (event->type == XXWIDGETS_EVENT_CLICK || event->type == XXWIDGETS_EVENT_CHANGE)) {
+        int enabled = 1;
+        xxwidgets_status r = xxwidgets_widget_get_value(event->widget, &enabled);
+        return r == XXWIDGETS_OK ? xxwidgets_die_signature_debug_session_set_pause_on_exception(v->session, enabled) : r;
+    }
+    if (event->type == XXWIDGETS_EVENT_CLICK)
+        for (int i = XXWIDGETS_DIE_DEBUGGER_RUN_TO; i <= XXWIDGETS_DIE_DEBUGGER_EVALUATE; ++i)
+            if (event->widget == v->controls[i]) {
+                v->pending = i + 1;
+                return XXWIDGETS_OK;
+            }
     if (event->type == XXWIDGETS_EVENT_CLICK)
         for (int i = 0; i < 8; ++i)
             if (event->widget == v->controls[i]) {
@@ -634,7 +734,14 @@ xxwidgets_status xxwidgets_die_signature_debugger_process_pending(xxwidgets_die_
         r = xxwidgets_die_signature_debugger_command(v, commands[action - 2]);
     } else if (action == 7) r = xxwidgets_die_signature_debugger_toggle_breakpoint(v);
     else if (action == 8) r = xxwidgets_die_signature_debugger_set_breakpoints(v, NULL, 0);
-    else if (action == 100 && value >= 0) r = xxwidgets_die_signature_debug_session_select_frame(v->session, (size_t)value);
+    else if (action == XXWIDGETS_DIE_DEBUGGER_RUN_TO + 1) {
+        size_t line, column;
+        r = !v->source_available ? XXWIDGETS_UNAVAILABLE : xxwidgets_die_signature_edit_position(v->controls[XXWIDGETS_DIE_DEBUGGER_SOURCE], &line, &column);
+        if (r == XXWIDGETS_OK) r = xxwidgets_die_signature_debug_session_run_to(v->session, v->displayed_name, line);
+    } else if (action == XXWIDGETS_DIE_DEBUGGER_CONDITION + 1) r = edit_condition(v);
+    else if (action == XXWIDGETS_DIE_DEBUGGER_EVALUATE + 1) {
+        r = xxwidgets_die_signature_debug_session_evaluate(v->session, v->controls[XXWIDGETS_DIE_DEBUGGER_WATCH_INPUT]->text);
+    } else if (action == 100 && value >= 0) r = xxwidgets_die_signature_debug_session_select_frame(v->session, (size_t)value);
     else if (action == 101) {
         const char *names[DEBUG_MAX_WATCHES];
         const char *name = v->controls[XXWIDGETS_DIE_DEBUGGER_WATCH_INPUT]->text;
@@ -672,4 +779,187 @@ xxwidgets_status xxwidgets_die_signature_debugger_process_pending(xxwidgets_die_
         (void)notice(v, text);
     }
     return r;
+}
+
+struct xxwidgets_die_signature_debugger_state {
+    xxwidgets_die_signature_debug_breakpoint *breakpoints;
+    size_t breakpoint_count;
+    char **watches;
+    size_t watch_count;
+    int no_exceptions;
+};
+xxwidgets_status xxwidgets_die_signature_debugger_state_create(xxwidgets_die_signature_debugger_state **out)
+{
+    if (!out) return XXWIDGETS_INVALID_ARGUMENT;
+    *out = calloc(1, sizeof(**out));
+    return *out ? XXWIDGETS_OK : XXWIDGETS_OUT_OF_MEMORY;
+}
+void xxwidgets_die_signature_debugger_state_destroy(xxwidgets_die_signature_debugger_state *state)
+{
+    if (!state) return;
+    free_breakpoints(state->breakpoints, state->breakpoint_count);
+    free_watches(state->watches, state->watch_count);
+    free(state);
+}
+typedef struct debugger_dialog {
+    xxwidgets_widget *window, *close;
+    xxwidgets_die_signature_debugger *view;
+    int close_requested, relayout;
+} debugger_dialog;
+static void dialog_event(xxwidgets_app *app, const xxwidgets_event *event, void *user)
+{
+    static const int actions[] = {XXWIDGETS_DIE_DEBUGGER_CONTINUE,  XXWIDGETS_DIE_DEBUGGER_PAUSE,    XXWIDGETS_DIE_DEBUGGER_STOP,
+                                  XXWIDGETS_DIE_DEBUGGER_STEP_INTO, XXWIDGETS_DIE_DEBUGGER_STEP_OVER, XXWIDGETS_DIE_DEBUGGER_STEP_OUT,
+                                  XXWIDGETS_DIE_DEBUGGER_RUN_TO,    XXWIDGETS_DIE_DEBUGGER_TOGGLE_BREAKPOINT};
+    debugger_dialog *d = user;
+    (void)app;
+    if ((event->type == XXWIDGETS_EVENT_CLOSE && event->widget == d->window) || (event->type == XXWIDGETS_EVENT_CLICK && event->widget == d->close) ||
+        (event->type == XXWIDGETS_EVENT_SHORTCUT && event->value == 100)) {
+        d->close_requested = 1;
+        return;
+    }
+    if (event->type == XXWIDGETS_EVENT_RESIZE && event->widget == d->window) {
+        d->relayout = 1;
+        return;
+    }
+    if (!d->view) return;
+    if (event->type == XXWIDGETS_EVENT_SHORTCUT) {
+        xxwidgets_event click = {0};
+        if (event->value < 1 || (size_t)event->value > sizeof(actions) / sizeof(actions[0])) return;
+        click.type = XXWIDGETS_EVENT_CLICK;
+        click.widget = d->view->controls[actions[event->value - 1]];
+        if (click.widget->enabled) (void)xxwidgets_die_signature_debugger_handle_event(d->view, &click);
+        return;
+    }
+    (void)xxwidgets_die_signature_debugger_handle_event(d->view, event);
+}
+xxwidgets_status xxwidgets_die_signature_debugger_dialog(xxwidgets_widget *owner, const char *title, xxwidgets_die_signature_debug_session *session, const char *source,
+                                                         const char *source_name, xxwidgets_die_signature_debug_source_fn resolver, void *resolver_user,
+                                                         xxwidgets_die_signature_debugger_state *state)
+{
+    static const xxwidgets_shortcut shortcuts[] = {{"F5", 1},  {"F6", 2},        {"Shift+F5", 3}, {"F11", 4}, {"F10", 5},
+                                                   {"Shift+F11", 6}, {"Ctrl+F10", 7}, {"F9", 8},       {"Esc", 100}};
+    debugger_dialog d = {0};
+    xxwidgets_app *app;
+    xxwidgets_widget *focus = NULL, *widget, *previous_default, *previous_modal;
+    xxwidgets_event_fn previous_event;
+    void *previous_user;
+    xxwidgets_status status, cleanup;
+    int width = 130, height = 44, owner_enabled, disabled = 0, attached = 0;
+    if (!owner || owner->kind != XXWIDGETS_WINDOW || !title || !xxwidgets_valid_utf8(title) || !session || !source || !source_name) return XXWIDGETS_INVALID_ARGUMENT;
+    app = owner->app;
+    if (app->dispatch_depth || app->polling || app->syncing || app->quit || (app->modal_window && app->modal_window != owner)) return XXWIDGETS_BUSY;
+    if (xxwidgets_app_backend(app) == XXWIDGETS_BACKEND_TUI) {
+        int columns = 0, rows = 0;
+        /* This form needs all the terminal its windows are known to cover. */
+        for (widget = app->widgets; widget; widget = widget->next)
+            if (widget->kind == XXWIDGETS_WINDOW) {
+                if (widget->rect.x + widget->rect.width > columns) columns = widget->rect.x + widget->rect.width;
+                if (widget->rect.y + widget->rect.height > rows) rows = widget->rect.y + widget->rect.height;
+            }
+        if (columns < 102 || rows < 36) return XXWIDGETS_UNAVAILABLE;
+        width = columns;
+        height = rows;
+    }
+    previous_event = app->on_event;
+    previous_user = app->user_data;
+    previous_default = app->modal_default;
+    previous_modal = app->modal_window;
+    owner_enabled = owner->enabled;
+    for (widget = app->widgets; widget; widget = widget->next)
+        if (widget->parent == owner && xxwidgets_widget_has_focus(widget) == 1) focus = widget;
+    app->on_event = dialog_event;
+    app->user_data = &d;
+    app->modal_default = NULL;
+    status = xxwidgets_widget_create(
+        app, NULL, XXWIDGETS_WINDOW, title,
+        xxwidgets_app_backend(app) == XXWIDGETS_BACKEND_TUI ? (xxwidgets_rect){0, 0, width, height} : (xxwidgets_rect){owner->rect.x + 2, owner->rect.y + 1, width, height},
+        &d.window);
+    if (status != XXWIDGETS_OK) goto finish;
+    app->modal_window = d.window;
+    status = xxwidgets_window_set_minimum_size(d.window, 102, 36);
+    if (status == XXWIDGETS_OK)
+        status = xxwidgets_widget_create(app, d.window, XXWIDGETS_BUTTON, XXW_TR(app, "Close"), (xxwidgets_rect){width - 13, height - 3, 12, 2}, &d.close);
+    if (status == XXWIDGETS_OK) status = xxwidgets_die_signature_debugger_create(d.window, (xxwidgets_rect){1, 1, width - 2, height - 4}, session, &d.view);
+    if (status == XXWIDGETS_OK) status = xxwidgets_die_signature_debugger_set_source_resolver(d.view, resolver, resolver_user);
+    if (status == XXWIDGETS_OK) status = xxwidgets_die_signature_debugger_set_source(d.view, source, source_name);
+    if (status == XXWIDGETS_OK && state) {
+        status = xxwidgets_die_signature_debugger_set_breakpoints(d.view, state->breakpoints, state->breakpoint_count);
+        if (status == XXWIDGETS_OK) status = xxwidgets_die_signature_debugger_set_watches(d.view, (const char *const *)state->watches, state->watch_count);
+        if (status == XXWIDGETS_OK && state->no_exceptions) {
+            status = xxwidgets_widget_set_value(d.view->controls[XXWIDGETS_DIE_DEBUGGER_EXCEPTIONS], 0);
+            if (status == XXWIDGETS_OK) status = xxwidgets_die_signature_debug_session_set_pause_on_exception(session, 0);
+        }
+    }
+    if (status == XXWIDGETS_OK) status = xxwidgets_window_set_shortcuts(d.window, shortcuts, sizeof(shortcuts) / sizeof(shortcuts[0]));
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(owner, 0);
+    if (status != XXWIDGETS_OK) goto finish;
+    disabled = 1;
+    status = xxwidgets_window_set_modality(d.window, owner, XXWIDGETS_WINDOW_MODAL);
+    if (status != XXWIDGETS_OK) goto finish;
+    attached = 1;
+    status = xxwidgets_widget_focus(d.view->controls[XXWIDGETS_DIE_DEBUGGER_SOURCE]);
+    if (status == XXWIDGETS_OK) status = xxwidgets_die_signature_debugger_run(d.view, 1);
+    while (status == XXWIDGETS_OK && !d.close_requested && !app->quit) {
+        status = xxwidgets_app_poll(app, 30);
+        if (status != XXWIDGETS_OK || app->quit) break;
+        if (d.relayout) {
+            xxwidgets_rect b;
+            d.relayout = 0;
+            if (xxwidgets_widget_get_rect(d.window, &b) == XXWIDGETS_OK && b.width >= 102 && b.height >= 36) {
+                (void)xxwidgets_die_signature_debugger_set_rect(d.view, (xxwidgets_rect){1, 1, b.width - 2, b.height - 4});
+                (void)xxwidgets_widget_set_rect(d.close, (xxwidgets_rect){b.width - 13, b.height - 3, 12, 2});
+            }
+        }
+        /* A refused action says so in the status line. */
+        (void)xxwidgets_die_signature_debugger_process_pending(d.view);
+    }
+finish:
+    /* Wait for the program to end, but keep the window alive: a native call
+     * may take a while to notice. */
+    if (xxwidgets_die_signature_debug_session_command(session, XXWIDGETS_DIE_DEBUG_STOP) == XXWIDGETS_OK) {
+        for (;;) {
+            xxwidgets_die_signature_debug_snapshot snap = {0};
+            int running = xxwidgets_die_signature_debug_session_snapshot(session, &snap) == XXWIDGETS_OK && active(snap.state);
+            xxwidgets_die_signature_debug_snapshot_free(&snap);
+            if (!running) break;
+            if (app->quit || xxwidgets_app_poll(app, 10) != XXWIDGETS_OK) break;
+        }
+    }
+    if (state && d.view && status == XXWIDGETS_OK) {
+        int enabled = 1;
+        free_breakpoints(state->breakpoints, state->breakpoint_count);
+        free_watches(state->watches, state->watch_count);
+        state->breakpoints = d.view->breakpoints;
+        state->breakpoint_count = d.view->breakpoint_count;
+        state->watches = d.view->watches;
+        state->watch_count = d.view->watch_count;
+        d.view->breakpoints = NULL;
+        d.view->watches = NULL;
+        d.view->breakpoint_count = d.view->watch_count = 0;
+        (void)xxwidgets_widget_get_value(d.view->controls[XXWIDGETS_DIE_DEBUGGER_EXCEPTIONS], &enabled);
+        state->no_exceptions = !enabled;
+    }
+    if (disabled) {
+        cleanup = xxwidgets_widget_set_enabled(owner, owner_enabled);
+        if (status == XXWIDGETS_OK) status = cleanup;
+    }
+    if (attached) {
+        cleanup = xxwidgets_window_set_modality(d.window, NULL, XXWIDGETS_MODELESS);
+        if (status == XXWIDGETS_OK) status = cleanup;
+    }
+    if (d.view) {
+        cleanup = xxwidgets_die_signature_debugger_destroy(d.view);
+        if (status == XXWIDGETS_OK) status = cleanup;
+    }
+    if (d.window) {
+        cleanup = xxwidgets_widget_destroy(d.window);
+        if (status == XXWIDGETS_OK) status = cleanup;
+    }
+    app->modal_window = previous_modal;
+    app->modal_default = previous_default;
+    app->on_event = previous_event;
+    app->user_data = previous_user;
+    if (focus) (void)xxwidgets_widget_focus(focus);
+    return status;
 }

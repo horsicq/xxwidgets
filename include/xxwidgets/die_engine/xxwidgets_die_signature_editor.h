@@ -23,6 +23,7 @@ typedef enum xxwidgets_die_signature_editor_control_id {
     XXWIDGETS_DIE_EDITOR_CLEAR_RESULT,
     XXWIDGETS_DIE_EDITOR_RESULT,
     XXWIDGETS_DIE_EDITOR_STATUS,
+    XXWIDGETS_DIE_EDITOR_DEBUG,
     XXWIDGETS_DIE_EDITOR_CONTROL_COUNT
 } xxwidgets_die_signature_editor_control_id;
 
@@ -32,6 +33,11 @@ typedef enum xxwidgets_die_signature_editor_control_id {
  * Runs outside input dispatch; do not pump events or destroy the editor here.
  * Engine/database ownership, target input and cancellation belong to the app. */
 typedef xxwidgets_status (*xxwidgets_die_signature_editor_run_fn)(const char *source, const char *path, char **result, void *user_data);
+
+/* Optional debugger: opens over owner (the editor's window) and returns when
+ * closed, as xxwidgets_die_signature_debugger_dialog does. source/path are
+ * borrowed. Runs outside input dispatch. UNAVAILABLE reads as "no room". */
+typedef xxwidgets_status (*xxwidgets_die_signature_editor_debug_fn)(xxwidgets_widget *owner, const char *source, const char *path, void *user_data);
 
 /* Embedded form, minimum 72 x 22 text cells. All calls belong to the owner's
  * UI thread. Children belong to a WINDOW owner: destroy this form before the
@@ -74,6 +80,9 @@ XXWIDGETS_API xxwidgets_status xxwidgets_die_signature_editor_set_result(xxwidge
 XXWIDGETS_API xxwidgets_status xxwidgets_die_signature_editor_clear_result(xxwidgets_die_signature_editor *editor);
 XXWIDGETS_API xxwidgets_status xxwidgets_die_signature_editor_set_run_callback(xxwidgets_die_signature_editor *editor, xxwidgets_die_signature_editor_run_fn callback,
                                                                                void *user_data);
+/* The Debug button is hidden while no debugger is installed. */
+XXWIDGETS_API xxwidgets_status xxwidgets_die_signature_editor_set_debug_callback(xxwidgets_die_signature_editor *editor, xxwidgets_die_signature_editor_debug_fn callback,
+                                                                                 void *user_data);
 XXWIDGETS_API xxwidgets_status xxwidgets_die_signature_editor_run(xxwidgets_die_signature_editor *editor);
 
 /* Host calls handle_event from its event callback; it updates nonmodal state
@@ -105,6 +114,11 @@ typedef xxwidgets_status (*xxwidgets_die_signature_load_fn)(size_t index, char *
  * shows the selected signature alone. Otherwise as the editor dialog. */
 XXWIDGETS_API xxwidgets_status xxwidgets_die_signatures_dialog(xxwidgets_widget *owner, const char *title, const char *const *names, size_t count, size_t selected,
                                                                xxwidgets_die_signature_load_fn load, xxwidgets_die_signature_editor_run_fn run, void *user_data);
+
+/* The same window with a Debug button beside Run; debug gets user_data too. */
+XXWIDGETS_API xxwidgets_status xxwidgets_die_signatures_dialog_debug(xxwidgets_widget *owner, const char *title, const char *const *names, size_t count, size_t selected,
+                                                                     xxwidgets_die_signature_load_fn load, xxwidgets_die_signature_editor_run_fn run,
+                                                                     xxwidgets_die_signature_editor_debug_fn debug, void *user_data);
 
 #ifdef __cplusplus
 }

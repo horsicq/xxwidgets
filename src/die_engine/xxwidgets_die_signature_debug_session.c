@@ -14,11 +14,19 @@
 #define DEBUG_MAX_BREAKPOINTS 4096u
 #define DEBUG_MAX_VALUE_TEXT 4096u
 #define DEBUG_MAX_LOG (1024u * 1024u)
+#define DEBUG_MAX_EXPRESSION 8192u
+#define DEBUG_PREVIEW_ITEMS 12u
+#define DEBUG_POSITIONS 256
 
 typedef struct debug_breakpoint {
-    char *source_name;
-    size_t line;
+    char *source_name, *condition;
+    size_t line, ignore_count, hits;
 } debug_breakpoint;
+/* Where a frame depth last was, to tell entering a line from moving along it. */
+typedef struct debug_position {
+    const char *source;
+    int line, column;
+} debug_position;
 struct xxwidgets_die_signature_debug_session {
     xx_mutex_t *mutex;
     xx_cond_t *cond;
@@ -33,6 +41,10 @@ struct xxwidgets_die_signature_debug_session {
     int step; /* 0 continue, 1 into, 2 over, 3 out. */
     int step_depth;
     size_t selected_frame;
+    char *evaluate, *run_to_source; /* pending expression; run_to_line's source */
+    size_t run_to_line;
+    debug_position positions[DEBUG_POSITIONS]; /* worker only */
+    int position_count;
     xxwidgets_die_signature_debug_snapshot view;
 };
 
@@ -114,6 +126,11 @@ static char *debug_display_text(const char *text, size_t limit, int *truncated)
     if (i < n && truncated) *truncated = 1;
     out[used] = 0;
     return out;
+}
+static void debug_free_breakpoint(debug_breakpoint *point)
+{
+    free(point->source_name);
+    free(point->condition);
 }
 static int debug_active(xxwidgets_die_signature_debug_state state)
 {
@@ -218,6 +235,48 @@ static char *debug_value_text(JSVal value, int *truncated)
         return out;
     }
 }
+/* Objects list their first members, one level deep and without conversions. */
+static char *debug_describe(JSCtx *ctx, JSVal value, int *truncated)
+{
+    size_t i, count, used = 0;
+    char *out;
+    int array;
+    if (value.tag != JT_OBJ || js_is_callable(value)) return debug_value_text(value, truncated);
+    out = (char *)malloc(DEBUG_MAX_VALUE_TEXT + 1);
+    if (!out) return NULL;
+    array = js_is_array(value);
+    count = js_debug_property_count(ctx, value);
+    out[used++] = array ? '[' : '{';
+    for (i = 0; i < count; ++i) {
+        char name[128], *text;
+        size_t name_size, text_size;
+        JSVal item;
+        if (i == DEBUG_PREVIEW_ITEMS) break;
+        if (!js_debug_property(ctx, value, i, name, sizeof(name), &item)) break;
+        text = debug_value_text(item, truncated);
+        js_release(ctx, item);
+        if (!text) {
+            free(out);
+            return NULL;
+        }
+        if (array && name[0] >= '0' && name[0] <= '9') name[0] = 0;
+        name_size = strlen(name);
+        text_size = strlen(text);
+        if (used + name_size + text_size + 32 > DEBUG_MAX_VALUE_TEXT) {
+            free(text);
+            break;
+        }
+        if (i) used += (size_t)sprintf(out + used, ", ");
+        if (name_size) used += (size_t)sprintf(out + used, "%s: ", name);
+        memcpy(out + used, text, text_size);
+        used += text_size;
+        free(text);
+    }
+    if (i < count) used += (size_t)snprintf(out + used, 32, "%s...", i ? ", " : "");
+    out[used++] = array ? ']' : '}';
+    out[used] = 0;
+    return out;
+}
 static int debug_identifier(const char *name)
 {
     const unsigned char *p = (const unsigned char *)name;
@@ -226,21 +285,29 @@ static int debug_identifier(const char *name)
         if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_' || *p == '$')) return 0;
     return 1;
 }
-static int debug_capture(xxwidgets_die_signature_debug_session *s, JSCtx *ctx, const JSDebugEvent *event)
+/* Names are read as they are; anything else runs in the frame. */
+static char *debug_watch_text(JSCtx *ctx, size_t frame, const char *expression, int *available, int *truncated)
+{
+    JSVal value = js_undefined();
+    char *error = NULL, *text;
+    if (debug_identifier(expression)) *available = js_debug_lookup(ctx, frame, expression, &value);
+    else *available = js_debug_evaluate(ctx, frame, expression, &value, &error);
+    text = *available ? debug_describe(ctx, value, truncated) : error ? debug_display_text(error, DEBUG_MAX_VALUE_TEXT, truncated) : debug_copy("");
+    js_release(ctx, value);
+    js_debug_free_text(error);
+    return text;
+}
+/* Fills the inspection part of an empty v. Runs without the lock, as watches
+ * may call into the program's native functions, which log and poll. */
+static int debug_capture(JSCtx *ctx, const JSDebugEvent *event, size_t selected, char *const *watches, size_t watch_count, xxwidgets_die_signature_debug_snapshot *v)
 {
     size_t i, count;
-    xxwidgets_die_signature_debug_snapshot *v = &s->view;
-    debug_clear_inspection(v);
     v->source_name = debug_copy(event->pSourceName);
     v->function_name = debug_copy(event->pFunctionName);
     if (!v->source_name || !v->function_name) return 0;
     v->line = event->nLine > 0 ? (size_t)event->nLine : 0;
     v->column = event->nColumn > 0 ? (size_t)event->nColumn : 0;
     v->exception = event->type == JS_DEBUG_EXCEPTION;
-    if (!v->exception) {
-        free(v->error);
-        v->error = NULL;
-    }
     count = js_debug_frame_count(ctx);
     if (count > DEBUG_MAX_FRAMES) {
         count = DEBUG_MAX_FRAMES;
@@ -261,9 +328,19 @@ static int debug_capture(xxwidgets_die_signature_debug_session *s, JSCtx *ctx, c
             if (!v->frames[i].source_name || !v->frames[i].function_name) return 0;
         }
     }
-    if (s->selected_frame >= count) s->selected_frame = 0;
-    v->selected_frame = s->selected_frame;
-    count = js_debug_local_count(ctx, s->selected_frame);
+    v->selected_frame = selected < count ? selected : 0;
+    selected = v->selected_frame;
+    if (watch_count) {
+        v->watches = (xxwidgets_die_signature_debug_value *)calloc(watch_count, sizeof(*v->watches));
+        if (!v->watches) return 0;
+        v->watch_count = watch_count;
+        for (i = 0; i < watch_count; ++i) {
+            v->watches[i].name = debug_copy(watches[i]);
+            v->watches[i].value = debug_watch_text(ctx, selected, watches[i], &v->watches[i].available, &v->truncated);
+            if (!v->watches[i].name || !v->watches[i].value) return 0;
+        }
+    }
+    count = js_debug_local_count(ctx, selected);
     if (count > DEBUG_MAX_VALUES) {
         count = DEBUG_MAX_VALUES;
         v->truncated = 1;
@@ -275,42 +352,94 @@ static int debug_capture(xxwidgets_die_signature_debug_session *s, JSCtx *ctx, c
         for (i = 0; i < count; ++i) {
             const char *name = "";
             JSVal value = js_undefined();
-            int found = js_debug_local(ctx, s->selected_frame, i, &name, &value);
+            int found = js_debug_local(ctx, selected, i, &name, &value);
             v->locals[i].name = debug_copy(name);
             v->locals[i].available = found;
-            v->locals[i].value = found ? debug_value_text(value, &v->truncated) : debug_copy("<unavailable>");
+            v->locals[i].value = found ? debug_describe(ctx, value, &v->truncated) : debug_copy("");
             if (found) js_release(ctx, value);
             if (!v->locals[i].name || !v->locals[i].value) return 0;
         }
     }
-    count = s->watch_count;
-    if (count) {
-        v->watches = (xxwidgets_die_signature_debug_value *)calloc(count, sizeof(*v->watches));
-        if (!v->watches) return 0;
-        v->watch_count = count;
-        for (i = 0; i < count; ++i) {
-            JSVal value = js_undefined();
-            int found = js_debug_lookup(ctx, s->selected_frame, s->watches[i], &value);
-            v->watches[i].name = debug_copy(s->watches[i]);
-            v->watches[i].available = found;
-            v->watches[i].value = found ? debug_value_text(value, &v->truncated) : debug_copy("<unavailable>");
-            if (found) js_release(ctx, value);
-            if (!v->watches[i].name || !v->watches[i].value) return 0;
-        }
-    }
     if (v->exception) {
-        char *error = debug_display_text(js_error(ctx), DEBUG_MAX_LOG, &v->truncated);
-        if (!error) return 0;
-        free(v->error);
-        v->error = error;
+        v->error = debug_display_text(js_error(ctx), DEBUG_MAX_LOG, &v->truncated);
+        if (!v->error) return 0;
     }
     return 1;
+}
+static void debug_evaluate(xxwidgets_die_signature_debug_session *s, JSCtx *ctx, size_t frame, const char *expression)
+{
+    JSVal value = js_undefined();
+    char *error = NULL, *text;
+    int ok = js_debug_evaluate(ctx, frame, expression, &value, &error);
+    text = ok ? debug_describe(ctx, value, NULL) : debug_copy(error);
+    js_release(ctx, value);
+    js_debug_free_text(error);
+    xxwidgets_die_signature_debug_session_log(s, "> ");
+    xxwidgets_die_signature_debug_session_log(s, expression);
+    xxwidgets_die_signature_debug_session_log(s, ok ? "\n" : "\nError: ");
+    xxwidgets_die_signature_debug_session_log(s, text ? text : "Out of memory");
+    xxwidgets_die_signature_debug_session_log(s, "\n");
+    free(text);
+}
+/* Whether the statement starts its line for this activation: a breakpoint
+ * counts once per pass, however many statements the line holds. */
+static int debug_enters_line(xxwidgets_die_signature_debug_session *s, const JSDebugEvent *event)
+{
+    int depth = event->nDepth, enters = 1;
+    debug_position *p;
+    if (depth < 0 || depth >= DEBUG_POSITIONS) return 1;
+    p = &s->positions[depth];
+    if (depth < s->position_count) enters = !(p->line == event->nLine && event->nColumn > p->column && p->source == event->pSourceName);
+    else
+        while (s->position_count < depth) s->positions[s->position_count++].line = 0;
+    s->position_count = depth + 1;
+    p->source = event->pSourceName;
+    p->line = event->nLine;
+    p->column = event->nColumn;
+    return enters;
+}
+/* Locked on entry and exit; evaluating a condition releases the lock. */
+static int debug_at_breakpoint(xxwidgets_die_signature_debug_session *s, JSCtx *ctx, const JSDebugEvent *event)
+{
+    const char *source = event->pSourceName ? event->pSourceName : "";
+    size_t i;
+    if (event->nLine <= 0) return 0;
+    if (s->run_to_line == (size_t)event->nLine && !strcmp(s->run_to_source && *s->run_to_source ? s->run_to_source : s->source_name, source)) return 1;
+    for (i = 0; i < s->breakpoint_count; ++i) {
+        debug_breakpoint *point = &s->breakpoints[i];
+        char *condition;
+        size_t line = point->line;
+        int hit = 1;
+        if ((size_t)event->nLine != line || strcmp(*point->source_name ? point->source_name : s->source_name, source)) continue;
+        if (*point->condition) {
+            JSVal value = js_undefined();
+            char *error = NULL;
+            condition = debug_copy(point->condition);
+            if (!condition) return 1;
+            xx_mutex_unlock(s->mutex);
+            if (js_debug_evaluate(ctx, 0, condition, &value, &error)) hit = js_to_bool(ctx, value);
+            else {
+                xxwidgets_die_signature_debug_session_log(s, "Breakpoint condition: ");
+                xxwidgets_die_signature_debug_session_log(s, error ? error : "Error");
+                xxwidgets_die_signature_debug_session_log(s, "\n");
+            }
+            js_release(ctx, value);
+            js_debug_free_text(error);
+            free(condition);
+            xx_mutex_lock(s->mutex);
+            /* The list may have been replaced meanwhile. */
+            if (i >= s->breakpoint_count || s->breakpoints[i].line != line) return hit;
+            point = &s->breakpoints[i];
+        }
+        if (hit && ++point->hits > point->ignore_count) return 1;
+    }
+    return 0;
 }
 static int debug_hook(JSCtx *ctx, const JSDebugEvent *event, void *user)
 {
     xxwidgets_die_signature_debug_session *s = (xxwidgets_die_signature_debug_session *)user;
-    size_t i;
-    int pause;
+    int pause, enters = 1, first = 1;
+    if (event->type == JS_DEBUG_STATEMENT) enters = debug_enters_line(s, event);
     xx_mutex_lock(s->mutex);
     if (s->cancel) {
         xx_mutex_unlock(s->mutex);
@@ -318,30 +447,56 @@ static int debug_hook(JSCtx *ctx, const JSDebugEvent *event, void *user)
     }
     pause = s->pause_requested || event->type == JS_DEBUG_DEBUGGER || (event->type == JS_DEBUG_EXCEPTION && s->config.pause_on_exception);
     if (s->step == 1 || (s->step == 2 && event->nDepth <= s->step_depth) || (s->step == 3 && event->nDepth < s->step_depth)) pause = 1;
-    for (i = 0; !pause && i < s->breakpoint_count; ++i) {
-        const char *name = *s->breakpoints[i].source_name ? s->breakpoints[i].source_name : s->source_name;
-        if (event->nLine > 0 && (size_t)event->nLine == s->breakpoints[i].line && !strcmp(name, event->pSourceName ? event->pSourceName : "")) pause = 1;
-    }
-    if (!pause) {
+    /* Always asked, so that hits are counted while stepping too. */
+    if (enters && event->type == JS_DEBUG_STATEMENT && (s->breakpoint_count || s->run_to_line) && debug_at_breakpoint(s, ctx, event)) pause = 1;
+    if (!pause || s->cancel) {
+        pause = !s->cancel;
         xx_mutex_unlock(s->mutex);
-        return 1;
+        return pause;
     }
     s->pause_requested = 0;
     s->step = 0;
-    s->view.state = XXWIDGETS_DIE_DEBUG_PAUSED;
+    s->run_to_line = 0;
     s->step_depth = event->nDepth;
     s->selected_frame = 0;
-    s->refresh_requested = 1;
-    while (!s->cancel && s->view.state == XXWIDGETS_DIE_DEBUG_PAUSED) {
-        if (s->refresh_requested) {
+    while (!s->cancel && (first || s->view.state == XXWIDGETS_DIE_DEBUG_PAUSED)) {
+        if (first || s->refresh_requested || s->evaluate) {
+            xxwidgets_die_signature_debug_snapshot next;
+            size_t i, selected = s->selected_frame, count = s->watch_count;
+            char *expression = s->evaluate, **watches = count ? (char **)calloc(count, sizeof(*watches)) : NULL;
+            int ok = !count || watches;
             s->refresh_requested = 0;
-            if (!debug_capture(s, ctx, event)) {
+            s->evaluate = NULL;
+            for (i = 0; ok && i < count; ++i)
+                if (!(watches[i] = debug_copy(s->watches[i]))) ok = 0;
+            memset(&next, 0, sizeof(next));
+            xx_mutex_unlock(s->mutex);
+            if (expression) debug_evaluate(s, ctx, selected, expression);
+            free(expression);
+            if (ok) ok = debug_capture(ctx, event, selected, watches, count, &next);
+            for (i = 0; watches && i < count; ++i) free(watches[i]);
+            free(watches);
+            xx_mutex_lock(s->mutex);
+            if (!ok) {
+                xxwidgets_die_signature_debug_snapshot_free(&next);
                 free(s->view.error);
                 s->view.error = debug_copy("Cannot allocate debugger snapshot");
                 s->cancel = 1;
                 break;
             }
-            ++s->view.revision;
+            /* The log and result stay; the rest is what was just read. */
+            debug_clear_inspection(&s->view);
+            free(s->view.error);
+            next.log = s->view.log;
+            next.result = s->view.result;
+            next.revision = s->view.revision + 1;
+            next.truncated |= s->view.truncated;
+            /* The first capture shows the pause; a later one must not undo a
+             * command that came in while it ran. */
+            next.state = first && !s->cancel ? XXWIDGETS_DIE_DEBUG_PAUSED : s->view.state;
+            s->view = next;
+            first = 0;
+            continue;
         }
         if (xx_cond_wait(s->cond, s->mutex, XX_WAIT_INFINITE) == XX_WAIT_ERROR) {
             s->cancel = 1;
@@ -470,13 +625,15 @@ void xxwidgets_die_signature_debug_session_destroy(xxwidgets_die_signature_debug
         xx_mutex_unlock(s->mutex);
     }
     if (s->thread) xx_thread_join(s->thread, NULL);
-    for (i = 0; i < s->breakpoint_count; ++i) free(s->breakpoints[i].source_name);
+    for (i = 0; i < s->breakpoint_count; ++i) debug_free_breakpoint(&s->breakpoints[i]);
     for (i = 0; i < s->watch_count; ++i) free(s->watches[i]);
     free(s->breakpoints);
     free(s->watches);
     free(s->source);
     free(s->source_name);
     free(s->entry_function);
+    free(s->evaluate);
+    free(s->run_to_source);
     xxwidgets_die_signature_debug_snapshot_free(&s->view);
     if (s->cond) xx_cond_destroy(s->cond);
     if (s->mutex) xx_mutex_destroy(s->mutex);
@@ -542,23 +699,93 @@ xxwidgets_status xxwidgets_die_signature_debug_session_set_breakpoints(xxwidgets
     for (i = 0; i < count; ++i) {
         if (!points[i].line || points[i].line > INT_MAX) break;
         copy[i].line = points[i].line;
+        copy[i].ignore_count = points[i].ignore_count;
         copy[i].source_name = debug_copy(points[i].source_name);
-        if (!copy[i].source_name) break;
+        copy[i].condition = debug_copy(points[i].condition);
+        if (!copy[i].source_name || !copy[i].condition) break;
     }
     if (i != count) {
         size_t j;
-        for (j = 0; j < i; ++j) free(copy[j].source_name);
+        for (j = 0; j < count; ++j) debug_free_breakpoint(&copy[j]);
         free(copy);
         return points[i].line && points[i].line <= INT_MAX ? XXWIDGETS_OUT_OF_MEMORY : XXWIDGETS_INVALID_ARGUMENT;
     }
     xx_mutex_lock(s->mutex);
-    for (i = 0; i < s->breakpoint_count; ++i) free(s->breakpoints[i].source_name);
+    /* A breakpoint that stays keeps its hits of this run. */
+    for (i = 0; i < count; ++i) {
+        size_t j;
+        for (j = 0; j < s->breakpoint_count; ++j)
+            if (copy[i].line == s->breakpoints[j].line && !strcmp(copy[i].source_name, s->breakpoints[j].source_name)) copy[i].hits = s->breakpoints[j].hits;
+    }
+    for (i = 0; i < s->breakpoint_count; ++i) debug_free_breakpoint(&s->breakpoints[i]);
     free(s->breakpoints);
     s->breakpoints = copy;
     s->breakpoint_count = count;
     ++s->view.revision;
     xx_mutex_unlock(s->mutex);
     return XXWIDGETS_OK;
+}
+static int debug_expression(const char *text, size_t limit)
+{
+    size_t n = text ? strlen(text) : 0;
+    return n && n <= limit && strspn(text, " \t\r\n") != n && !strpbrk(text, "\r\n");
+}
+xxwidgets_status xxwidgets_die_signature_debug_session_evaluate(xxwidgets_die_signature_debug_session *s, const char *expression)
+{
+    char *copy;
+    if (!s || !debug_expression(expression, DEBUG_MAX_EXPRESSION)) return XXWIDGETS_INVALID_ARGUMENT;
+    copy = debug_copy(expression);
+    if (!copy) return XXWIDGETS_OUT_OF_MEMORY;
+    xx_mutex_lock(s->mutex);
+    if (s->view.state != XXWIDGETS_DIE_DEBUG_PAUSED || s->evaluate) {
+        xx_mutex_unlock(s->mutex);
+        free(copy);
+        return XXWIDGETS_BUSY;
+    }
+    s->evaluate = copy;
+    xx_cond_broadcast(s->cond);
+    xx_mutex_unlock(s->mutex);
+    return XXWIDGETS_OK;
+}
+xxwidgets_status xxwidgets_die_signature_debug_session_set_pause_on_exception(xxwidgets_die_signature_debug_session *s, int enabled)
+{
+    if (!s) return XXWIDGETS_INVALID_ARGUMENT;
+    xx_mutex_lock(s->mutex);
+    s->config.pause_on_exception = !!enabled;
+    xx_mutex_unlock(s->mutex);
+    return XXWIDGETS_OK;
+}
+xxwidgets_status xxwidgets_die_signature_debug_session_run_to(xxwidgets_die_signature_debug_session *s, const char *name, size_t line)
+{
+    char *copy;
+    if (!s || !line || line > INT_MAX) return XXWIDGETS_INVALID_ARGUMENT;
+    copy = debug_copy(name);
+    if (!copy) return XXWIDGETS_OUT_OF_MEMORY;
+    xx_mutex_lock(s->mutex);
+    if (s->view.state != XXWIDGETS_DIE_DEBUG_PAUSED) {
+        xx_mutex_unlock(s->mutex);
+        free(copy);
+        return XXWIDGETS_BUSY;
+    }
+    free(s->run_to_source);
+    s->run_to_source = copy;
+    s->run_to_line = line;
+    s->step = 0;
+    s->pause_requested = 0;
+    s->view.state = XXWIDGETS_DIE_DEBUG_RUNNING;
+    ++s->view.revision;
+    xx_cond_broadcast(s->cond);
+    xx_mutex_unlock(s->mutex);
+    return XXWIDGETS_OK;
+}
+size_t xxwidgets_die_signature_debug_session_breakpoint_hits(xxwidgets_die_signature_debug_session *s, size_t index)
+{
+    size_t hits;
+    if (!s) return 0;
+    xx_mutex_lock(s->mutex);
+    hits = index < s->breakpoint_count ? s->breakpoints[index].hits : 0;
+    xx_mutex_unlock(s->mutex);
+    return hits;
 }
 xxwidgets_status xxwidgets_die_signature_debug_session_set_watches(xxwidgets_die_signature_debug_session *s, const char *const *names, size_t count)
 {
@@ -570,7 +797,7 @@ xxwidgets_status xxwidgets_die_signature_debug_session_set_watches(xxwidgets_die
         if (!copy) return XXWIDGETS_OUT_OF_MEMORY;
     }
     for (i = 0; i < count; ++i) {
-        if (!debug_identifier(names[i]) || strlen(names[i]) > 1024) break;
+        if (!debug_expression(names[i], 1024)) break;
         copy[i] = debug_copy(names[i]);
         if (!copy[i]) break;
     }
@@ -578,7 +805,7 @@ xxwidgets_status xxwidgets_die_signature_debug_session_set_watches(xxwidgets_die
         size_t j;
         for (j = 0; j < i; ++j) free(copy[j]);
         free(copy);
-        return debug_identifier(names[i]) && strlen(names[i]) <= 1024 ? XXWIDGETS_OUT_OF_MEMORY : XXWIDGETS_INVALID_ARGUMENT;
+        return debug_expression(names[i], 1024) ? XXWIDGETS_OUT_OF_MEMORY : XXWIDGETS_INVALID_ARGUMENT;
     }
     xx_mutex_lock(s->mutex);
     for (i = 0; i < s->watch_count; ++i) free(s->watches[i]);
@@ -636,6 +863,11 @@ xxwidgets_status xxwidgets_die_signature_debug_session_start(xxwidgets_die_signa
     s->step = 0;
     s->step_depth = 0;
     s->selected_frame = 0;
+    s->run_to_line = 0;
+    s->position_count = 0;
+    free(s->evaluate);
+    s->evaluate = NULL;
+    for (size_t i = 0; i < s->breakpoint_count; ++i) s->breakpoints[i].hits = 0;
     s->view.state = XXWIDGETS_DIE_DEBUG_RUNNING;
     /* Worker takes this same mutex before publishing inspection/state. */
     s->thread = xx_thread_create(debug_worker, s);

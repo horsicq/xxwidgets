@@ -11,7 +11,7 @@
 
 typedef struct form_modal {
     xxwidgets_app *app;
-    xxwidgets_widget *owner, *window, *ok, *cancel, *list, *focus, *previous_default, *plot;
+    xxwidgets_widget *owner, *window, *ok, *cancel, *list, *focus, *previous_default, *plot, *previous_modal;
     xxwidgets_event_fn previous_event;
     void *previous_user;
     int done, pending, enabled, disabled, attached;
@@ -104,8 +104,9 @@ static xxwidgets_status modal_begin(form_modal *modal, xxwidgets_widget *owner, 
 {
     xxwidgets_widget *widget;
     xxwidgets_app *app = owner->app;
-    if (app->dispatch_depth || app->polling || app->syncing || app->modal_window || app->quit) return XXWIDGETS_BUSY;
+    if (app->dispatch_depth || app->polling || app->syncing || (app->modal_window && app->modal_window != owner) || app->quit) return XXWIDGETS_BUSY;
     modal->app = app;
+    modal->previous_modal = app->modal_window;
     modal->owner = owner;
     modal->enabled = owner->enabled;
     modal->previous_event = app->on_event;
@@ -156,7 +157,7 @@ static xxwidgets_status modal_finish(form_modal *modal, xxwidgets_status status)
         cleanup = xxwidgets_widget_destroy(modal->window);
         if (status == XXWIDGETS_OK) status = cleanup;
     }
-    modal->app->modal_window = NULL;
+    modal->app->modal_window = modal->previous_modal;
     modal->app->modal_default = modal->previous_default;
     modal->app->on_event = modal->previous_event;
     modal->app->user_data = modal->previous_user;

@@ -30,6 +30,10 @@ typedef enum xxwidgets_die_signature_debugger_control_id {
     XXWIDGETS_DIE_DEBUGGER_BREAKPOINTS,
     XXWIDGETS_DIE_DEBUGGER_OUTPUT,
     XXWIDGETS_DIE_DEBUGGER_STATUS,
+    XXWIDGETS_DIE_DEBUGGER_RUN_TO,     /* to the cursor line */
+    XXWIDGETS_DIE_DEBUGGER_CONDITION,  /* of the listed breakpoint, else the cursor line's */
+    XXWIDGETS_DIE_DEBUGGER_EVALUATE,   /* the expression field, in the selected frame */
+    XXWIDGETS_DIE_DEBUGGER_EXCEPTIONS, /* check box: pause on exceptions */
     XXWIDGETS_DIE_DEBUGGER_CONTROL_COUNT
 } xxwidgets_die_signature_debugger_control_id;
 /* Return a malloc-allocated UTF-8 source in *source. Called on the UI thread
@@ -62,9 +66,26 @@ XXWIDGETS_API xxwidgets_status xxwidgets_die_signature_debugger_command(xxwidget
 /* Handle_event queues toolbar/frame/watch actions; call process_pending after
  * app_poll. process_pending also refreshes coherent worker snapshots. It does
  * not wait for execution or pump a nested event loop. F5/F9/F10/F11 shortcuts
- * are installed by the host demo, not globally by this embedded form. */
+ * are installed by the host or the dialog below, not by this embedded form. */
 XXWIDGETS_API xxwidgets_status xxwidgets_die_signature_debugger_handle_event(xxwidgets_die_signature_debugger *, const xxwidgets_event *);
 XXWIDGETS_API xxwidgets_status xxwidgets_die_signature_debugger_process_pending(xxwidgets_die_signature_debugger *);
+
+/* Breakpoints, watches and the exception setting that outlive one debugger
+ * window. Belongs to the UI thread. */
+typedef struct xxwidgets_die_signature_debugger_state xxwidgets_die_signature_debugger_state;
+XXWIDGETS_API xxwidgets_status xxwidgets_die_signature_debugger_state_create(xxwidgets_die_signature_debugger_state **out);
+XXWIDGETS_API void xxwidgets_die_signature_debugger_state_destroy(xxwidgets_die_signature_debugger_state *);
+
+/* The debugger in its own modal window over owner: source starts at once and
+ * pauses at its first statement. F5 starts and continues, F6 pauses, Shift+F5
+ * stops, F9 toggles a breakpoint, F10 steps over, F11 into, Shift+F11 out,
+ * Ctrl+F10 runs to the cursor; Escape or Close stops the program and leaves.
+ * resolver and state may be NULL. The session is borrowed and has ended when
+ * this returns. UNAVAILABLE: the terminal is smaller than the form needs.
+ * Call outside input callbacks and polling. */
+XXWIDGETS_API xxwidgets_status xxwidgets_die_signature_debugger_dialog(xxwidgets_widget *owner, const char *title, xxwidgets_die_signature_debug_session *session,
+                                                                       const char *source, const char *source_name, xxwidgets_die_signature_debug_source_fn resolver,
+                                                                       void *resolver_user, xxwidgets_die_signature_debugger_state *state);
 #ifdef __cplusplus
 }
 #endif
