@@ -1253,15 +1253,21 @@ static const char *debug_binding(xxwidgets_widget *widget, const char *name)
     return "";
 }
 
-static GtkWidget *debug_menu_item(xxwidgets_widget *widget, const char *name)
+static GtkWidget *debug_menu_label(xxwidgets_widget *widget, const char *name, GtkWidget *item)
 {
     const char *binding = debug_binding(widget, name);
     const char *title = XXW_TR(widget->app, name);
-    if (!*binding || (!strcmp(name, "Copy line") && !strcmp(binding, "Ctrl+C"))) return gtk_menu_item_new_with_label(title);
-    char *label = g_strdup_printf("%s (%s)", title, binding);
-    GtkWidget *item = gtk_menu_item_new_with_label(label);
+    char *label = *binding && (strcmp(name, "Copy line") || strcmp(binding, "Ctrl+C")) ? g_strdup_printf("%s (%s)", title, binding) : NULL;
+    if (label) title = label;
+    if (!item) item = gtk_menu_item_new_with_label(title);
+    else if (g_strcmp0(gtk_menu_item_get_label(GTK_MENU_ITEM(item)), title)) gtk_menu_item_set_label(GTK_MENU_ITEM(item), title);
     g_free(label);
     return item;
+}
+
+static GtkWidget *debug_menu_item(xxwidgets_widget *widget, const char *name)
+{
+    return debug_menu_label(widget, name, NULL);
 }
 
 static gboolean plain_menu_key(const GdkEventKey *event)
@@ -1528,6 +1534,28 @@ static void debug_table_follow(GtkMenuItem *item, gpointer data)
         xxwidgets_emit(widget, request->type, request->index);
 }
 
+/* Only the debugger Hex popup is retained. The attached menu owns its
+ * children. Refresh every action and its snapshot data before showing it. */
+typedef struct hex_popup {
+    GPtrArray *follow, *actions;
+    guint used;
+    GtkWidget *numbers, *copy[G_N_ELEMENTS(debug_hex_copy_names)];
+} hex_popup;
+
+static void hex_popup_free(gpointer data)
+{
+    hex_popup *popup = data;
+    g_ptr_array_unref(popup->follow);
+    g_ptr_array_unref(popup->actions);
+    g_free(popup);
+}
+
+static void hex_popup_detach(GtkWidget *tree, GtkMenu *menu)
+{
+    if (g_object_get_data(G_OBJECT(tree), "hex-popup") == menu)
+        g_object_set_data(G_OBJECT(tree), "hex-popup", NULL);
+}
+
 static void debug_follow_item(GtkWidget *menu, xxwidgets_widget *widget, xxwidgets_event_type type, int index)
 {
     const char *title;
@@ -1563,13 +1591,25 @@ static void debug_follow_item(GtkWidget *menu, xxwidgets_widget *widget, xxwidge
         case XXWIDGETS_EVENT_TOGGLE_BREAKPOINT: title = XXW_N_("Toggle breakpoint"); break;
         default: return;
     }
-    GtkWidget *item = debug_menu_item(widget, title);
-    debug_follow_request *request = g_new(debug_follow_request, 1);
+    hex_popup *popup = g_object_get_data(G_OBJECT(menu), "hex-actions");
+    GtkWidget *item = popup && popup->used < popup->follow->len ? g_ptr_array_index(popup->follow, popup->used) : NULL;
+    debug_follow_request *request;
+    if (item) {
+        debug_menu_label(widget, title, item);
+        request = g_object_get_data(G_OBJECT(item), "debug-follow");
+    } else {
+        item = debug_menu_item(widget, title);
+        request = g_new(debug_follow_request, 1);
+        g_object_set_data_full(G_OBJECT(item), "debug-follow", request, g_free);
+        g_signal_connect(item, "activate", G_CALLBACK(debug_table_follow), request);
+        if (popup) {
+            gtk_menu_shell_insert(GTK_MENU_SHELL(menu), item, (gint)popup->used);
+            g_ptr_array_add(popup->follow, item);
+        } else gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+    }
+    if (popup) ++popup->used;
     *request = (debug_follow_request){widget, xxwidgets_row_revision(widget), index, type};
     gtk_widget_set_sensitive(item, index >= 0 && !widget->debugger_target_actions_disabled);
-    g_object_set_data_full(G_OBJECT(item), "debug-follow", request, g_free);
-    g_signal_connect(item, "activate", G_CALLBACK(debug_table_follow), request);
-    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
 }
 
 static void debug_stack_pointers(GtkWidget *menu, xxwidgets_widget *widget)
@@ -1598,10 +1638,20 @@ static void debug_history_items(GtkWidget *menu, xxwidgets_widget *widget)
 
 static void debug_table_copy(GtkWidget *item, gpointer text);
 
+static void hex_popup_copy(GtkWidget *item, gpointer unused)
+{
+    (void)unused;
+    debug_table_copy(item, g_object_get_data(G_OBJECT(item), "debug-address"));
+}
+
 static void gtk_hex_pick(GtkMenuItem *item, gpointer data)
 {
     xxwidgets_widget *widget = data;
     size_t action = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item), "hex-action"));
+    /* Direct activation (including accessibility actions) can leave a
+     * popup mapped. Release its grab before invoking a command or dialog. */
+    GtkWidget *menu = g_object_get_data(G_OBJECT(widget->native), "hex-popup");
+    if (action / 1000 == 3 && menu && gtk_widget_get_mapped(menu)) gtk_menu_popdown(GTK_MENU(menu));
     if (xxwidgets_focusable(widget)) (void)xxwidgets_hexview_menu_apply(widget, (unsigned)(action / 1000), action % 1000);
 }
 /* Keyboard menus belong to the selected row even if the pointer is
@@ -1651,11 +1701,26 @@ static void gtk_hex_menu(xxwidgets_widget *widget, unsigned int column, guint bu
     const char *last = "";
     if (!xxwidgets_focusable(widget) || column > 3) return;
     if (column < 3) xxwidgets_hexview_activate_column(widget, column);
-    menu = gtk_menu_new();
+    gboolean body = column == 3 && widget->debugger_navigation;
+    menu = body ? g_object_get_data(G_OBJECT(widget->native), "hex-popup") : NULL;
+    hex_popup *popup = NULL;
+    if (menu) {
+        if (gtk_widget_get_mapped(menu)) gtk_menu_popdown(GTK_MENU(menu));
+        popup = g_object_get_data(G_OBJECT(menu), "hex-actions");
+        popup->used = 0;
+    } else {
+        menu = gtk_menu_new();
+        gtk_menu_attach_to_widget(GTK_MENU(menu), GTK_WIDGET(widget->native), body ? hex_popup_detach : NULL);
+        if (body) {
+            popup = g_new0(hex_popup, 1);
+            popup->follow = g_ptr_array_new();
+            popup->actions = g_ptr_array_new();
+            g_object_set_data_full(G_OBJECT(menu), "hex-actions", popup, hex_popup_free);
+            g_object_set_data(G_OBJECT(widget->native), "hex-popup", menu);
+        } else g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
+    }
     group = menu;
-    gtk_menu_attach_to_widget(GTK_MENU(menu), GTK_WIDGET(widget->native), NULL);
-    g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
-    if (column == 3 && widget->debugger_navigation) {
+    if (body) {
         int offset = widget->hex_selection_length && widget->hex_selection <= G_MAXINT ? (int)widget->hex_selection : -1;
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_FOLLOW_DISASM, offset);
         debug_follow_item(menu, widget, XXWIDGETS_EVENT_FOLLOW_STACK, offset);
@@ -1675,44 +1740,66 @@ static void gtk_hex_menu(xxwidgets_widget *widget, unsigned int column, guint bu
             debug_follow_item(menu, widget, XXWIDGETS_EVENT_COPY_CHANGES, changes);
         }
         debug_address_items(menu, widget, offset);
-        GtkWidget *numbers = gtk_menu_new();
-        GtkWidget *parent = gtk_menu_item_new_with_label(XXW_TR(widget->app, "Copy as integer"));
-        gtk_menu_item_set_submenu(GTK_MENU_ITEM(parent), numbers);
+        while (popup->follow->len > popup->used)
+            gtk_widget_destroy(g_ptr_array_remove_index(popup->follow, popup->follow->len - 1));
+        gboolean create = !popup->numbers;
+        if (create) {
+            popup->numbers = gtk_menu_item_new();
+            gtk_menu_item_set_submenu(GTK_MENU_ITEM(popup->numbers), gtk_menu_new());
+        }
+        GtkWidget *parent = popup->numbers;
+        GtkWidget *numbers = gtk_menu_item_get_submenu(GTK_MENU_ITEM(parent));
+        gtk_menu_item_set_label(GTK_MENU_ITEM(parent), XXW_TR(widget->app, "Copy as integer"));
         gtk_widget_set_sensitive(parent, widget->hex_selection_length > 0 && widget->hex_selection_length <= XXNUM_MAX_BYTES);
         for (unsigned int i = 0; i < G_N_ELEMENTS(debug_hex_copy_names); ++i) {
-            GtkWidget *copy = debug_menu_item(widget, debug_hex_copy_names[i]);
+            GtkWidget *copy = debug_menu_label(widget, debug_hex_copy_names[i], popup->copy[i]);
+            popup->copy[i] = copy;
             char *text = debug_hex_copy_text(widget, i);
             gtk_widget_set_sensitive(copy, text != NULL);
             g_object_set_data_full(G_OBJECT(copy), "debug-address", text, g_free);
-            g_signal_connect(copy, "activate", G_CALLBACK(debug_table_copy), text);
-            gtk_menu_shell_append(GTK_MENU_SHELL(i >= DEBUG_HEX_UNSIGNED_LE ? numbers : menu), copy);
+            if (create) {
+                g_signal_connect(copy, "activate", G_CALLBACK(hex_popup_copy), NULL);
+                gtk_menu_shell_append(GTK_MENU_SHELL(i >= DEBUG_HEX_UNSIGNED_LE ? numbers : menu), copy);
+            }
         }
-        gtk_menu_shell_append(GTK_MENU_SHELL(menu), parent);
-        gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+        if (create) {
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu), parent);
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+        }
     }
     for (size_t i = 0; i < xxwidgets_hexview_menu_count(column); ++i) {
         xxwidgets_hex_menu_item entry = xxwidgets_hexview_menu_item(widget, column, i);
-        if (strcmp(last, entry.group)) {
+        GtkWidget *existing = popup && i < popup->actions->len ? g_ptr_array_index(popup->actions, i) : NULL;
+        if (existing && strcmp(last, entry.group)) {
+            group = gtk_widget_get_parent(existing);
+            gtk_menu_item_set_label(GTK_MENU_ITEM(gtk_menu_get_attach_widget(GTK_MENU(group))), entry.group);
+            last = entry.group;
+        } else if (strcmp(last, entry.group)) {
             GtkWidget *parent = gtk_menu_item_new_with_label(entry.group);
             group = gtk_menu_new();
             gtk_menu_item_set_submenu(GTK_MENU_ITEM(parent), group);
             gtk_menu_shell_append(GTK_MENU_SHELL(menu), parent);
             last = entry.group;
         }
-        GtkWidget *item = column == 3 ? gtk_menu_item_new_with_label(entry.title) : gtk_check_menu_item_new_with_label(entry.title);
+        char *caption = NULL;
         if (column == 3 && widget->debugger_shortcut && i < G_N_ELEMENTS(debug_hex_actions)) {
             const char *binding = debug_binding(widget, debug_hex_actions[i]);
             if (*binding && !(i == 0 && !strcmp(binding, "Ctrl+D")) && !(i == 5 && !strcmp(binding, "Ctrl+A"))) {
-                char *caption = g_strdup_printf("%s (%s)", entry.title, binding);
-                gtk_menu_item_set_label(GTK_MENU_ITEM(item), caption);
-                g_free(caption);
+                caption = g_strdup_printf("%s (%s)", entry.title, binding);
             }
         }
+        const char *label = caption ? caption : entry.title;
+        GtkWidget *item = existing;
+        if (!item) item = column == 3 ? gtk_menu_item_new_with_label(label) : gtk_check_menu_item_new_with_label(label);
+        else if (g_strcmp0(gtk_menu_item_get_label(GTK_MENU_ITEM(item)), label)) gtk_menu_item_set_label(GTK_MENU_ITEM(item), label);
+        g_free(caption);
         if (column != 3) {
             gtk_check_menu_item_set_draw_as_radio(GTK_CHECK_MENU_ITEM(item), TRUE);
             gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item), entry.checked);
         }
         gtk_widget_set_sensitive(item, !entry.disabled);
+        if (existing) continue;
+        if (popup) g_ptr_array_add(popup->actions, item);
         g_object_set_data(G_OBJECT(item), "hex-action", GUINT_TO_POINTER(column * 1000 + (unsigned)i));
         g_signal_connect(item, "activate", G_CALLBACK(gtk_hex_pick), widget);
         gtk_menu_shell_append(GTK_MENU_SHELL(group), item);
@@ -1748,7 +1835,10 @@ G_DEFINE_TYPE(GtkHexSymbolRenderer, gtk_hex_symbol_renderer, GTK_TYPE_CELL_RENDE
 static void gtk_hex_draw_symbol(PangoLayout *layout, cairo_t *cr, const char *text, int length, double left, double width, const GdkRectangle *cell_area)
 {
     PangoRectangle logical;
-    pango_layout_set_text(layout, text, length);
+    /* Consecutive identical symbols (for example padding bytes) can use
+     * the shaped glyphs already in this row's layout. */
+    const char *previous = pango_layout_get_text(layout);
+    if (strlen(previous) != (size_t)length || memcmp(previous, text, (size_t)length)) pango_layout_set_text(layout, text, length);
     pango_layout_get_pixel_extents(layout, NULL, &logical);
     double scale = logical.width > width ? width / logical.width : 1;
     cairo_save(cr);
@@ -1809,9 +1899,7 @@ static void gtk_hex_symbol_render(GtkCellRenderer *cell, cairo_t *cr, GtkWidget 
     GtkStyleContext *style = gtk_widget_get_style_context(native);
     gtk_style_context_get_color(style, GTK_STATE_FLAG_NORMAL, &foreground);
     background = gtk_palette_background(style, GTK_STATE_FLAG_NORMAL);
-    gtk_style_context_get_color(style, GTK_STATE_FLAG_SELECTED, &selected_text);
-    selected = gtk_palette_background(style, GTK_STATE_FLAG_SELECTED);
-    gtk_style_context_get_color(style, GTK_STATE_FLAG_INSENSITIVE, &disabled);
+    gboolean have_selection_colors = FALSE, have_padding_color = FALSE;
     PangoLayout *layout = gtk_hex_layout(native, cell, "0");
     double width = gtk_hex_character_width(layout);
     gint xpad, ypad;
@@ -1844,6 +1932,11 @@ static void gtk_hex_symbol_render(GtkCellRenderer *cell, cairo_t *cr, GtkWidget 
             cairo_fill(cr);
         }
         if (highlighted) {
+            if (!have_selection_colors) {
+                gtk_style_context_get_color(style, GTK_STATE_FLAG_SELECTED, &selected_text);
+                selected = gtk_palette_background(style, GTK_STATE_FLAG_SELECTED);
+                have_selection_colors = TRUE;
+            }
             gdk_cairo_set_source_rgba(cr, &selected);
             cairo_rectangle(cr, left, background_area->y, extent, background_area->height);
             cairo_fill(cr);
@@ -1853,8 +1946,14 @@ static void gtk_hex_symbol_render(GtkCellRenderer *cell, cairo_t *cr, GtkWidget 
             else gdk_cairo_set_source_rgba(cr, highlighted ? &selected_text : &foreground);
             gtk_hex_draw_symbol(layout, cr, text + spans[i].start, (int)spans[i].length, left, width, cell_area);
         }
+        size_t first_padding = spans[i].length ? 1 : 0;
+        if (first_padding >= cells) continue;
+        if (!have_padding_color) {
+            gtk_style_context_get_color(style, GTK_STATE_FLAG_INSENSITIVE, &disabled);
+            have_padding_color = TRUE;
+        }
         gdk_cairo_set_source_rgba(cr, &disabled);
-        for (size_t byte = spans[i].length ? 1 : 0; byte < cells; ++byte) gtk_hex_draw_symbol(layout, cr, "\xc2\xb7", 2, left + byte * width, width, cell_area);
+        for (size_t byte = first_padding; byte < cells; ++byte) gtk_hex_draw_symbol(layout, cr, "\xc2\xb7", 2, left + byte * width, width, cell_area);
     }
     cairo_restore(cr);
     g_object_unref(layout);
@@ -2677,10 +2776,13 @@ static void debug_value_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, G
         g_object_set(cell, "text", info.text, NULL);
     }
     gboolean changed = col == 2 && strchr(info.marker, '*');
-    GdkRGBA fg = {0};
-    GtkWidget *tree = gtk_tree_view_column_get_tree_view(column);
-    if (tree) gtk_style_context_get_color(gtk_widget_get_style_context(tree), GTK_STATE_FLAG_NORMAL, &fg);
-    const char *accent = fg.red + fg.green + fg.blue > 1.5 ? "#ff947d" : "#a32d19";
+    const char *accent = NULL;
+    if (changed && !w->cell_colors) {
+        GdkRGBA fg = {0};
+        GtkWidget *tree = gtk_tree_view_column_get_tree_view(column);
+        if (tree) gtk_style_context_get_color(gtk_widget_get_style_context(tree), GTK_STATE_FLAG_NORMAL, &fg);
+        accent = fg.red + fg.green + fg.blue > 1.5 ? "#ff947d" : "#a32d19";
+    }
     PangoAttrList *attrs = NULL;
     if (w->cell_colors && !gtk_tree_selection_iter_is_selected(gtk_tree_view_get_selection(GTK_TREE_VIEW(w->native)), iter)) {
         xxwidgets_color_span spans[4];
@@ -2693,7 +2795,7 @@ static void debug_value_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, G
     gtk_widget_state *state = w->platform;
     gboolean bold = state->listing_font && pango_font_description_get_weight(state->listing_font) >= PANGO_WEIGHT_BOLD;
     g_object_set(cell, "weight", changed || bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL,
-                 "foreground", changed && !w->cell_colors ? accent : NULL, "attributes", attrs, NULL);
+                 "foreground", accent, "attributes", attrs, NULL);
     if (attrs) pango_attr_list_unref(attrs);
 }
 
@@ -2727,6 +2829,12 @@ static void gtk_hex_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, GtkTr
     if (col == 2) {
         g_object_set_data(G_OBJECT(cell), "hex-widget", w);
         g_object_set_data(G_OBJECT(cell), "hex-row", GUINT_TO_POINTER((guint)row));
+        /* The symbol renderer paints its own text, highlights and selection.
+         * Keep the GTK cell background but skip unused text attributes. */
+        GdkRGBA background = gtk_palette_background(gtk_widget_get_style_context(GTK_WIDGET(w->native)), GTK_STATE_FLAG_NORMAL);
+        g_object_set(cell, "cell-background-rgba", &background, NULL);
+        gtk_tree_path_free(path);
+        return;
     }
     xxwidgets_hex_span spans[64];
     size_t count = xxwidgets_hexview_selection_spans(w, row, col, spans);
@@ -2749,11 +2857,13 @@ static void gtk_hex_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, GtkTr
     GtkStyleContext *style = gtk_widget_get_style_context(GTK_WIDGET(w->native));
     gtk_style_context_get_color(style, GTK_STATE_FLAG_NORMAL, &foreground);
     background = gtk_palette_background(style, GTK_STATE_FLAG_NORMAL);
-    gtk_style_context_get_color(style, GTK_STATE_FLAG_SELECTED, &selected_text);
-    selected = gtk_palette_background(style, GTK_STATE_FLAG_SELECTED);
+    if (count) {
+        gtk_style_context_get_color(style, GTK_STATE_FLAG_SELECTED, &selected_text);
+        selected = gtk_palette_background(style, GTK_STATE_FLAG_SELECTED);
+    }
     xxwidgets_hex_span all[64];
     size_t all_count = xxwidgets_hexview_spans(w, row, col, all);
-    if (w->cell_colors && col != 2) {
+    if (w->cell_colors) {
         const char *text = xxwidgets_hexview_cell(w, row, col);
         if (!col) {
             xxwidgets_color_span color = hex_color(w, col, text, NULL);
@@ -2836,11 +2946,12 @@ static void debugger_fit_columns(xxwidgets_widget *widget, gboolean reset)
         GtkTreeViewColumn *native_column = gtk_tree_view_get_column(tree, (gint)column);
         GList *cells = gtk_cell_layout_get_cells(GTK_CELL_LAYOUT(native_column));
         PangoLayout *layout = gtk_hex_layout(GTK_WIDGET(tree), cells ? cells->data : NULL, "0");
-        int needed = (int)ceil(xxwidgets_tabular_column_width(widget, column) * gtk_hex_character_width(layout)) + 12;
+        double cell_width = gtk_hex_character_width(layout);
+        int needed = (int)ceil(xxwidgets_tabular_column_width(widget, column) * cell_width) + 12;
         /* Leave room for pointer strings beside scalar registers.
          * Wide vector values remain available by resizing or hovering. */
         if (widget->debugger_navigation && widget->kind == XXWIDGETS_DEBUGGER_REGISTERS && column == 2)
-            needed = (int)ceil(18 * gtk_hex_character_width(layout)) + 12;
+            needed = (int)ceil(18 * cell_width) + 12;
         int current = gtk_tree_view_column_get_width(native_column);
         int fixed = gtk_tree_view_column_get_fixed_width(native_column);
         if (fixed > current) current = fixed;
@@ -2848,7 +2959,7 @@ static void debugger_fit_columns(xxwidgets_widget *widget, gboolean reset)
         if (widget->debugger_navigation && widget->kind == XXWIDGETS_DEBUGGER_DISASM && column == 2) {
             gtk_widget_state *state = widget->platform;
             state->disasm_bytes_natural = needed;
-            state->disasm_bytes_minimum = (int)ceil(8 * gtk_hex_character_width(layout)) + 12;
+            state->disasm_bytes_minimum = (int)ceil(8 * cell_width) + 12;
             fit_disasm_bytes(GTK_WIDGET(tree), NULL, widget);
         } else if (reset || needed > current) gtk_tree_view_column_set_fixed_width(native_column, needed);
         g_object_unref(layout);
@@ -2910,10 +3021,13 @@ static void scanresults_sync(xxwidgets_widget *widget)
     if (widget->kind == XXWIDGETS_HEXVIEW) {
         gtk_widget_queue_draw(GTK_WIDGET(tree));
         if (state->hex_overview) gtk_widget_queue_draw(state->hex_overview);
+        int cell_width = gtk_hex_cell_width(widget);
         for (size_t i = 0; i < 3; ++i) {
             GtkTreeViewColumn *column = gtk_tree_view_get_column(tree, (gint)i);
-            gtk_tree_view_column_set_title(column, xxwidgets_hexview_title(widget, i));
-            gtk_tree_view_column_set_fixed_width(column, (int)xxwidgets_hexview_column_width(widget, i) * gtk_hex_cell_width(widget));
+            const char *title = xxwidgets_hexview_title(widget, i);
+            int width = (int)xxwidgets_hexview_column_width(widget, i) * cell_width;
+            if (g_strcmp0(gtk_tree_view_column_get_title(column), title)) gtk_tree_view_column_set_title(column, title);
+            if (gtk_tree_view_column_get_fixed_width(column) != width) gtk_tree_view_column_set_fixed_width(column, width);
         }
         if (refreshed && !widget->hex_sync_full && state->rendered_items == widget->item_count) {
             for (size_t i = 0; i < widget->hex_sync_dirty_count; ++i) {
@@ -2928,6 +3042,10 @@ static void scanresults_sync(xxwidgets_widget *widget)
     }
     if (refreshed) {
         size_t row, column, columns = xxwidgets_tabular_column_count(widget);
+        /* Debugger listings have fixed-width columns and a single line per
+         * row. Measure one row per font instead of every row on each step. */
+        if (widget->debugger_navigation && !gtk_tree_view_get_fixed_height_mode(tree))
+            gtk_tree_view_set_fixed_height_mode(tree, TRUE);
         if (xxwidgets_debugger_table_kind(widget)) debugger_fit_columns(widget, FALSE);
         /* Clearing the model makes GTK align the new cursor with the top
          * of the viewport, even when the next instruction was visible. */
@@ -5019,7 +5137,11 @@ static void gtk_destroy_backend(xxwidgets_widget *widget)
     GtkWidget *native = widget->native;
     gtk_widget_state *state = widget->platform;
     if (!state) return;
-    if (native) g_signal_handlers_disconnect_by_data(native, widget);
+    if (native) {
+        GtkWidget *popup = g_object_get_data(G_OBJECT(native), "hex-popup");
+        if (popup) gtk_widget_destroy(popup);
+        g_signal_handlers_disconnect_by_data(native, widget);
+    }
     if (state->die_im) {
         g_signal_handlers_disconnect_by_data(state->die_im, widget);
         gtk_im_context_set_client_window(state->die_im, NULL);
