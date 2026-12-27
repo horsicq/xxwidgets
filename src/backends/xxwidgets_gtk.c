@@ -5843,7 +5843,19 @@ static xxwidgets_status gtk_window_menu(xxwidgets_widget *window)
     const char *last = NULL, *sub = NULL;
     int menu_height = 0;
     if (window->menu_count) {
+        /* Debugger commands frequently change action availability. Keep the
+         * existing menu and its keyboard selection while the layout matches. */
+        if (window->menu_state_only && state->menu_bar) {
+            GtkWidget **items = g_object_get_data(G_OBJECT(state->menu_bar), "xxwidgets-menu-items");
+            if (items) {
+                for (size_t i = 0; i < window->menu_count; ++i)
+                    if (items[i]) gtk_widget_set_sensitive(items[i], window->menu_items[i].enabled);
+                return XXWIDGETS_OK;
+            }
+        }
         bar = gtk_menu_bar_new();
+        GtkWidget **items = g_new0(GtkWidget *, window->menu_count);
+        g_object_set_data_full(G_OBJECT(bar), "xxwidgets-menu-items", items, g_free);
         for (size_t i = 0; i < window->menu_count; ++i) {
             const xxwidgets_menu_entry *entry = &window->menu_items[i];
             if (!last || strcmp(last, entry->menu)) {
@@ -5865,6 +5877,7 @@ static xxwidgets_status gtk_window_menu(xxwidgets_widget *window)
             sub = entry->submenu;
             GtkWidget *item = *entry->label ? gtk_menu_item_new_with_label(entry->label) : gtk_separator_menu_item_new();
             if (*entry->label) {
+                items[i] = item;
                 gtk_widget_set_sensitive(item, entry->enabled);
                 if (entry->tooltip) {
                     gtk_widget_set_tooltip_text(item, entry->tooltip);

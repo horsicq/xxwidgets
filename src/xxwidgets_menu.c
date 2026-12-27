@@ -39,6 +39,21 @@ xxwidgets_status xxwidgets_window_set_menu_ex(xxwidgets_widget *window, const xx
     return xxwidgets_window_set_menu_with_tooltips(window, items, count, submenus, NULL);
 }
 
+static int same_text(const char *a, const char *b)
+{
+    return a == b || (a && b && !strcmp(a, b));
+}
+
+static int same_layout(const xxwidgets_menu_entry *a, const xxwidgets_menu_entry *b, size_t count)
+{
+    for (size_t i = 0; i < count; ++i) {
+        if (a[i].action != b[i].action || !same_text(a[i].menu, b[i].menu) || !same_text(a[i].submenu, b[i].submenu) ||
+            !same_text(a[i].label, b[i].label) || !same_text(a[i].tooltip, b[i].tooltip))
+            return 0;
+    }
+    return 1;
+}
+
 xxwidgets_status xxwidgets_window_set_menu_with_tooltips(xxwidgets_widget *window, const xxwidgets_menu_item *items, size_t count,
                                                         const char *const *submenus, const char *const *tooltips)
 {
@@ -85,7 +100,9 @@ xxwidgets_status xxwidgets_window_set_menu_with_tooltips(xxwidgets_widget *windo
     window->menu_items = copy;
     window->menu_count = count;
     ++window->app->syncing;
+    window->menu_state_only = count && count == previous_count && same_layout(previous, copy, count);
     status = window->app->ops->window_menu(window);
+    window->menu_state_only = 0;
     --window->app->syncing;
     if (status != XXWIDGETS_OK) {
         window->menu_items = previous;
@@ -107,7 +124,9 @@ xxwidgets_status xxwidgets_window_set_menu_item_enabled(xxwidgets_widget *window
         int previous = item->enabled;
         item->enabled = enabled;
         ++window->app->syncing;
+        window->menu_state_only = 1;
         xxwidgets_status status = window->app->ops->window_menu(window);
+        window->menu_state_only = 0;
         --window->app->syncing;
         if (status != XXWIDGETS_OK) item->enabled = previous;
         return status;

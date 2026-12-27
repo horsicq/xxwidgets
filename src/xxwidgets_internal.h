@@ -210,6 +210,7 @@ struct xxwidgets_widget {
     char **items;
     size_t item_count;
     xxwidgets_menu_entry *menu_items;
+    int menu_state_only; /* During window_menu, only sensitivity may have changed. */
     size_t menu_count;
     xxwidgets_cell_color_fn cell_colors;
     void *cell_colors_context;
