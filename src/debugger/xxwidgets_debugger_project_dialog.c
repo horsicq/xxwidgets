@@ -240,7 +240,7 @@ static void project_event(xxwidgets_app *app, const xxwidgets_event *event, void
         state->fields_dirty = 1;
 }
 
-enum { BACKEND_NATIVE, BACKEND_EMULATOR, BACKEND_DOS_EXE, BACKEND_CPM_Z80, BACKEND_CPM_8080, BACKEND_S19_6809, BACKEND_CBM, BACKEND_UNAVAILABLE };
+enum { BACKEND_NATIVE, BACKEND_EMULATOR, BACKEND_DOS_EXE, BACKEND_CPM_Z80, BACKEND_CPM_8080, BACKEND_S19_6809, BACKEND_CBM, BACKEND_UNAVAILABLE, BACKEND_KVM };
 
 /* Mach-O alternatives use the format ID itself as the backend value. */
 static const struct {
@@ -329,7 +329,7 @@ static xxwidgets_status project_apply_mode(project_state *state)
     int detected = (state->options.probe || state->probe_exports) && state->info.format != XXWIDGETS_DEBUGGER_FORMAT_AUTO;
     xxwidgets_status status = XXWIDGETS_OK;
     static const wchar_t *const types[] = {L"Software", L"Hardware", L"Hidden"};
-    int count = emulate ? 3 : 2;
+    int count = mode == BACKEND_KVM ? 1 : emulate ? 3 : 2;
     const wchar_t *const *labels = types;
 #if defined(__linux__) && (defined(__i386__) || defined(__x86_64__))
     static const wchar_t *const native_types[] = {L"Software", L"Hardware", L"Trace", L"Memory"};
@@ -342,7 +342,7 @@ static xxwidgets_status project_apply_mode(project_state *state)
         int type = 0;
         if (state->type_count) status = xxwidgets_widget_get_value(state->type, &type);
         if (status == XXWIDGETS_OK) status = choices(state->type, labels, count);
-        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state->type, type >= 0 && type < 2 ? type : 0);
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state->type, type >= 0 && type < 2 && type < count ? type : 0);
         if (status != XXWIDGETS_OK) return status;
         state->type_count = count;
     }
@@ -360,6 +360,7 @@ static xxwidgets_status project_apply_mode(project_state *state)
     if (state->probed) {
         const char *profile = dos ? "DOS EXE / x86 / MS-DOS" : state->info.target;
         if (slice >= 0) profile = macho_choices[slice].profile;
+        if (mode == BACKEND_KVM) profile = "KVM / x86-16 / isolated test / 64 KiB";
         if (mode == BACKEND_UNAVAILABLE) profile = "Atari PRG unavailable / choose MOS 6502 for code at 0x1A60";
         if (mode == BACKEND_CBM) profile = "Commodore PRG / MOS 6502 / flat memory / PC 0x1A60";
         if (dos && !state->info.backends) profile = "DOS stub only / x86 / MS-DOS";
@@ -376,6 +377,7 @@ static xxwidgets_status project_apply_mode(project_state *state)
         status = xxwidgets_widget_set_text(state->program_label, heading);
         if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->start, launchable);
         if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->type, launchable);
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->arguments, mode != BACKEND_KVM);
         if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->breakpoint, launchable);
         if (status != XXWIDGETS_OK) return status;
     }
@@ -428,11 +430,12 @@ static int valid_project_info(const xxwidgets_debugger_project_info *info)
         if (!*name || !memchr(name, 0, sizeof(info->elf_functions[0])) ||
             name[strspn(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.$@")]) return 0;
     }
+    if ((info->backends & XXWIDGETS_DEBUGGER_PROJECT_KVM) && info->format != XXWIDGETS_DEBUGGER_FORMAT_COM) return 0;
     if ((info->backends & XXWIDGETS_DEBUGGER_PROJECT_CBM_ALTERNATE) && info->format != XXWIDGETS_DEBUGGER_FORMAT_ATARI_PRG) return 0;
     if ((info->backends & XXWIDGETS_DEBUGGER_PROJECT_MACHO_MASK) &&
         (info->format != XXWIDGETS_DEBUGGER_FORMAT_MACHO32 && info->format != XXWIDGETS_DEBUGGER_FORMAT_MACHO64)) return 0;
     return !(info->backends & ~(XXWIDGETS_DEBUGGER_PROJECT_MACHO_MASK | XXWIDGETS_DEBUGGER_PROJECT_NATIVE | XXWIDGETS_DEBUGGER_PROJECT_EMULATOR |
-                                XXWIDGETS_DEBUGGER_PROJECT_CBM_ALTERNATE)) && info->format >= XXWIDGETS_DEBUGGER_FORMAT_AUTO &&
+                                XXWIDGETS_DEBUGGER_PROJECT_CBM_ALTERNATE | XXWIDGETS_DEBUGGER_PROJECT_KVM)) && info->format >= XXWIDGETS_DEBUGGER_FORMAT_AUTO &&
            info->format <= XXWIDGETS_DEBUGGER_FORMAT_LAST && wmemchr(info->native_label, 0, 64) && wmemchr(info->emulator_label, 0, 64) &&
            memchr(info->target, 0, sizeof(info->target)) && memchr(info->message, 0, sizeof(info->message)) && xxwidgets_valid_utf8(info->target) &&
            xxwidgets_valid_utf8(info->message);
@@ -512,6 +515,7 @@ static xxwidgets_status project_refresh(project_state *state, int *changed)
         if (status != XXWIDGETS_OK) return status;
         *changed = state->probed;
     }
+    if (state->probed && old_mode == BACKEND_KVM && !strcmp(program, state->probed_program)) preferred = BACKEND_KVM;
     strcpy(state->probed_program, program);
     state->probed = 1;
     state->info = info;
@@ -554,6 +558,10 @@ static xxwidgets_status project_refresh(project_state *state, int *changed)
         labels[state->backend_count] = L"Emulator (MOS 6502)";
         state->backend_values[state->backend_count++] = BACKEND_CBM;
     }
+    if (info.backends & XXWIDGETS_DEBUGGER_PROJECT_KVM) {
+        labels[state->backend_count] = L"KVM (x86 test)";
+        state->backend_values[state->backend_count++] = BACKEND_KVM;
+    }
     if (info.dos_exe_available) {
         labels[state->backend_count] = L"Emulator (MS-DOS EXE)";
         state->backend_values[state->backend_count++] = BACKEND_DOS_EXE;
@@ -579,7 +587,7 @@ static int valid_settings(const xxwidgets_debugger_project_settings *settings)
            memchr(settings->working_directory, 0, sizeof(settings->working_directory)) && xxwidgets_valid_utf8(settings->program) &&
            xxwidgets_valid_utf8(settings->arguments) && xxwidgets_valid_utf8(settings->working_directory) &&
            settings->breakpoint >= XXWIDGETS_DEBUGGER_BREAK_ENTRY_POINT && settings->breakpoint <= XXWIDGETS_DEBUGGER_BREAK_PROCESS_CREATION &&
-           (settings->emulate == 0 || settings->emulate == 1) && settings->format >= XXWIDGETS_DEBUGGER_FORMAT_AUTO &&
+           (settings->emulate == 0 || settings->emulate == 1 || settings->emulate == XXWIDGETS_DEBUGGER_ENGINE_KVM) && settings->format >= XXWIDGETS_DEBUGGER_FORMAT_AUTO &&
            settings->format <= XXWIDGETS_DEBUGGER_FORMAT_LAST;
 }
 
@@ -640,7 +648,8 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
         return status;
     }
     selected->breakpoint = (xxwidgets_debugger_initial_breakpoint)breakpoint;
-    selected->emulate = emulate;
+    selected->emulate = mode == BACKEND_KVM ? XXWIDGETS_DEBUGGER_ENGINE_KVM : emulate;
+    if (mode == BACKEND_KVM) selected->arguments[0] = 0;
     selected->format = (xxwidgets_debugger_project_format)format;
     if (!selected->program[0]) {
         (void)xxwidgets_widget_focus(state->program);
@@ -729,7 +738,7 @@ static xxwidgets_status project_dialog(xxwidgets_widget *owner, xxwidgets_debugg
         state.exports = calloc(1, sizeof(*state.exports));
         if (!state.exports) return XXWIDGETS_OUT_OF_MEMORY;
     }
-    state.preferred_emulate = settings->emulate;
+    state.preferred_emulate = settings->emulate == XXWIDGETS_DEBUGGER_ENGINE_KVM ? BACKEND_KVM : settings->emulate;
     if (settings->emulate && !settings->program[0]) state.initial_format = settings->format;
     state.backend_count = 2;
     state.backend_values[0] = 0;
@@ -789,7 +798,7 @@ static xxwidgets_status project_dialog(xxwidgets_widget *owner, xxwidgets_debugg
     if (status == XXWIDGETS_OK) status = choices(state.backend, backends, 2);
     if (status == XXWIDGETS_OK) status = xxwidgets_combobox_set_items(state.format, formats, sizeof(formats) / sizeof(formats[0]));
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state.breakpoint, settings->breakpoint);
-    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state.backend, settings->emulate);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state.backend, !!settings->emulate);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state.format, settings->emulate ? settings->format : XXWIDGETS_DEBUGGER_FORMAT_AUTO);
     if (status == XXWIDGETS_OK) status = project_apply_mode(&state);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state.browse, xxwidgets_file_dialog_available(state.modal.app));

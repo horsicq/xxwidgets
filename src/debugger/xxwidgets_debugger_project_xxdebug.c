@@ -881,6 +881,11 @@ xxwidgets_status xxwidgets_debugger_xxdebug_probe_exports(const char *program, x
     } else if (com_suffix(program)) {
         info->format = XXWIDGETS_DEBUGGER_FORMAT_COM;
         info->arch = XXWIDGETS_DEBUGGER_ARCH_X86_16;
+        if ((int64_t)got == size && xxdebug_kvm_test_image(header, got)) {
+            xxdebug_host_info host;
+            xxdebug_get_host_info(&host);
+            if (host.kvm_access) info->backends |= XXWIDGETS_DEBUGGER_PROJECT_KVM;
+        }
         /* CP/M reserves the command page and 256 stack bytes below BDOS. */
         const unsigned cpm_limit = 0xf100u - 2u - 0x100u - 256u;
         int cpm = emulator_available && (xxdebug_backend_emul()->caps & XXDEBUG_CAP_CPM);

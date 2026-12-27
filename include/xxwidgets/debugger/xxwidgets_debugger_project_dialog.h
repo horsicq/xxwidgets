@@ -47,12 +47,15 @@ typedef enum xxwidgets_debugger_project_format {
     XXWIDGETS_DEBUGGER_FORMAT_LAST = XXWIDGETS_DEBUGGER_FORMAT_MACHO_ARM64E
 } xxwidgets_debugger_project_format;
 
+/* Third guest engine, distinct from the emulator and never a launch default. */
+#define XXWIDGETS_DEBUGGER_ENGINE_KVM 2
+
 typedef struct xxwidgets_debugger_project_settings {
     char program[4096];
     char arguments[8192];
     char working_directory[4096];
     xxwidgets_debugger_initial_breakpoint breakpoint;
-    int emulate; /* 0: native debugger; 1: emulator. */
+    int emulate; /* 0: native debugger; 1: emulator; 2: KVM test guest. */
     xxwidgets_debugger_project_format format;
     int breakpoint_type; /* Software, hardware, hidden */
     int cpu_profile; /* Auto, Intel, AMD, generic, Skylake, Zen 4 */
@@ -62,6 +65,7 @@ typedef struct xxwidgets_debugger_project_settings {
 
 #define XXWIDGETS_DEBUGGER_PROJECT_NATIVE 1u
 #define XXWIDGETS_DEBUGGER_PROJECT_EMULATOR 2u
+#define XXWIDGETS_DEBUGGER_PROJECT_KVM 256u
 /* Explicit alternate interpretation of a .prg with Atari magic 60 1A.
  * A standalone bit does not enable automatic launch of a damaged Atari file. */
 #define XXWIDGETS_DEBUGGER_PROJECT_CBM_ALTERNATE 4u

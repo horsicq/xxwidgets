@@ -1123,6 +1123,32 @@ static int cil_detail(const char *name, char text[32])
     return 1;
 }
 
+static int flag_detail(xxwidgets_debugger_arch arch, const xxwidgets_debugger_register *row, char text[32])
+{
+    static const char *const x86[32] = {
+        "Carry", NULL, "Parity", NULL, "Auxiliary carry", NULL, "Zero", "Sign",
+        "Trap", "Interrupt enable", "Direction", "Overflow", "I/O privilege", NULL, "Nested task", NULL,
+        "Resume", "Virtual 8086", "Alignment check", "Virtual interrupt", "Virtual IRQ pending", "ID"
+    };
+    static const char *const arm32[32] = {
+        [0] = "Processor mode", [5] = "Thumb state", [6] = "FIQ mask", [7] = "IRQ mask",
+        [8] = "Async abort mask", [9] = "Data endianness", [16] = "SIMD comparison",
+        [27] = "Saturation", [28] = "Overflow", [29] = "Carry", [30] = "Zero", [31] = "Negative"
+    };
+    static const char *const arm64[32] = {
+        [0] = "Stack pointer select", [2] = "Exception level", [6] = "FIQ mask", [7] = "IRQ mask",
+        [8] = "SError mask", [9] = "Debug mask", [28] = "Overflow", [29] = "Carry", [30] = "Zero", [31] = "Negative"
+    };
+    const char *const *labels = arch == XXWIDGETS_DEBUGGER_ARCH_ARM32 ? arm32 : arch == XXWIDGETS_DEBUGGER_ARCH_ARM64 ? arm64 : x86;
+    xxwidgets_debugger_register_info info;
+    if (!xxwidgets_debugger_describe_register(arch, row, &info) || info.kind != XXWIDGETS_REG_FIELD ||
+        info.shift >= 32 || !labels[info.shift]) return 0;
+    int n = info.bits == 1
+        ? snprintf(text, 32, "%s[%u] %s", info.parent, info.shift, labels[info.shift])
+        : snprintf(text, 32, "%s[%u:%u] %s", info.parent, info.shift + info.bits - 1, info.shift, labels[info.shift]);
+    return n > 0 && n < 32;
+}
+
 int xxwidgets_debugger_retro_detail(xxwidgets_debugger_arch arch, const xxwidgets_debugger_register *row, char text[32])
 {
     if (arch == XXWIDGETS_DEBUGGER_ARCH_DALVIK) {
@@ -1132,6 +1158,9 @@ int xxwidgets_debugger_retro_detail(xxwidgets_debugger_arch arch, const xxwidget
         else return 0;
         return 1;
     }
+    if (arch == XXWIDGETS_DEBUGGER_ARCH_X86_16 || arch == XXWIDGETS_DEBUGGER_ARCH_X86_32 ||
+        arch == XXWIDGETS_DEBUGGER_ARCH_X86_64 || arch == XXWIDGETS_DEBUGGER_ARCH_ARM32 ||
+        arch == XXWIDGETS_DEBUGGER_ARCH_ARM64) return flag_detail(arch, row, text);
     if (arch == XXWIDGETS_DEBUGGER_ARCH_CIL32 || arch == XXWIDGETS_DEBUGGER_ARCH_CIL64) return cil_detail(row->name, text);
     if (arch == XXWIDGETS_DEBUGGER_ARCH_SPARC32 || arch == XXWIDGETS_DEBUGGER_ARCH_SPARC64) return sparc_detail(arch, row, text);
     if (arch == XXWIDGETS_DEBUGGER_ARCH_PPC32 || arch == XXWIDGETS_DEBUGGER_ARCH_PPC64) return ppc_detail(arch, row, text);
