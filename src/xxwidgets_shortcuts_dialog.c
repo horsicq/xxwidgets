@@ -20,6 +20,7 @@
  */
 
 #include "xxwidgets_internal.h"
+#include "xxwidgets_filter_text.h"
 #include "xxwidgets/xxwidgets_shortcuts_dialog.h"
 
 #include <stdio.h>
@@ -35,32 +36,15 @@ typedef struct shortcuts_state {
     const char **cells; /* 2 * count cell pointers, borrowed from entries or edits */
     /* The editor: a working copy of the caller's list. */
     xxwidgets_shortcut_edit *edits;
+    xxwidgets_shortcut_share_fn can_share;
     size_t *rows; /* the entry of each table row */
     size_t row_count;
-    xxwidgets_widget *key, *clear, *standard, *reset, *ok, *note;
+    xxwidgets_widget *key_label, *key, *clear, *standard, *reset, *ok, *note;
     unsigned int pressed_key, pressed_modifiers; /* taken by the field, applied after the poll */
     int pressed, typed, moved, clear_clicked, standard_clicked, reset_clicked, accepted;
     xxwidgets_status error;
     int done;
 } shortcuts_state;
-
-static int lower_ascii(int ch)
-{
-    return ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch;
-}
-
-/* Case-insensitive (ASCII) substring test; "" matches everything. */
-static int contains(const char *text, const char *needle)
-{
-    size_t i, j;
-    if (!needle[0]) return 1;
-    for (i = 0; text[i]; ++i) {
-        for (j = 0; needle[j] && text[i + j] && lower_ascii((unsigned char)text[i + j]) == lower_ascii((unsigned char)needle[j]); ++j) {
-        }
-        if (!needle[j]) return 1;
-    }
-    return 0;
-}
 
 static const char *row_name(const shortcuts_state *state, size_t i)
 {
@@ -78,23 +62,35 @@ static xxwidgets_status fill_rows(shortcuts_state *state)
 {
     const char *needle = state->filter->text ? state->filter->text : "";
     size_t i, rows = 0;
+#ifdef XXWIDGETS_FILTER_GLIB
+    char *folded = *needle ? fold_filter_text(needle) : NULL;
+#else
+    const char *folded = NULL;
+#endif
     for (i = 0; i < state->count; ++i) {
         const char *name = row_name(state, i), *key = row_key(state, i);
-        if (!contains(name, needle) && !contains(key, needle)) continue;
+        if (!filter_contains(name, needle, folded) && !filter_contains(key, needle, folded)) continue;
         state->cells[rows * 2] = name;
         state->cells[rows * 2 + 1] = key;
         if (state->rows) state->rows[rows] = i;
         ++rows;
     }
+#ifdef XXWIDGETS_FILTER_GLIB
+    g_free(folded);
+#endif
     state->row_count = rows;
     return xxwidgets_table_set_rows(state->table, state->cells, rows);
 }
+
+static xxwidgets_status shortcuts_layout(shortcuts_state *state);
 
 static void shortcuts_event(xxwidgets_app *app, const xxwidgets_event *event, void *user)
 {
     shortcuts_state *state = (shortcuts_state *)user;
     (void)app;
     if (event->widget == state->window && event->type == XXWIDGETS_EVENT_CLOSE) state->done = 1;
+    else if (event->widget == state->window && event->type == XXWIDGETS_EVENT_RESIZE && state->close && state->error == XXWIDGETS_OK)
+        state->error = shortcuts_layout(state);
     else if (event->widget == state->close && event->type == XXWIDGETS_EVENT_CLICK) state->done = 1;
     else if (event->widget == state->filter && event->type == XXWIDGETS_EVENT_CHANGE) {
         xxwidgets_status status = fill_rows(state);
@@ -140,10 +136,13 @@ static size_t selected_entry(const shortcuts_state *state)
     return state->rows[row];
 }
 
-static size_t find_key(const shortcuts_state *state, const char *key)
+static size_t find_key(const shortcuts_state *state, size_t entry, const char *key)
 {
     size_t i = 0;
-    while (i < state->count && (!key[0] || strcmp(state->edits[i].key, key))) ++i;
+    if (!key[0] || entry >= state->count) return state->count;
+    for (; i < state->count; ++i)
+        if (i != entry && !strcmp(state->edits[i].key, key) &&
+            (!state->can_share || !state->can_share(entry, i))) break;
     return i;
 }
 
@@ -169,6 +168,7 @@ static xxwidgets_status show_selected(shortcuts_state *state)
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->key, enabled);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->clear, enabled);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->standard, enabled);
+    if (status == XXWIDGETS_OK && !state->ok->enabled) status = xxwidgets_widget_set_enabled(state->ok, 1);
     return status;
 }
 
@@ -188,7 +188,7 @@ static xxwidgets_status refill(shortcuts_state *state, size_t entry)
 /* Give the selected action a key ("" for none) unless another one has it. */
 static xxwidgets_status assign(shortcuts_state *state, const char *key)
 {
-    size_t entry = selected_entry(state), other = find_key(state, key);
+    size_t entry = selected_entry(state), other = find_key(state, entry, key);
     xxwidgets_status status;
     if (entry == state->count) return XXWIDGETS_OK;
     if (other < state->count && other != entry) {
@@ -210,6 +210,15 @@ static int normalize(const char *text, char *key)
            xxwidgets_shortcut_format(code, modifiers, key, XXWIDGETS_SHORTCUT_TEXT_MAX) == XXWIDGETS_OK;
 }
 
+static xxwidgets_status shortcut_hint(shortcuts_state *state)
+{
+#ifdef __APPLE__
+    return xxwidgets_widget_set_text(state->note, XXW_TR(state->window->app, XXW_N_("Press Cmd, Ctrl or Option with a key, or a function key.")));
+#else
+    return xxwidgets_widget_set_text(state->note, XXW_TR(state->window->app, XXW_N_("Press Ctrl, Alt or Meta with a key, or a function key.")));
+#endif
+}
+
 /* Act on what the last poll recorded; the event handlers only take notes. */
 static xxwidgets_status editor_step(shortcuts_state *state)
 {
@@ -217,16 +226,14 @@ static xxwidgets_status editor_step(shortcuts_state *state)
     xxwidgets_status status = XXWIDGETS_OK;
     if (state->moved) {
         state->moved = 0;
-        status = show_selected(state);
+        /* A conflict or input hint belongs to the previous selection. */
+        status = xxwidgets_widget_set_text(state->note, "");
+        if (status == XXWIDGETS_OK) status = show_selected(state);
     }
     if (status == XXWIDGETS_OK && state->pressed) {
         int taken = state->pressed > 0;
         state->pressed = state->typed = 0;
-#ifdef __APPLE__
-        if (!taken) status = xxwidgets_widget_set_text(state->note, XXW_TR(state->window->app, XXW_N_("Press Cmd, Ctrl or Option with a key, or a function key.")));
-#else
-        if (!taken) status = xxwidgets_widget_set_text(state->note, XXW_TR(state->window->app, XXW_N_("Press Ctrl, Alt or Meta with a key, or a function key.")));
-#endif
+        if (!taken) status = shortcut_hint(state);
         else if (xxwidgets_shortcut_format(state->pressed_key, state->pressed_modifiers, key, sizeof(key)) == XXWIDGETS_OK) status = assign(state, key);
     }
     if (status == XXWIDGETS_OK && state->typed) {
@@ -236,11 +243,21 @@ static xxwidgets_status editor_step(shortcuts_state *state)
         unsigned int code = 0, modifiers = 0;
         const char *text = state->key->text ? state->key->text : "";
         state->typed = 0;
-        if (entry < state->count && normalize(text, key) && strcmp(key, state->edits[entry].key) &&
-            xxwidgets_shortcut_parse(text, &code, &modifiers) == XXWIDGETS_OK &&
-            (!code || modifiers & (XXWIDGETS_MOD_CTRL | XXWIDGETS_MOD_ALT | XXWIDGETS_MOD_META) ||
-             (code >= XXWIDGETS_KEY_F1 && code < XXWIDGETS_KEY_F1 + 24)))
-            status = assign(state, key);
+        if (entry < state->count) {
+            if (xxwidgets_shortcut_parse(text, &code, &modifiers) != XXWIDGETS_OK ||
+                (code && !(modifiers & (XXWIDGETS_MOD_CTRL | XXWIDGETS_MOD_ALT | XXWIDGETS_MOD_META)) &&
+                 !(code >= XXWIDGETS_KEY_F1 && code < XXWIDGETS_KEY_F1 + 24)) ||
+                xxwidgets_shortcut_format(code, modifiers, key, sizeof(key)) != XXWIDGETS_OK) {
+                /* Keep incomplete text editable without accepting the old binding. */
+                status = shortcut_hint(state);
+                if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->ok, 0);
+            } else if (strcmp(key, state->edits[entry].key)) {
+                status = assign(state, key);
+            } else if (!state->ok->enabled) {
+                status = xxwidgets_widget_set_text(state->note, "");
+                if (status == XXWIDGETS_OK) status = show_selected(state);
+            }
+        }
     }
     if (status == XXWIDGETS_OK && state->clear_clicked) status = assign(state, "");
     if (status == XXWIDGETS_OK && state->standard_clicked) {
@@ -253,6 +270,8 @@ static xxwidgets_status editor_step(shortcuts_state *state)
         status = xxwidgets_widget_set_text(state->note, "");
         if (status == XXWIDGETS_OK) status = refill(state, entry);
     }
+    /* A paste and the default action can arrive in the same poll. */
+    if (state->accepted && !state->ok->enabled) state->done = state->accepted = 0;
     state->clear_clicked = state->standard_clicked = state->reset_clicked = 0;
     return status;
 }
@@ -280,35 +299,56 @@ static xxwidgets_status button_cells(xxwidgets_widget *button, int minimum, int 
     return status;
 }
 
-/* Longer translations take their room from the key field and between the
- * lower buttons; the dialog keeps its width. */
-static xxwidgets_status place_editor(shortcuts_state *state)
+/* Anchor the actions to the bottom and give the remaining space to the
+ * table. Some backends can report sizes smaller than the requested minimum. */
+static xxwidgets_status shortcuts_layout(shortcuts_state *state)
 {
-    int clear, standard, reset, ok, cancel;
-    xxwidgets_status status = button_cells(state->clear, 11, &clear);
-    if (status == XXWIDGETS_OK) status = button_cells(state->standard, 11, &standard);
-    if (status == XXWIDGETS_OK) status = button_cells(state->reset, 14, &reset);
-    if (status == XXWIDGETS_OK) status = button_cells(state->ok, 12, &ok);
-    if (status == XXWIDGETS_OK) status = button_cells(state->close, 12, &cancel);
+    xxwidgets_rect bounds;
+    int clear = 11, standard = 11, reset = 14, ok = 12, cancel = 12;
+    xxwidgets_status status = xxwidgets_widget_get_rect(state->window, &bounds);
     if (status != XXWIDGETS_OK) return status;
-    if (clear + standard <= 35) {
-        status = xxwidgets_widget_set_rect(state->key, (xxwidgets_rect){13, 17, 47 - clear - standard, 1});
-        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_rect(state->clear, (xxwidgets_rect){61 - standard - clear, 17, clear, 1});
-        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_rect(state->standard, (xxwidgets_rect){62 - standard, 17, standard, 1});
+    int w = bounds.width < state->window->min_columns ? state->window->min_columns : bounds.width;
+    int h = bounds.height < state->window->min_rows ? state->window->min_rows : bounds.height;
+    int bottom = h - 3;
+    status = button_cells(state->close, 12, &cancel);
+    if (state->edits) {
+        if (status == XXWIDGETS_OK) status = button_cells(state->clear, 11, &clear);
+        if (status == XXWIDGETS_OK) status = button_cells(state->standard, 11, &standard);
+        if (status == XXWIDGETS_OK) status = button_cells(state->reset, 14, &reset);
+        if (status == XXWIDGETS_OK) status = button_cells(state->ok, 12, &ok);
+        if (clear + standard > w - 27) clear = standard = 11;
+        if (reset + ok + cancel > w - 6) {
+            reset = 14;
+            ok = cancel = 12;
+        }
     }
-    if (status == XXWIDGETS_OK && reset + ok + cancel <= 58) {
-        status = xxwidgets_widget_set_rect(state->reset, (xxwidgets_rect){2, 21, reset, 1});
-        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_rect(state->ok, (xxwidgets_rect){61 - cancel - ok, 21, ok, 1});
-        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_rect(state->close, (xxwidgets_rect){62 - cancel, 21, cancel, 1});
+    if (status != XXWIDGETS_OK) return status;
+    if (cancel > w - 4) cancel = w - 4;
+#define PLACE(member, x, y, width, height) \
+    do { \
+        status = xxwidgets_widget_set_rect(state->member, (xxwidgets_rect){x, y, width, height}); \
+        if (status != XXWIDGETS_OK) return status; \
+    } while (0)
+    PLACE(filter, 13, 1, w - 15, 1);
+    PLACE(table, 2, 3, w - 4, h - (state->edits ? 12 : 7));
+    PLACE(close, w - 2 - cancel, bottom, cancel, 1);
+    if (state->edits) {
+        PLACE(key_label, 2, bottom - 5, 10, 1);
+        PLACE(key, 13, bottom - 5, w - 17 - clear - standard, 1);
+        PLACE(clear, w - 3 - standard - clear, bottom - 5, clear, 1);
+        PLACE(standard, w - 2 - standard, bottom - 5, standard, 1);
+        PLACE(note, 2, bottom - 3, w - 4, 3);
+        PLACE(reset, 2, bottom, reset, 1);
+        PLACE(ok, w - 3 - cancel - ok, bottom, ok, 1);
     }
+#undef PLACE
     return status;
 }
 
 static xxwidgets_status build_editor(shortcuts_state *state)
 {
     xxwidgets_app *app = state->window->app;
-    xxwidgets_widget *label;
-    xxwidgets_status status = add(state, XXWIDGETS_LABEL, XXW_TR(app, XXW_N_("Shortcut")), 2, 17, 10, &label);
+    xxwidgets_status status = add(state, XXWIDGETS_LABEL, XXW_TR(app, XXW_N_("Shortcut")), 2, 17, 10, &state->key_label);
     if (status == XXWIDGETS_OK) status = add(state, XXWIDGETS_EDIT, "", 13, 17, 25, &state->key);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_tooltip(state->key, XXW_TR(app, XXW_N_("Press the new shortcut")));
     if (status == XXWIDGETS_OK) status = add(state, XXWIDGETS_BUTTON, XXW_TR(app, XXW_N_("Clear")), 39, 17, 11, &state->clear);
@@ -317,13 +357,12 @@ static xxwidgets_status build_editor(shortcuts_state *state)
     if (status == XXWIDGETS_OK) status = add(state, XXWIDGETS_BUTTON, XXW_TR(app, XXW_N_("Reset All")), 2, 21, 14, &state->reset);
     if (status == XXWIDGETS_OK) status = add(state, XXWIDGETS_BUTTON, XXW_TR(app, "OK"), 37, 21, 12, &state->ok);
     if (status == XXWIDGETS_OK) status = add(state, XXWIDGETS_BUTTON, XXW_TR(app, XXW_N_("Cancel")), 50, 21, 12, &state->close);
-    if (status == XXWIDGETS_OK) status = place_editor(state);
     return status == XXWIDGETS_OK ? show_selected(state) : status;
 }
 
 /* Both dialogs. edits, when not NULL, makes it the editor; it is changed only
  * after OK. */
-static xxwidgets_status run_dialog(xxwidgets_widget *owner, const xxwidgets_shortcut_entry *entries, xxwidgets_shortcut_edit *edits, size_t count, int *accepted)
+static xxwidgets_status run_dialog(xxwidgets_widget *owner, const xxwidgets_shortcut_entry *entries, xxwidgets_shortcut_edit *edits, size_t count, int *accepted, xxwidgets_shortcut_share_fn can_share)
 {
     xxwidgets_widget *previous_focus = NULL, *widget, *previous_modal, *previous_default, *label;
     int owner_enabled, owner_disabled = 0, modal_attached = 0;
@@ -342,6 +381,7 @@ static xxwidgets_status run_dialog(xxwidgets_widget *owner, const xxwidgets_shor
     if (app->dispatch_depth || app->polling || app->syncing || (app->modal_window && app->modal_window != owner) || app->quit) return XXWIDGETS_BUSY;
     memset(&state, 0, sizeof(state));
     state.entries = entries;
+    state.can_share = can_share;
     state.count = count;
     state.cells = (const char **)calloc(count ? count * 2 : 1, sizeof(*state.cells));
     if (!state.cells) return XXWIDGETS_OUT_OF_MEMORY;
@@ -379,6 +419,8 @@ static xxwidgets_status run_dialog(xxwidgets_widget *owner, const xxwidgets_shor
     status = xxwidgets_modal_create_at(owner, edits ? XXW_TR(app, XXW_N_("Shortcuts Editor")) : XXW_TR(app, XXW_N_("Shortcuts")), bounds, &state.window);
     if (status != XXWIDGETS_OK) goto finish;
     app->modal_window = state.window;
+    status = xxwidgets_window_set_minimum_size(state.window, edits ? 54 : 36, edits ? 16 : 12);
+    if (status != XXWIDGETS_OK) goto finish;
     bounds.x = 2;
     bounds.y = 1;
     bounds.width = 10;
@@ -400,6 +442,8 @@ static xxwidgets_status run_dialog(xxwidgets_widget *owner, const xxwidgets_shor
     if (status == XXWIDGETS_OK) status = fill_rows(&state);
     if (status != XXWIDGETS_OK) goto finish;
     status = edits ? build_editor(&state) : add(&state, XXWIDGETS_BUTTON, XXW_TR(app, XXW_N_("Close")), 50, 19, 12, &state.close);
+    if (status != XXWIDGETS_OK) goto finish;
+    status = shortcuts_layout(&state);
     if (status != XXWIDGETS_OK) goto finish;
     /* Enter: the read-only dialog's only button, or OK. */
     app->modal_default = edits ? state.ok : state.close;
@@ -454,10 +498,15 @@ finish:
 xxwidgets_status xxwidgets_shortcuts_dialog(xxwidgets_widget *owner, const xxwidgets_shortcut_entry *entries, size_t count)
 {
     if (!entries && count) return XXWIDGETS_INVALID_ARGUMENT;
-    return run_dialog(owner, entries, NULL, count, NULL);
+    return run_dialog(owner, entries, NULL, count, NULL, NULL);
 }
 
 xxwidgets_status xxwidgets_shortcuts_editor(xxwidgets_widget *owner, xxwidgets_shortcut_edit *entries, size_t count, int *accepted)
+{
+    return xxwidgets_shortcuts_editor_scoped(owner, entries, count, accepted, NULL);
+}
+
+xxwidgets_status xxwidgets_shortcuts_editor_scoped(xxwidgets_widget *owner, xxwidgets_shortcut_edit *entries, size_t count, int *accepted, xxwidgets_shortcut_share_fn can_share)
 {
     char key[XXWIDGETS_SHORTCUT_TEXT_MAX], other[XXWIDGETS_SHORTCUT_TEXT_MAX];
     size_t i, j;
@@ -469,8 +518,8 @@ xxwidgets_status xxwidgets_shortcuts_editor(xxwidgets_widget *owner, xxwidgets_s
             return XXWIDGETS_INVALID_ARGUMENT;
         for (j = 0; j < i; ++j) {
             (void)normalize(entries[j].key, other);
-            if (key[0] && !strcmp(key, other)) return XXWIDGETS_INVALID_ARGUMENT;
+            if (key[0] && !strcmp(key, other) && (!can_share || !can_share(i, j))) return XXWIDGETS_INVALID_ARGUMENT;
         }
     }
-    return run_dialog(owner, NULL, entries, count, accepted);
+    return run_dialog(owner, NULL, entries, count, accepted, can_share);
 }

@@ -10,21 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef XXWIDGETS_FILTER_GLIB
-#include <glib.h>
-
-/* A search for a composed character must also find its decomposed form.
- * Fold before composing to handle expansions such as German sharp s. */
-static char *fold_filter_text(const char *text)
-{
-    char *folded, *normalized;
-    if (!g_utf8_validate(text, -1, NULL)) return NULL;
-    folded = g_utf8_casefold(text, -1);
-    normalized = g_utf8_normalize(folded, -1, G_NORMALIZE_DEFAULT_COMPOSE);
-    g_free(folded);
-    return normalized;
-}
-#endif
+#include "xxwidgets_filter_text.h"
 
 int xxwidgets_table_filterable(const xxwidgets_widget *widget)
 {
@@ -41,22 +27,6 @@ static int filters_active(const xxwidgets_widget *widget)
     for (i = 0; i < widget->table_filter_count; ++i)
         if (widget->table_filters[i] && widget->table_filters[i][0]) return 1;
     return 0;
-}
-
-/* Case-insensitive for ASCII; other bytes must match exactly. */
-static int contains(const char *text, const char *needle)
-{
-    size_t length = strlen(needle), i;
-    for (; *text; ++text) {
-        for (i = 0; i < length && text[i]; ++i) {
-            unsigned char a = (unsigned char)text[i], b = (unsigned char)needle[i];
-            if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + 32);
-            if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + 32);
-            if (a != b) break;
-        }
-        if (i == length) return 1;
-    }
-    return !length;
 }
 
 static uint64_t rows_key(const xxwidgets_widget *widget)
@@ -101,21 +71,10 @@ static void ensure_rows(const xxwidgets_widget *constant)
             if (!filter || !*filter) continue;
             cell = xxwidgets_tabular_model_cell(widget, row, column);
 #ifdef XXWIDGETS_FILTER_GLIB
-            /* Keep the allocation-free comparison for addresses and numbers. */
-            if (folded[column]) {
-                if (g_str_is_ascii(cell)) {
-                    keep = contains(cell, folded[column]);
-                    continue;
-                }
-                char *value = fold_filter_text(cell);
-                if (value) {
-                    keep = strstr(value, folded[column]) != NULL;
-                    g_free(value);
-                    continue;
-                }
-            }
+            keep = filter_contains(cell, filter, folded[column]);
+#else
+            keep = filter_contains(cell, filter, NULL);
 #endif
-            keep = contains(cell, filter);
         }
         if (keep) widget->table_rows[shown++] = row;
     }

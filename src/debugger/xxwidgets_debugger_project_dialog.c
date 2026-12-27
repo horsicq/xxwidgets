@@ -159,7 +159,7 @@ typedef struct project_state {
     char probed_program[4096];
     int backend_values[10], backend_count, preferred_emulate, type_count;
     xxwidgets_debugger_project_format initial_format;
-    int done, pending, accepted, program_dirty, backend_dirty, fields_dirty, probed;
+    int done, pending, accepted, program_dirty, backend_dirty, fields_dirty, probed, program_too_long;
     xxwidgets_status layout_status;
 } project_state;
 
@@ -234,6 +234,7 @@ static void project_event(xxwidgets_app *app, const xxwidgets_event *event, void
         else if (event->widget == state->browse) state->pending = PROJECT_BROWSE;
         else if (event->widget == state->folder) state->pending = PROJECT_FOLDER;
     } else if (event->type == XXWIDGETS_EVENT_SELECT && event->widget == state->backend) state->backend_dirty = 1;
+    else if (event->type == XXWIDGETS_EVENT_SELECT && event->widget == state->function) state->fields_dirty = 1;
     else if (event->type == XXWIDGETS_EVENT_CHANGE && event->widget == state->program) state->program_dirty = 1;
     else if (event->type == XXWIDGETS_EVENT_CHANGE && (event->widget == state->arguments || event->widget == state->directory))
         state->fields_dirty = 1;
@@ -348,7 +349,7 @@ static xxwidgets_status project_apply_mode(project_state *state)
     /* A file with just one backend must not overwrite the user's choice
      * when browsing back to a file with both backends. */
     if (!dos && state->backend_count > 1 && state->backend_values[0] == BACKEND_NATIVE) state->preferred_emulate = emulate;
-    int launchable = state->backend_count && mode != BACKEND_UNAVAILABLE;
+    int launchable = !state->program_too_long && state->backend_count && mode != BACKEND_UNAVAILABLE;
     int show_x86 = project_x86_controls(arch);
     xxwidgets_widget *x86_controls[] = {state->cpu_label, state->cpu, state->syntax_label, state->syntax};
     for (size_t i = 0; i < sizeof(x86_controls) / sizeof(*x86_controls); ++i) {
@@ -444,7 +445,7 @@ static int compare_export_names(const void *left, const void *right)
 
 static xxwidgets_status project_refresh(project_state *state, int *changed)
 {
-    char program[4096];
+    char program[sizeof(state->probed_program)];
     const wchar_t *labels[10];
     int selected = 0, old_mode = project_mode(state), old_format = 0, new_format = 0, reset_format;
     int preferred = state->preferred_emulate;
@@ -453,6 +454,12 @@ static xxwidgets_status project_refresh(project_state *state, int *changed)
     *changed = 0;
     if (!state->options.probe && !state->probe_exports) return XXWIDGETS_OK;
     status = xxwidgets_widget_get_text(state->program, program, sizeof(program), NULL);
+    /* Keep the editable text intact. Never probe a truncated path. */
+    state->program_too_long = status == XXWIDGETS_BUFFER_TOO_SMALL;
+    if (state->program_too_long) {
+        program[0] = 0;
+        status = XXWIDGETS_OK;
+    }
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->format, &old_format);
     if (status == XXWIDGETS_OK && state->probe_exports) {
         state->exports->count = 0;
@@ -580,13 +587,20 @@ static int valid_settings(const xxwidgets_debugger_project_settings *settings)
  * when editing a saved export and when preparing the launch arguments. */
 static const char argument_space[] = " \t\r\n\v\f";
 
+static xxwidgets_status read_project_field(xxwidgets_widget *field, char *text, size_t capacity)
+{
+    xxwidgets_status status = xxwidgets_widget_get_text(field, text, capacity, NULL);
+    if (status == XXWIDGETS_BUFFER_TOO_SMALL) (void)xxwidgets_widget_focus(field);
+    return status;
+}
+
 static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_project_settings *selected, char *error, size_t error_capacity)
 {
     int breakpoint, emulate, format, argc = 0;
     char **argv = NULL;
-    xxwidgets_status status = xxwidgets_widget_get_text(state->program, selected->program, sizeof(selected->program), NULL);
-    if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_text(state->arguments, selected->arguments, sizeof(selected->arguments), NULL);
-    if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_text(state->directory, selected->working_directory, sizeof(selected->working_directory), NULL);
+    xxwidgets_status status = read_project_field(state->program, selected->program, sizeof(selected->program));
+    if (status == XXWIDGETS_OK) status = read_project_field(state->arguments, selected->arguments, sizeof(selected->arguments));
+    if (status == XXWIDGETS_OK) status = read_project_field(state->directory, selected->working_directory, sizeof(selected->working_directory));
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->breakpoint, &breakpoint);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->type, &selected->breakpoint_type);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->cpu, &selected->cpu_profile);
@@ -615,6 +629,7 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
     struct stat dir;
     if (status == XXWIDGETS_OK && !emulate && selected->working_directory[0] &&
         (stat(selected->working_directory, &dir) || !S_ISDIR(dir.st_mode))) {
+        (void)xxwidgets_widget_focus(state->directory);
         snprintf(error, error_capacity, "Choose an existing working directory.");
         return XXWIDGETS_INVALID_ARGUMENT;
     }
@@ -628,6 +643,7 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
     selected->emulate = emulate;
     selected->format = (xxwidgets_debugger_project_format)format;
     if (!selected->program[0]) {
+        (void)xxwidgets_widget_focus(state->program);
         snprintf(error, error_capacity, "Choose a program to debug.");
         return XXWIDGETS_INVALID_ARGUMENT;
     }
@@ -655,11 +671,13 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
             }
             int n = snprintf(command, sizeof(command), "--export=%s%s%s", state->function->items[index], *args ? " " : "", args);
             if (n < 0 || (size_t)n >= sizeof(command)) {
+                (void)xxwidgets_widget_focus(state->arguments);
                 snprintf(error, error_capacity, "Argument list is too long for the selected export.");
                 return XXWIDGETS_INVALID_ARGUMENT;
             }
             strcpy(selected->arguments, command);
         } else if ((!manual && !state->info.elf_initializer) || (manual && !strcspn(args + 9, argument_space))) {
+            (void)xxwidgets_widget_focus(manual || state->function->item_count <= 1 ? state->arguments : state->function);
             snprintf(error, error_capacity, "Choose an exported ELF function.");
             return XXWIDGETS_INVALID_ARGUMENT;
         }
@@ -682,8 +700,10 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
     xxwidgets_debugger_arguments_free(argc, argv);
     if (status == XXWIDGETS_OK && emulate && argc > 1 && no_command_line(selected->format, selected_arch)) {
         snprintf(error, error_capacity, "This target has no command line. Clear the Arguments field.");
-        return XXWIDGETS_INVALID_ARGUMENT;
+        status = XXWIDGETS_INVALID_ARGUMENT;
     }
+    if (status == XXWIDGETS_INVALID_ARGUMENT || status == XXWIDGETS_BUFFER_TOO_SMALL)
+        (void)xxwidgets_widget_focus(state->arguments);
     return status;
 }
 
@@ -697,7 +717,7 @@ static xxwidgets_status project_dialog(xxwidgets_widget *owner, xxwidgets_debugg
                                       L"Generic Intel", L"Generic AMD", L"Generic x86", L"Intel Skylake", L"AMD Zen 4"};
     static const wchar_t *const backends[] = {L"Native debugger", L"Emulator"};
     static const char *const formats[] = {"auto", "com", "mz", "pe32", "pe64", "elf32", "elf64", "macho32", "macho64", "hunk", "lx", "ne", "dos-exe", "prg", "cpm-z80", "cpm-8080", "cbm-prg", "s19-6800", "s19-6809", "dex", "apk", "cil", "macho-i386", "macho-arm", "macho-x64", "macho-arm64", "macho-arm64e"};
-    static const xxwidgets_shortcut shortcuts[] = {{"Escape", DIALOG_CANCEL}, {"Ctrl+O", PROJECT_BROWSE}};
+    static const xxwidgets_shortcut shortcuts[] = {{"Escape", DIALOG_CANCEL}, {"Ctrl+O", PROJECT_BROWSE}, {"Ctrl+Shift+O", PROJECT_FOLDER}};
     project_state state = {0};
     xxwidgets_debugger_project_settings selected = {0};
     xxwidgets_status status;
@@ -773,6 +793,8 @@ static xxwidgets_status project_dialog(xxwidgets_widget *owner, xxwidgets_debugg
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state.format, settings->emulate ? settings->format : XXWIDGETS_DEBUGGER_FORMAT_AUTO);
     if (status == XXWIDGETS_OK) status = project_apply_mode(&state);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state.browse, xxwidgets_file_dialog_available(state.modal.app));
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_tooltip(state.browse, XXW_TR(state.modal.app, "Open program (Ctrl+O)"));
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_tooltip(state.folder, XXW_TR(state.modal.app, "Choose working directory (Ctrl+Shift+O)"));
     if (status == XXWIDGETS_OK) status = xxwidgets_window_set_shortcuts(state.modal.window, shortcuts, sizeof(shortcuts) / sizeof(shortcuts[0]));
     if (status == XXWIDGETS_OK) status = project_layout(&state);
     if (status == XXWIDGETS_OK) {
@@ -798,7 +820,7 @@ static xxwidgets_status project_dialog(xxwidgets_widget *owner, xxwidgets_debugg
     if (!project_mode(&state) && row >= 2) row = row == 2 ? 0 : row - 1;
     if (status == XXWIDGETS_OK && row < state.type_count)
         status = xxwidgets_widget_set_value(state.type, row);
-    if (status == XXWIDGETS_OK) status = modal_show(&state.modal, state.arguments, state.start);
+    if (status == XXWIDGETS_OK) status = modal_show(&state.modal, settings->program[0] ? state.arguments : state.program, state.start);
     while (status == XXWIDGETS_OK && !state.done && !state.modal.app->quit) {
         status = xxwidgets_app_poll(state.modal.app, 30);
         if (status == XXWIDGETS_OK) status = state.layout_status;
@@ -808,7 +830,7 @@ static xxwidgets_status project_dialog(xxwidgets_widget *owner, xxwidgets_debugg
         if (state.program_dirty) {
             state.program_dirty = 0;
             status = project_refresh(&state, &changed);
-            if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_text(state.error, "");
+            state.fields_dirty = 1;
         }
         if (status == XXWIDGETS_OK && state.backend_dirty) {
             state.backend_dirty = 0;
@@ -817,7 +839,8 @@ static xxwidgets_status project_dialog(xxwidgets_widget *owner, xxwidgets_debugg
         }
         if (status == XXWIDGETS_OK && state.fields_dirty) {
             state.fields_dirty = 0;
-            status = xxwidgets_widget_set_text(state.error, "");
+            status = xxwidgets_widget_set_text(state.error, state.program_too_long ?
+                XXW_TR(state.modal.app, "A path or argument list is too long.") : "");
         }
         if (status != XXWIDGETS_OK) break;
         if ((pending == PROJECT_BROWSE || pending == PROJECT_FOLDER) && xxwidgets_file_dialog_available(state.modal.app)) {
@@ -826,12 +849,19 @@ static xxwidgets_status project_dialog(xxwidgets_widget *owner, xxwidgets_debugg
             int folder = pending == PROJECT_FOLDER;
             xxwidgets_widget *field = folder ? state.directory : state.program;
             status = xxwidgets_widget_get_text(field, initial, sizeof(initial), NULL);
+            if (status == XXWIDGETS_BUFFER_TOO_SMALL) {
+                initial[0] = 0;
+                status = XXWIDGETS_OK;
+            }
             if (status == XXWIDGETS_OK) status = xxwidgets_file_dialog(state.modal.window, folder ? XXWIDGETS_FILE_DIALOG_FOLDER : XXWIDGETS_FILE_DIALOG_OPEN,
                                                                      folder ? "Working directory" : "Open File", initial, &path, &picked);
             if (status == XXWIDGETS_OK && picked) {
                 status = xxwidgets_widget_set_text(field, path);
-                if (!folder && status == XXWIDGETS_OK) status = project_refresh(&state, &changed);
-                state.program_dirty = 0;
+                if (!folder && status == XXWIDGETS_OK) {
+                    state.program_dirty = 0;
+                    status = project_refresh(&state, &changed);
+                }
+                state.fields_dirty = 1;
             }
             free(path);
         } else if (pending == PROJECT_ACCEPT) {

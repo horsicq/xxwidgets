@@ -60,6 +60,12 @@ typedef struct xxwidgets_shortcut_edit {
  * those of xxwidgets_shortcuts_dialog. */
 XXWIDGETS_API xxwidgets_status xxwidgets_shortcuts_editor(xxwidgets_widget *owner, xxwidgets_shortcut_edit *entries, size_t count, int *accepted);
 
+/* Optional symmetric predicate for actions in mutually exclusive focus scopes.
+ * Indices refer to the original entries, independent of the current filter.
+ * NULL keeps the ordinary editor's global uniqueness rule. */
+typedef int (*xxwidgets_shortcut_share_fn)(size_t first, size_t second);
+XXWIDGETS_API xxwidgets_status xxwidgets_shortcuts_editor_scoped(xxwidgets_widget *owner, xxwidgets_shortcut_edit *entries, size_t count, int *accepted, xxwidgets_shortcut_share_fn can_share);
+
 #ifdef __cplusplus
 }
 #endif
