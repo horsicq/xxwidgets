@@ -360,7 +360,9 @@ static xxwidgets_status project_apply_mode(project_state *state)
     if (state->probed) {
         const char *profile = dos ? "DOS EXE / x86 / MS-DOS" : state->info.target;
         if (slice >= 0) profile = macho_choices[slice].profile;
-        if (mode == BACKEND_KVM) profile = "KVM / x86-16 / isolated test / 64 KiB";
+        if (mode == BACKEND_KVM)
+            profile = format == XXWIDGETS_DEBUGGER_FORMAT_MZ ? "KVM / MZ / x86-16 / isolated test / 128 KiB"
+                                                            : "KVM / COM / x86-16 / isolated test / 64 KiB";
         if (mode == BACKEND_UNAVAILABLE) profile = "Atari PRG unavailable / choose MOS 6502 for code at 0x1A60";
         if (mode == BACKEND_CBM) profile = "Commodore PRG / MOS 6502 / flat memory / PC 0x1A60";
         if (dos && !state->info.backends) profile = "DOS stub only / x86 / MS-DOS";
@@ -378,6 +380,8 @@ static xxwidgets_status project_apply_mode(project_state *state)
         if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->start, launchable);
         if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->type, launchable);
         if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->arguments, mode != BACKEND_KVM);
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->directory, mode != BACKEND_KVM);
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->folder, mode != BACKEND_KVM);
         if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(state->breakpoint, launchable);
         if (status != XXWIDGETS_OK) return status;
     }
@@ -430,7 +434,9 @@ static int valid_project_info(const xxwidgets_debugger_project_info *info)
         if (!*name || !memchr(name, 0, sizeof(info->elf_functions[0])) ||
             name[strspn(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.$@")]) return 0;
     }
-    if ((info->backends & XXWIDGETS_DEBUGGER_PROJECT_KVM) && info->format != XXWIDGETS_DEBUGGER_FORMAT_COM) return 0;
+    if ((info->backends & XXWIDGETS_DEBUGGER_PROJECT_KVM) &&
+        (info->arch != XXWIDGETS_DEBUGGER_ARCH_X86_16 ||
+         (info->format != XXWIDGETS_DEBUGGER_FORMAT_COM && info->format != XXWIDGETS_DEBUGGER_FORMAT_MZ))) return 0;
     if ((info->backends & XXWIDGETS_DEBUGGER_PROJECT_CBM_ALTERNATE) && info->format != XXWIDGETS_DEBUGGER_FORMAT_ATARI_PRG) return 0;
     if ((info->backends & XXWIDGETS_DEBUGGER_PROJECT_MACHO_MASK) &&
         (info->format != XXWIDGETS_DEBUGGER_FORMAT_MACHO32 && info->format != XXWIDGETS_DEBUGGER_FORMAT_MACHO64)) return 0;
@@ -607,13 +613,18 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
     int breakpoint, emulate, format, argc = 0;
     char **argv = NULL;
     xxwidgets_status status = read_project_field(state->program, selected->program, sizeof(selected->program));
-    if (status == XXWIDGETS_OK) status = read_project_field(state->arguments, selected->arguments, sizeof(selected->arguments));
-    if (status == XXWIDGETS_OK) status = read_project_field(state->directory, selected->working_directory, sizeof(selected->working_directory));
+    int mode = project_mode(state);
+    if (mode == BACKEND_KVM) {
+        selected->arguments[0] = 0;
+        selected->working_directory[0] = 0;
+    } else {
+        if (status == XXWIDGETS_OK) status = read_project_field(state->arguments, selected->arguments, sizeof(selected->arguments));
+        if (status == XXWIDGETS_OK) status = read_project_field(state->directory, selected->working_directory, sizeof(selected->working_directory));
+    }
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->breakpoint, &breakpoint);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->type, &selected->breakpoint_type);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->cpu, &selected->cpu_profile);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_get_value(state->syntax, &selected->att_syntax);
-    int mode = project_mode(state);
     emulate = mode != BACKEND_NATIVE;
     int slice = macho_choice(mode);
     xxwidgets_debugger_arch selected_arch = slice >= 0 ? macho_choices[slice].arch : state->info.arch;
@@ -649,7 +660,6 @@ static xxwidgets_status read_settings(project_state *state, xxwidgets_debugger_p
     }
     selected->breakpoint = (xxwidgets_debugger_initial_breakpoint)breakpoint;
     selected->emulate = mode == BACKEND_KVM ? XXWIDGETS_DEBUGGER_ENGINE_KVM : emulate;
-    if (mode == BACKEND_KVM) selected->arguments[0] = 0;
     selected->format = (xxwidgets_debugger_project_format)format;
     if (!selected->program[0]) {
         (void)xxwidgets_widget_focus(state->program);
