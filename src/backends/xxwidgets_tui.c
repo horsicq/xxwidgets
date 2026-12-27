@@ -264,6 +264,21 @@ static size_t tui_next(const char *text, size_t offset)
     return offset + (length ? length : 1);
 }
 
+/* Terminal words are separated by blanks, just as for Ctrl+W. */
+static size_t tui_word_left(const char *text, size_t at)
+{
+    while (at && (text[at - 1] == ' ' || text[at - 1] == '\t')) --at;
+    while (at && text[at - 1] != ' ' && text[at - 1] != '\t') at = tui_previous(text, at);
+    return at;
+}
+
+static size_t tui_word_right(const char *text, size_t at)
+{
+    while (text[at] && text[at] != ' ' && text[at] != '\t') at = tui_next(text, at);
+    while (text[at] == ' ' || text[at] == '\t') ++at;
+    return at;
+}
+
 static int tui_eligible(const xxwidgets_widget *widget)
 {
     return xxwidgets_focusable(widget) && widget->visible && widget->enabled && widget->parent && widget->parent->visible && widget->parent->enabled;
@@ -1412,6 +1427,13 @@ static xxwidgets_status tui_dimensions(tui_state *state)
     return XXWIDGETS_OK;
 }
 
+#ifndef _WIN32
+static int tui_paste_target(const xxwidgets_widget *widget)
+{
+    return tui_eligible(widget) && (widget->kind == XXWIDGETS_EDIT || xxwidgets_codeview_kind(widget));
+}
+#endif
+
 static xxwidgets_status tui_present(tui_state *state)
 {
 #ifdef _WIN32
@@ -1509,7 +1531,7 @@ static xxwidgets_status tui_present(tui_state *state)
         }
         lines += changed[row];
     }
-    int paste = state->focus && xxwidgets_codeview_kind(state->focus) && tui_eligible(state->focus);
+    int paste = tui_paste_target(state->focus);
     if (!lines && paste == state->die_paste_enabled && state->cursor_visible == state->presented_cursor &&
         (!state->cursor_visible || (state->cursor_x == state->presented_x && state->cursor_y == state->presented_y)))
         return XXWIDGETS_OK;
@@ -1904,11 +1926,16 @@ static xxwidgets_status tui_key(xxwidgets_app *app, uint32_t key, unsigned int m
     if (widget->kind == XXWIDGETS_EDIT) {
         tui_edit *edit = (tui_edit *)widget->platform;
         size_t length = strlen(widget->text);
+        int word = modifiers == XXWIDGETS_MOD_CTRL;
         char encoded[4];
         if (edit->caret > length) edit->caret = length;
         switch (key) {
-            case TUI_KEY_LEFT: edit->caret = tui_previous(widget->text, edit->caret); break;
-            case TUI_KEY_RIGHT: edit->caret = tui_next(widget->text, edit->caret); break;
+            case TUI_KEY_LEFT:
+                edit->caret = word ? tui_word_left(widget->text, edit->caret) : tui_previous(widget->text, edit->caret);
+                break;
+            case TUI_KEY_RIGHT:
+                edit->caret = word ? tui_word_right(widget->text, edit->caret) : tui_next(widget->text, edit->caret);
+                break;
             case TUI_KEY_HOME: edit->caret = 0; break;
             case TUI_KEY_END: edit->caret = length; break;
             case TUI_KEY_ENTER:
@@ -1920,20 +1947,20 @@ static xxwidgets_status tui_key(xxwidgets_app *app, uint32_t key, unsigned int m
             case 21: /* Ctrl+U */
             case 23: { /* Ctrl+W */
                 if (!edit->caret || (modifiers & ~XXWIDGETS_MOD_CTRL)) return XXWIDGETS_OK;
-                size_t start = 0;
-                if (key == 23) {
-                    start = edit->caret;
-                    while (start && (widget->text[start - 1] == ' ' || widget->text[start - 1] == '\t')) --start;
-                    while (start && widget->text[start - 1] != ' ' && widget->text[start - 1] != '\t')
-                        start = tui_previous(widget->text, start);
-                }
+                size_t start = key == 23 ? tui_word_left(widget->text, edit->caret) : 0;
                 return tui_change_edit(widget, start, edit->caret, NULL, 0);
             }
             case TUI_KEY_BACKSPACE:
-                if (edit->caret) return tui_change_edit(widget, tui_previous(widget->text, edit->caret), edit->caret, NULL, 0);
+                if (edit->caret) {
+                    size_t start = word ? tui_word_left(widget->text, edit->caret) : tui_previous(widget->text, edit->caret);
+                    return tui_change_edit(widget, start, edit->caret, NULL, 0);
+                }
                 break;
             case TUI_KEY_DELETE:
-                if (edit->caret < length) return tui_change_edit(widget, edit->caret, tui_next(widget->text, edit->caret), NULL, 0);
+                if (edit->caret < length) {
+                    size_t end = word ? tui_word_right(widget->text, edit->caret) : tui_next(widget->text, edit->caret);
+                    return tui_change_edit(widget, edit->caret, end, NULL, 0);
+                }
                 break;
             default:
                 if (key >= 32 && key < 0x110000 && key != 127 && !(key >= 0xd800 && key <= 0xdfff))
@@ -2354,6 +2381,23 @@ static void tui_die_paste_append(tui_state *state, const unsigned char *bytes, s
     state->die_paste[state->die_paste_length] = 0;
 }
 
+/* Paste once at the caret. Never dispatch pasted control bytes as keys or
+ * activate the dialog for a trailing newline copied along with a path. */
+static void tui_paste_edit(xxwidgets_widget *widget, char *bytes, size_t length)
+{
+    tui_edit *edit = (tui_edit *)widget->platform;
+    size_t used = 0;
+    while (length && (bytes[length - 1] == '\r' || bytes[length - 1] == '\n')) --length;
+    for (size_t i = 0; i < length; ++i) {
+        unsigned char c = (unsigned char)bytes[i];
+        if (c == '\r' && i + 1 < length && bytes[i + 1] == '\n') ++i;
+        if (c == '\r' || c == '\n' || c == '\t') bytes[used++] = ' ';
+        else if (c >= 32 && c != 127) bytes[used++] = (char)c;
+    }
+    if (used && edit->caret <= strlen(widget->text))
+        (void)tui_change_edit(widget, edit->caret, edit->caret, bytes, used);
+}
+
 static int tui_die_paste_consume(xxwidgets_app *app)
 {
     static const unsigned char end[] = "\033[201~";
@@ -2368,8 +2412,10 @@ static int tui_die_paste_consume(xxwidgets_app *app)
             state->input_length -= at;
             state->die_paste_active = 0;
             state->die_paste_target = NULL;
-            if (!state->die_paste_discard && state->die_paste_length && target == state->focus && target && tui_eligible(target))
-                (void)xxwidgets_codeview_input(target, state->die_paste);
+            if (!state->die_paste_discard && state->die_paste_length && target == state->focus && tui_paste_target(target)) {
+                if (target->kind == XXWIDGETS_EDIT) tui_paste_edit(target, state->die_paste, state->die_paste_length);
+                else (void)xxwidgets_codeview_input(target, state->die_paste);
+            }
             state->die_paste_length = 0;
             state->dirty = 1;
             return 1;
@@ -2494,7 +2540,7 @@ static xxwidgets_status tui_parse(xxwidgets_app *app)
                                 state->die_paste_active = 1;
                                 state->die_paste_discard = 0;
                                 state->die_paste_length = 0;
-                                state->die_paste_target = state->focus && xxwidgets_codeview_kind(state->focus) ? state->focus : NULL;
+                                state->die_paste_target = tui_paste_target(state->focus) ? state->focus : NULL;
                                 key = 0;
                             } else if (parameters[0] == 201) key = 0;
                             else if (parameters[0] == 2) key = TUI_KEY_INSERT;
