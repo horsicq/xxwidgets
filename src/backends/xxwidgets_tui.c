@@ -588,10 +588,19 @@ static void tui_box(tui_state *state, tui_clip clip, long long x, long long y, l
     tui_put(state, clip, x + width - 1, y + height - 1, '+', style);
 }
 
+/* Keep modal dialogs reachable after a terminal resize without changing
+ * their saved position. Drawing and pointer input must use the same origin. */
+static long long tui_window_left(const tui_state *state, const xxwidgets_widget *window)
+{
+    long long x = window->rect.x, width = (long long)window->rect.width + 2;
+    if (window == window->app->modal_window && x + width > state->columns) x = width <= state->columns ? state->columns - width : 0;
+    return x;
+}
+
 static size_t tui_hexview_horizontal_max(tui_state *state, xxwidgets_widget *widget)
 {
     tui_hexview *hexview = (tui_hexview *)widget->platform;
-    long long x = (long long)widget->parent->rect.x + 1 + widget->rect.x;
+    long long x = tui_window_left(state, widget->parent) + 1 + widget->rect.x;
     int width = widget->rect.width;
     size_t visible;
     if (width > widget->parent->rect.width - widget->rect.x) width = widget->parent->rect.width - widget->rect.x;
@@ -617,7 +626,7 @@ static size_t tui_hexview_horizontal_max(tui_state *state, xxwidgets_widget *wid
 
 static size_t tui_hexview_visible(tui_state *state, xxwidgets_widget *widget)
 {
-    long long x = (long long)widget->parent->rect.x + 1 + widget->rect.x;
+    long long x = tui_window_left(state, widget->parent) + 1 + widget->rect.x;
     int width = widget->rect.width;
     if (width > widget->parent->rect.width - widget->rect.x) width = widget->parent->rect.width - widget->rect.x;
     if ((long long)width > state->columns - x) width = (int)(state->columns - x);
@@ -1351,7 +1360,7 @@ static long long tui_window_top(const tui_state *state, const xxwidgets_widget *
 static void tui_window(xxwidgets_app *app, xxwidgets_widget *window)
 {
     tui_state *state = (tui_state *)app->platform;
-    long long x = window->rect.x, y = tui_window_top(state, window);
+    long long x = tui_window_left(state, window), y = tui_window_top(state, window);
     tui_clip screen = {0, 0, state->columns, state->rows};
     tui_clip outer = {x, y, x + (long long)window->rect.width + 2, y + (long long)window->rect.height + 2};
     tui_clip client = {x + 1, y + 1, outer.right - 1, outer.bottom - 1};
@@ -1643,7 +1652,7 @@ static void tui_dropdown(xxwidgets_app *app)
     visible = widget->item_count < 8 ? widget->item_count : 8;
     if (visible > (size_t)state->rows - 2) visible = (size_t)state->rows - 2;
     start = tui_dropdown_row(state, widget) >= (int)visible ? (size_t)tui_dropdown_row(state, widget) - visible + 1 : 0;
-    x = widget->parent->rect.x + widget->rect.x + 1;
+    x = tui_window_left(state, widget->parent) + widget->rect.x + 1;
     y = tui_window_top(state, widget->parent) + widget->rect.y + 2;
     width = widget->rect.width > 20 ? widget->rect.width : 20;
     if (width > state->columns) width = state->columns;
@@ -1839,7 +1848,13 @@ static xxwidgets_status tui_key(xxwidgets_app *app, uint32_t key, unsigned int m
             return status;
         }
     }
-    if (tui_shortcut(widget, key, modifiers)) return XXWIDGETS_OK;
+    /* A status-only window can have no focusable children during a resize.
+       Route shortcuts and close to the same visible, enabled window. */
+    xxwidgets_widget *window = widget ? widget->parent : NULL;
+    if (!window)
+        for (window = app->widgets; window; window = window->next)
+            if (window->kind == XXWIDGETS_WINDOW && window->visible && window->enabled) break;
+    if (tui_shortcut(widget ? widget : window, key, modifiers)) return XXWIDGETS_OK;
     if (key == TUI_KEY_TAB || key == TUI_KEY_BACKTAB) {
         /* A pick that started an operation has already moved focus. */
         tui_dropdown_pick(state, 1);
@@ -1852,10 +1867,6 @@ static xxwidgets_status tui_key(xxwidgets_app *app, uint32_t key, unsigned int m
             state->dirty = 1;
             return XXWIDGETS_OK;
         }
-        xxwidgets_widget *window = widget ? widget->parent : NULL;
-        if (!window)
-            for (window = app->widgets; window; window = window->next)
-                if (window->kind == XXWIDGETS_WINDOW && window->visible && window->enabled) break;
         if (window) {
             state->yield_input = 1;
             xxwidgets_emit(window, XXWIDGETS_EVENT_CLOSE, 0);
@@ -2308,16 +2319,16 @@ static void tui_mouse(xxwidgets_app *app, long long column, long long row, int a
         for (widget = app->widgets; widget; widget = widget->next) {
             long long x, y;
             if (widget->kind != XXWIDGETS_WINDOW || !widget->visible || (pass == 0) == (widget == active)) continue;
-            x = widget->rect.x;
+            x = tui_window_left(state, widget);
             y = tui_window_top(state, widget);
             if (column >= x && row >= y && column < x + (long long)widget->rect.width + 2 && row < y + (long long)widget->rect.height + 2) window = widget;
         }
     if (window)
         for (widget = app->widgets; widget; widget = widget->next) {
-            long long x = window->rect.x + 1 + widget->rect.x, y = tui_window_top(state, window) + 1 + widget->rect.y;
+            long long x = tui_window_left(state, window) + 1 + widget->rect.x, y = tui_window_top(state, window) + 1 + widget->rect.y;
             if (widget->parent != window || widget->kind != XXWIDGETS_CANVAS || !widget->imageview || !widget->visible) continue;
             if (column >= x && row >= y && column < x + widget->rect.width && row < y + widget->rect.height &&
-                column < window->rect.x + 1 + (long long)window->rect.width && row < tui_window_top(state, window) + 1 + (long long)window->rect.height) {
+                column < tui_window_left(state, window) + 1 + (long long)window->rect.width && row < tui_window_top(state, window) + 1 + (long long)window->rect.height) {
                 hit = widget;
                 left = x;
                 top = y;
@@ -3119,7 +3130,7 @@ static size_t tui_hexview_page_rows(const xxwidgets_widget *widget)
     const tui_state *state = widget->app->platform;
     const xxwidgets_widget *window = widget->parent;
     if (!state || !window) return (size_t)(widget->rect.height > 1 ? widget->rect.height - 1 : 1);
-    long long x = (long long)window->rect.x + 1, y = tui_window_top(state, window) + 1;
+    long long x = tui_window_left(state, window) + 1, y = tui_window_top(state, window) + 1;
     tui_clip client = {x, y, x + window->rect.width, y + window->rect.height};
     tui_clip bounds = {x + widget->rect.x, y + widget->rect.y, x + widget->rect.x + widget->rect.width, y + widget->rect.y + widget->rect.height};
     tui_clip screen = {0, 0, state->columns, state->rows};

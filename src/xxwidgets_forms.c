@@ -554,7 +554,7 @@ static xxwidgets_status searchable_dialog(xxwidgets_widget *owner, const char *t
     xxwidgets_widget *summary = NULL;
     char(*labels)[512] = NULL;
     size_t *mapping = NULL, visible = 0;
-    char filter[1024] = "";
+    char filter[sizeof(state->filter)] = "";
     size_t selected_index = 0;
     int restore = state != NULL;
     int selected_action = 0, commit = 0;
@@ -589,15 +589,14 @@ static xxwidgets_status searchable_dialog(xxwidgets_widget *owner, const char *t
             int initial = 0;
             modal.filter_changed = 0;
             status = xxwidgets_widget_get_text(modal.filter, filter, sizeof(filter), NULL);
-            if (status == XXWIDGETS_BUFFER_TOO_SMALL) {
-                status = XXWIDGETS_OK;
-                filter[sizeof(filter) - 1] = 0;
-            }
+            /* A prefix may match an unrelated action. Never commit a truncated query. */
+            int too_long = status == XXWIDGETS_BUFFER_TOO_SMALL;
+            if (too_long) status = XXWIDGETS_OK;
             if (status != XXWIDGETS_OK) break;
             visible = 0;
             size_t best = 0;
             int priority = 0;
-            for (size_t i = 0; i < count; ++i) {
+            for (size_t i = 0; !too_long && i < count; ++i) {
                 int include = match ? match(&items[i], filter, user) : xxwidgets_command_matches(&items[i], filter);
                 if (!include) continue;
                 if (commands && *filter) {
@@ -628,11 +627,12 @@ static xxwidgets_status searchable_dialog(xxwidgets_widget *owner, const char *t
             status = xxwidgets_treeview_set_nodes(modal.list, nodes, visible);
             if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(modal.list, visible ? initial : -1);
             if (status == XXWIDGETS_OK && summary) {
-                char text[64];
-                snprintf(text, sizeof(text), "%zu / %zu", visible, count);
+                char text[256];
+                if (visible) snprintf(text, sizeof(text), "%zu / %zu", visible, count);
+                else snprintf(text, sizeof(text), "0 / %zu  |  %s", count, too_long ? XXW_TR(modal.app, "Filter too long") : XXW_TR(modal.app, "No matches"));
                 status = xxwidgets_widget_set_text(summary, text);
-                if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(modal.ok, visible != 0);
             }
+            if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(modal.ok, visible != 0);
             if (status != XXWIDGETS_OK) break;
         }
         /* After rebuilding for a queued Enter, commit before reading any
