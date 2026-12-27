@@ -1264,6 +1264,11 @@ static GtkWidget *debug_menu_item(xxwidgets_widget *widget, const char *name)
     return item;
 }
 
+static gboolean plain_menu_key(const GdkEventKey *event)
+{
+    return event->keyval == GDK_KEY_Menu && !(event->state & gtk_accelerator_get_default_mod_mask());
+}
+
 static gboolean debug_match(xxwidgets_widget *widget, GdkEventKey *event, const char *name)
 {
     const char *value = debug_binding(widget, name);
@@ -1373,7 +1378,7 @@ static gboolean list_key(GtkWidget *native, GdkEventKey *event, gpointer data)
         unsigned int key, modifiers;
         int handled = 0;
         if (debug_navigation_key(widget, event)) return TRUE;
-        if (event->keyval == GDK_KEY_Menu || (widget->debugger_shortcut && debug_match(widget, event, "Context menu"))) {
+        if (plain_menu_key(event) || (widget->debugger_shortcut && debug_match(widget, event, "Context menu"))) {
             gtk_hex_menu(widget, 3, 0, event->time);
             return TRUE;
         }
@@ -2068,6 +2073,10 @@ static void debug_number_menu(xxwidgets_widget *widget, GtkWidget *menu, const c
         gtk_menu_shell_append(GTK_MENU_SHELL(options), choice);
         GtkWidget *item = gtk_menu_item_new_with_label(label);
         char *text = g_strdup(debug_format_number(widget, key, raw, i, buf));
+        if (numeric) {
+            gtk_widget_set_tooltip_text(choice, text);
+            gtk_widget_set_tooltip_text(item, text);
+        }
         g_object_set_data_full(G_OBJECT(item), "debug-table-text", text, g_free);
         g_signal_connect(item, "activate", G_CALLBACK(debug_table_copy), text);
         gtk_menu_shell_append(GTK_MENU_SHELL(copies), item);
@@ -2591,7 +2600,7 @@ static gboolean debug_table_button(GtkWidget *native, GdkEventButton *event, gpo
 static gboolean debug_table_key(GtkWidget *native, GdkEventKey *event, gpointer data)
 {
     if (debug_navigation_key(data, event)) return TRUE;
-    if (event->keyval == GDK_KEY_Menu || debug_match(data, event, "Context menu")) return debug_table_popup(native, data);
+    if (plain_menu_key(event) || debug_match(data, event, "Context menu")) return debug_table_popup(native, data);
     xxwidgets_widget *widget = data;
     if ((widget->kind == XXWIDGETS_DEBUGGER_REGISTERS || widget->kind == XXWIDGETS_DEBUGGER_STACK) &&
         widget->debugger_navigation && xxwidgets_focusable(widget) && debug_match(widget, event, "Reset display formats")) {
