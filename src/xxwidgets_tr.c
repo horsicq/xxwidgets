@@ -316,8 +316,8 @@ const char *xxwidgets_tr_match(const char *tag, int (*has)(const char *code, voi
         return NULL;
     }
     /* Names older systems still use. */
-    if (!strcmp(code, "iw")) strcpy(code, "he");
-    else if (!strcmp(code, "in")) strcpy(code, "id");
+    if (!strcmp(code, "iw")) memcpy(code, "he", sizeof("he"));
+    else if (!strcmp(code, "in")) memcpy(code, "id", sizeof("id"));
     snprintf(full, sizeof(full), "%s%s%s", code, region[0] ? "_" : "", region);
     if (!strcmp(code, "zh")) {
         taiwan = hant || !strcmp(region, "TW") || !strcmp(region, "HK") || !strcmp(region, "MO");
