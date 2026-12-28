@@ -1926,7 +1926,7 @@ static void gtk_hex_symbol_render(GtkCellRenderer *cell, cairo_t *cr, GtkWidget 
             cairo_fill(cr);
         }
         uint32_t tint;
-        if (!highlighted && xxwidgets_hexview_highlight_span(w, spans[i].offset, spans[i].bytes, &tint)) {
+        if (!highlighted && w->hex_highlight_count && xxwidgets_hexview_highlight_span(w, spans[i].offset, spans[i].bytes, &tint)) {
             cairo_set_source_rgba(cr, ((tint >> 16) & 255) / 255.0, ((tint >> 8) & 255) / 255.0, (tint & 255) / 255.0, 0.45);
             cairo_rectangle(cr, left, background_area->y, extent, background_area->height);
             cairo_fill(cr);
@@ -2807,16 +2807,16 @@ static void gtk_disasm_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, Gt
     int *indices = gtk_tree_path_get_indices(path);
     size_t row = indices ? (size_t)indices[0] : SIZE_MAX;
     size_t col = (size_t)GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(column), "disasm-column"));
-    PangoAttrList *attributes = pango_attr_list_new();
     gtk_widget_state *state = w->platform;
     const PangoFontDescription *font = state->listing_font ? state->listing_font : app->fonts[XXWIDGETS_FONT_DISASM_VIEWS];
     g_object_set(cell, "font-desc", font, "family", font && pango_font_description_get_family(font) ? pango_font_description_get_family(font) : "monospace", NULL);
     int selected = gtk_tree_selection_iter_is_selected(gtk_tree_view_get_selection(GTK_TREE_VIEW(w->native)), iter);
     xxwidgets_disasm_span spans[128];
     size_t count = xxwidgets_disasm_spans(w, row, col, selected, spans, 128);
+    PangoAttrList *attributes = count ? pango_attr_list_new() : NULL;
     for (size_t i = 0; i < count; ++i) apply_color_span(attributes, &spans[i]);
     g_object_set(cell, "attributes", attributes, NULL);
-    pango_attr_list_unref(attributes);
+    if (attributes) pango_attr_list_unref(attributes);
     gtk_tree_path_free(path);
 }
 
@@ -2837,10 +2837,17 @@ static void gtk_hex_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, GtkTr
         return;
     }
     xxwidgets_hex_span spans[64];
-    size_t count = xxwidgets_hexview_selection_spans(w, row, col, spans);
-    PangoAttrList *attributes = pango_attr_list_new();
+    /* Numeric cells cannot cross a row boundary. Symbol cells can, and
+     * are handled by gtk_hex_symbol_render above. */
+    size_t count = 0;
+    if (col == 1 && w->hex_selection_length && w->hex_columns &&
+        row >= w->hex_selection / w->hex_columns && row <= (w->hex_selection + w->hex_selection_length - 1) / w->hex_columns)
+        count = xxwidgets_hexview_selection_spans(w, row, col, spans);
     int bold_nonzero = 0;
-    if (col == 1 && xxwidgets_hexview_get_bold_nonzero(w, &bold_nonzero) == XXWIDGETS_OK && bold_nonzero) {
+    if (col == 1) xxwidgets_hexview_get_bold_nonzero(w, &bold_nonzero);
+    gboolean have_highlights = col == 1 && w->hex_highlight_count;
+    PangoAttrList *attributes = (count || bold_nonzero || have_highlights || w->cell_colors) ? pango_attr_list_new() : NULL;
+    if (bold_nonzero) {
         /* Weight is the only overridden font attribute; family, size and style
          * continue to come from the configured table font. */
         pango_attr_list_insert(attributes, pango_attr_weight_new(PANGO_WEIGHT_NORMAL));
@@ -2862,7 +2869,7 @@ static void gtk_hex_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, GtkTr
         selected = gtk_palette_background(style, GTK_STATE_FLAG_SELECTED);
     }
     xxwidgets_hex_span all[64];
-    size_t all_count = xxwidgets_hexview_spans(w, row, col, all);
+    size_t all_count = col == 1 && (w->cell_colors || have_highlights) ? xxwidgets_hexview_spans(w, row, col, all) : 0;
     if (w->cell_colors) {
         const char *text = xxwidgets_hexview_cell(w, row, col);
         if (!col) {
@@ -2874,7 +2881,7 @@ static void gtk_hex_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, GtkTr
             apply_color_span(attributes, &color);
         }
     }
-    for (size_t i = 0; i < all_count; ++i) {
+    for (size_t i = 0; have_highlights && i < all_count; ++i) {
         uint32_t rgb;
         if (!xxwidgets_hexview_highlight_span(w, all[i].offset, all[i].bytes, &rgb)) continue;
         PangoAttribute *tint = pango_attr_background_new((guint16)(((rgb >> 16) & 255) * 257), (guint16)(((rgb >> 8) & 255) * 257), (guint16)((rgb & 255) * 257));
@@ -2895,7 +2902,7 @@ static void gtk_hex_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, GtkTr
      * (most noticeably the address column). Let the theme supply the fallback. */
     g_object_set(cell, "attributes", attributes, "foreground-rgba", &foreground, "foreground-set", !w->cell_colors,
                  "cell-background-rgba", &background, NULL);
-    pango_attr_list_unref(attributes);
+    if (attributes) pango_attr_list_unref(attributes);
     gtk_tree_path_free(path);
 }
 static void gtk_hex_header(GtkTreeViewColumn *column, gpointer data)
