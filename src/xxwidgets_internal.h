@@ -44,6 +44,7 @@ xxwidgets_status xxwidgets_modal_present(xxwidgets_widget *window, xxwidgets_wid
 int xxwidgets_modality_enabled(const xxwidgets_widget *window);
 xxwidgets_status xxwidgets_modality_refresh(xxwidgets_app *app);
 xxwidgets_status xxwidgets_modality_release(xxwidgets_widget *window);
+xxwidgets_status xxwidgets_scan_report_dialog(xxwidgets_widget *owner, const char *text);
 xxwidgets_status xxwidgets_backup_destination(const xxwidgets_app *app, const char *path);
 
 xxwidgets_status xxwidgets_translated_choices(xxwidgets_widget *, const char *const *, const uint64_t *, size_t);

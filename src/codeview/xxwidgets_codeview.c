@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define CODE_LIMIT (8u * 1024u * 1024u)
+#define CODE_LIMIT XXWIDGETS_CODEVIEW_LIMIT
 #define CODE_HISTORY_COUNT 64
 #define CODE_HISTORY_BYTES (16u * 1024u * 1024u)
 #define CODE_SPAN_LIMIT 262144u
@@ -1225,6 +1225,7 @@ void xxwidgets_codeview_view_get(const xxwidgets_widget *w, xxwidgets_codeview_v
     view->first_column = s->first_column;
     view->line_count = s->line_count;
     view->max_columns = s->max_columns;
+    view->page_columns = s->page_columns;
     view->execution_line = s->execution_line;
     view->read_only = s->read_only;
     view->modified = s->modified;

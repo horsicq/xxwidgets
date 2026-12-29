@@ -18,6 +18,9 @@ typedef enum xxwidgets_scan_directory_control_id {
     XXWIDGETS_SCAN_DIRECTORY_STATUS,
     XXWIDGETS_SCAN_DIRECTORY_CURRENT_FILE,
     XXWIDGETS_SCAN_DIRECTORY_RESULTS,
+    XXWIDGETS_SCAN_DIRECTORY_BROWSE,
+    XXWIDGETS_SCAN_DIRECTORY_CLEAR,
+    XXWIDGETS_SCAN_DIRECTORY_SAVE,
     XXWIDGETS_SCAN_DIRECTORY_CONTROL_COUNT
 } xxwidgets_scan_directory_control_id;
 typedef enum xxwidgets_scan_directory_state {
@@ -51,8 +54,10 @@ typedef xxwidgets_status (*xxwidgets_scan_directory_file_fn)(xxwidgets_scan_dire
 XXWIDGETS_API xxwidgets_status xxwidgets_scan_directory_emit(xxwidgets_scan_directory_task *task, const xxwidgets_scan_result *detection);
 XXWIDGETS_API int xxwidgets_scan_directory_cancelled(const xxwidgets_scan_directory_task *task);
 
-/* Native/TUI composite: path edit, recursive option (on by default), Options,
- * Scan/Stop buttons, counters/current file and a file/detection tree. Bounds
+/* Native/TUI composite: path edit and Browse, recursive option (on by
+ * default), Options, Scan/Stop, counters/current file and a results tree.
+ * Clear discards the results and counters, leaving the path and files alone.
+ * Save exports the paths, errors and detections as UTF-8 text. Bounds
  * require 64 x 15 cells. Set the scanner before starting. Children belong to the
  * owner WINDOW. Destroy this object before its owner/app, never its children.
  * All functions except emit/cancelled are UI-thread-only.
@@ -78,12 +83,12 @@ XXWIDGETS_API xxwidgets_status xxwidgets_scan_directory_start(xxwidgets_scan_dir
 XXWIDGETS_API xxwidgets_status xxwidgets_scan_directory_cancel(xxwidgets_scan_directory *view);
 /* Forward app events to handle_event. Call poll after xxwidgets_app_poll, even
  * after cancellation, to drain the bounded queue and finish/reap the worker.
- * poll performs queued Scan/Options actions outside event dispatch. */
+ * poll performs queued button actions outside event dispatch. */
 XXWIDGETS_API xxwidgets_status xxwidgets_scan_directory_handle_event(xxwidgets_scan_directory *view, const xxwidgets_event *event);
 XXWIDGETS_API xxwidgets_status xxwidgets_scan_directory_poll(xxwidgets_scan_directory *view);
 XXWIDGETS_API xxwidgets_status xxwidgets_scan_directory_get_progress(const xxwidgets_scan_directory *view, xxwidgets_scan_directory_progress *progress);
 XXWIDGETS_API size_t xxwidgets_scan_directory_result_count(const xxwidgets_scan_directory *view);
-/* Borrowed strings/detections survive polling; invalidated by start or destroy.
+/* Borrowed strings/detections survive polling; invalidated by start, Clear or destroy.
  * Rows include files with no detections and file/directory errors. */
 /* The scanner in its own modal window over owner, as Detect It Easy's
  * Directory button opens it: path (may be NULL) and options preset, scanner

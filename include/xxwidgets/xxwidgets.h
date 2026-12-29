@@ -1312,7 +1312,9 @@ XXWIDGETS_API xxwidgets_status xxwidgets_app_get_metrics(const xxwidgets_app *ap
  * its widest record, an icon button its icon and text. measure_text sizes
  * the control as if text were its text (a sample such as "0000000000000000"
  * in its current bold state). Lists, tables, trees and views report their
- * current size. Windows: INVALID_ARGUMENT. Emits no events. */
+ * current size, except that measure_text on a Win32 LISTBOX sizes one
+ * sample row including horizontal space for borders and a scrollbar.
+ * Windows: INVALID_ARGUMENT. Emits no events. */
 XXWIDGETS_API xxwidgets_status xxwidgets_widget_get_preferred_size(xxwidgets_widget *widget, int *width, int *height);
 XXWIDGETS_API xxwidgets_status xxwidgets_widget_measure_text(xxwidgets_widget *widget, const char *text, int *width, int *height);
 /* Places a control at a frame in units relative to its window's client area:

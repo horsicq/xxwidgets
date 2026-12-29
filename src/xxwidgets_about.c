@@ -21,6 +21,8 @@
 
 #include "xxwidgets_internal.h"
 #include "xxwidgets/xxwidgets_canvas.h"
+#include "codeview/xxwidgets_codeview_internal.h"
+#include "xxfclib/io/xx_io.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -239,6 +241,8 @@ static char *about_body(const xxwidgets_about_dialog *dialog)
 typedef struct about_state {
     xxwidgets_widget *window, *close, *copy;
     const char *body;
+    xxwidgets_widget *view, *wrap, *save, *message;
+    int pending_save;
     int done;
     int relabeled;      /* The copy button reports a click. */
     uint64_t copied_at; /* about_clock() of that click. */
@@ -267,10 +271,126 @@ static void about_show_tab(about_state *state, int tab)
     state->current_tab = tab;
 }
 
+/* Only reflow the read-only preview. Copy and Save use the original UTF-8
+ * bytes, including their line endings, even while wrapping is enabled. */
+static xxwidgets_status report_wrap(about_state *state, int enabled)
+{
+    size_t length = strlen(state->body), column = 0, used = 0;
+    xxwidgets_codeview_view view;
+    size_t width;
+    char *preview;
+    xxwidgets_status status;
+    const size_t limit = XXWIDGETS_CODEVIEW_LIMIT;
+    if (!enabled && length <= limit) return xxwidgets_codeview_set_text(state->view, state->body);
+    xxwidgets_codeview_view_get(state->view, &view);
+    /* Leave a cell for the caret. Before the first paint only the
+     * nominal widget width is available. */
+    width = view.page_columns > 4 ? view.page_columns - 1 : (size_t)state->view->rect.width - 6;
+    /* Leave room for one final UTF-8 scalar and a display break. Even
+     * an oversized report must open so it can be saved in full. */
+    preview = malloc(length > limit / 2 ? limit + 6 : length * 2 + 1);
+    if (!preview) return XXWIDGETS_OUT_OF_MEMORY;
+    for (const char *p = state->body; *p;) {
+        if (*p == '\n' || *p == '\r') {
+            column = 0;
+        } else {
+            size_t advance = *p == '\t' ? 4 - column % 4 : (unsigned char)*p >= 0xe1 ? 2 : 1;
+            if (enabled && column + advance > width) {
+                preview[used++] = '\n';
+                column = 0;
+                if (*p == '\t') advance = 4;
+            }
+            column += advance;
+        }
+        do {
+            preview[used++] = *p++;
+        } while (((unsigned char)*p & 0xc0) == 0x80);
+        if (used > limit) {
+            used = limit - 6;
+            while (((unsigned char)preview[used] & 0xc0) == 0x80) --used;
+            memcpy(preview + used, "\n[...]", 6);
+            used += 6;
+            (void)xxwidgets_widget_set_text(state->message, XXW_TR(state->window->app, "Preview shortened. Save for full report."));
+            break;
+        }
+    }
+    preview[used] = 0;
+    status = xxwidgets_codeview_set_text(state->view, preview);
+    free(preview);
+    return status;
+}
+
+/* Publish only a complete, closed file. As for directory reports, use
+ * exclusive staging beside the target and respect the backup preference. */
+static int report_write(const about_state *state, const char *path)
+{
+    size_t length = strlen(path), remaining = strlen(state->body);
+    char *temporary;
+    int ok = 0;
+    if (length > SIZE_MAX - 32 || !(temporary = malloc(length + 32))) return 0;
+    for (unsigned i = 0; i < 32; ++i) {
+        xx_io_device *file;
+        const char *text = state->body;
+        snprintf(temporary, length + 32, "%s.xxwidgets-%u.tmp", path, i);
+        file = xx_io_file_open(temporary, "wbx");
+        if (!file) continue;
+        while (remaining) {
+            size_t chunk = remaining > 65536 ? 65536 : remaining;
+            ssize_t written = xx_io_write(file, text, chunk);
+            if (written <= 0 || (size_t)written > chunk) break;
+            remaining -= (size_t)written;
+            text += written;
+        }
+        ok = xx_io_close(file) == 0 && !remaining && xxwidgets_backup_destination(state->window->app, path) == XXWIDGETS_OK &&
+             xx_io_file_replace_a(temporary, path, 1);
+        if (!ok) (void)xx_io_file_remove_a(temporary);
+        break;
+    }
+    free(temporary);
+    return ok;
+}
+
+static void report_save(about_state *state)
+{
+    xxwidgets_app *app = state->window->app;
+    char *path = NULL;
+    int accepted = 0;
+    xxwidgets_status status = xxwidgets_file_dialog(state->window, XXWIDGETS_FILE_DIALOG_SAVE, XXW_TR(app, "Save report"), "report.txt", &path, &accepted);
+    const char *message = "";
+    if (status != XXWIDGETS_OK) message = XXW_TR(app, "Save failed");
+    else if (accepted) message = report_write(state, path) ? XXW_TR(app, "Saved") : XXW_TR(app, "Save failed");
+    free(path);
+    (void)xxwidgets_widget_set_text(state->message, message);
+}
+
+static xxwidgets_status report_content(about_state *state)
+{
+    xxwidgets_widget *window = state->window;
+    xxwidgets_app *app = window->app;
+    xxwidgets_rect rect = {2, 1, window->rect.width - 4, 15};
+    xxwidgets_status status = xxwidgets_widget_create(app, window, XXWIDGETS_CODEVIEW, "", rect, &state->view);
+    if (status == XXWIDGETS_OK) status = xxwidgets_codeview_set_line_numbers(state->view, 0);
+    rect.y = 16;
+    rect.height = 1;
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_create(app, window, XXWIDGETS_CHECKBOX, XXW_TR(app, "Wrap long lines"), rect, &state->wrap);
+    rect.y = 17;
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_create(app, window, XXWIDGETS_LABEL, "", rect, &state->message);
+    if (status == XXWIDGETS_OK) status = report_wrap(state, 0);
+    return status;
+}
+
 static void about_event(xxwidgets_app *app, const xxwidgets_event *event, void *user)
 {
     about_state *state = (about_state *)user;
-    (void)app;
+    if (state->save && event->widget == state->save && event->type == XXWIDGETS_EVENT_CLICK) state->pending_save = 1;
+    if (state->wrap && event->widget == state->wrap && event->type == XXWIDGETS_EVENT_CHANGE) {
+        int enabled = state->wrap->value;
+        (void)xxwidgets_widget_set_text(state->message, "");
+        if (report_wrap(state, enabled) != XXWIDGETS_OK) {
+            (void)xxwidgets_widget_set_value(state->wrap, !enabled);
+            (void)xxwidgets_widget_set_text(state->message, XXW_TR(app, "Cannot change wrapping"));
+        }
+    }
     if ((event->widget == state->window && event->type == XXWIDGETS_EVENT_CLOSE) || (event->widget == state->close && event->type == XXWIDGETS_EVENT_CLICK))
         state->done = 1;
     else if (event->type == XXWIDGETS_EVENT_CLICK && state->tab_count) {
@@ -625,7 +745,7 @@ static xxwidgets_status about_portable_content(about_state *state, const xxwidge
     return xxwidgets_widget_set_frame(state->window, (xxwidgets_rect){0, 0, x + page_inner + M, close_y + H + M});
 }
 
-static xxwidgets_status show_content(xxwidgets_about_dialog *dialog, xxwidgets_widget *owner, int copyable)
+static xxwidgets_status show_content(xxwidgets_about_dialog *dialog, xxwidgets_widget *owner, int copyable, int report)
 {
     xxwidgets_app *app;
     xxwidgets_event_fn previous_event;
@@ -683,7 +803,9 @@ static xxwidgets_status show_content(xxwidgets_about_dialog *dialog, xxwidgets_w
     app->modal_window = state.window;
     status = xxwidgets_widget_set_visible(state.window, 0);
     if (status != XXWIDGETS_OK) goto finish;
-    if (rich) {
+    if (report) {
+        status = report_content(&state);
+    } else if (rich) {
         ++app->syncing;
         status = app->ops->about_rich_content(state.window, dialog);
         --app->syncing;
@@ -698,14 +820,24 @@ static xxwidgets_status show_content(xxwidgets_about_dialog *dialog, xxwidgets_w
     bounds.x = bounds.width - 14;
     bounds.y = rich ? XXWIDGETS_ABOUT_RICH_HEIGHT - 3 : 19;
     bounds.width = 12;
+    if (report) {
+        bounds.width = (state.window->rect.width - 6) / 3;
+        bounds.x = state.window->rect.width - bounds.width - 2;
+    }
     bounds.height = 2;
     status = xxwidgets_widget_create(app, state.window, XXWIDGETS_BUTTON, dialog->texts[XXWIDGETS_ABOUT_CLOSE_LABEL], bounds, &state.close);
     if (status == XXWIDGETS_OK && state.portable) status = xxwidgets_widget_set_frame(state.close, state.close_frame);
     if (status != XXWIDGETS_OK) goto finish;
     app->modal_default = state.close;
+    if (report) {
+        bounds.x = bounds.width + 3;
+        status = xxwidgets_widget_create(app, state.window, XXWIDGETS_BUTTON, XXW_TR(app, "Save"), bounds, &state.save);
+        if (status == XXWIDGETS_OK && !xxwidgets_file_dialog_available(app)) status = xxwidgets_widget_set_enabled(state.save, 0);
+        if (status != XXWIDGETS_OK) goto finish;
+    }
     if (copyable && app->ops->copy_text) {
         bounds.x = 2;
-        bounds.width = 18;
+        if (!report) bounds.width = 18;
         status = xxwidgets_widget_create(app, state.window, XXWIDGETS_BUTTON, XXW_TR(app, "Copy all"), bounds, &state.copy);
         if (status != XXWIDGETS_OK) goto finish;
     }
@@ -717,6 +849,10 @@ static xxwidgets_status show_content(xxwidgets_about_dialog *dialog, xxwidgets_w
     while (status == XXWIDGETS_OK && !state.done && !app->quit) {
         status = xxwidgets_app_poll(app, 30);
         if (status == XXWIDGETS_OK && !state.done && dialog->poll && dialog->poll(state.window, dialog->poll_user)) state.done = 1;
+        if (status == XXWIDGETS_OK && state.pending_save && !state.done && !app->quit) {
+            state.pending_save = 0;
+            report_save(&state);
+        }
         if (status == XXWIDGETS_OK && state.pending_url) {
             /* A web or mail link opens; anything else is copied. A link that
              * cannot open leaves the dialog as it is. */
@@ -755,10 +891,10 @@ finish:
 
 xxwidgets_status xxwidgets_about_dialog_show(xxwidgets_about_dialog *dialog, xxwidgets_widget *owner)
 {
-    return show_content(dialog, owner, 0);
+    return show_content(dialog, owner, 0, 0);
 }
 
-xxwidgets_status xxwidgets_text_dialog(xxwidgets_widget *owner, const char *title, const char *text)
+static xxwidgets_status text_dialog(xxwidgets_widget *owner, const char *title, const char *text, int report)
 {
     xxwidgets_about_dialog *content = NULL;
     xxwidgets_status status;
@@ -768,7 +904,17 @@ xxwidgets_status xxwidgets_text_dialog(xxwidgets_widget *owner, const char *titl
     if (status == XXWIDGETS_OK) status = xxwidgets_about_dialog_set_text(content, XXWIDGETS_ABOUT_PROGRAM_NAME, "");
     if (status == XXWIDGETS_OK) status = xxwidgets_about_dialog_set_text(content, XXWIDGETS_ABOUT_DESCRIPTION, text);
     if (status == XXWIDGETS_OK) status = xxwidgets_about_dialog_set_text(content, XXWIDGETS_ABOUT_CLOSE_LABEL, XXW_TR(owner->app, "Close"));
-    if (status == XXWIDGETS_OK) status = show_content(content, owner, 1);
+    if (status == XXWIDGETS_OK) status = show_content(content, owner, 1, report);
     if (content) xxwidgets_about_dialog_destroy(content);
     return status;
+}
+
+xxwidgets_status xxwidgets_text_dialog(xxwidgets_widget *owner, const char *title, const char *text)
+{
+    return text_dialog(owner, title, text, 0);
+}
+
+xxwidgets_status xxwidgets_scan_report_dialog(xxwidgets_widget *owner, const char *text)
+{
+    return owner ? text_dialog(owner, XXW_TR(owner->app, "Scan report"), text, 1) : XXWIDGETS_INVALID_ARGUMENT;
 }

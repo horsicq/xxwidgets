@@ -920,7 +920,7 @@ xxwidgets_status xxwidgets_scan_panel_get_report(const xxwidgets_scan_panel *pan
 
 xxwidgets_status xxwidgets_scan_panel_show_report(xxwidgets_scan_panel *panel)
 {
-    return panel ? xxwidgets_text_dialog(panel->owner, XXW_TR((panel->owner)->app, "Scan report"), panel->report ? panel->report : "") : XXWIDGETS_INVALID_ARGUMENT;
+    return panel ? xxwidgets_scan_report_dialog(panel->owner, panel->report ? panel->report : "") : XXWIDGETS_INVALID_ARGUMENT;
 }
 
 /* Engine row, fixed captions and the VALUE look (DIE_LOOK.md 3.3 (8)). */

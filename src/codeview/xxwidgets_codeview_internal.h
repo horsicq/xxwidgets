@@ -1,13 +1,14 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>. SPDX-License-Identifier: MIT */
 #ifndef XXWIDGETS_CODEVIEW_INTERNAL_H
 #define XXWIDGETS_CODEVIEW_INTERNAL_H
+#define XXWIDGETS_CODEVIEW_LIMIT (8u * 1024u * 1024u)
 #include "xxwidgets/xxwidgets_codeview.h"
 /* The shared code view engine behind XXWIDGETS_CODEVIEW and
  * XXWIDGETS_DIE_SIGNATURE_EDIT (a code view in edit mode with the JavaScript
  * highlighter and the DIE color theme). Backends draw and feed both kinds
  * through these calls only. */
 typedef struct xxwidgets_codeview_view {
-    size_t caret, anchor, first_line, first_column, line_count, max_columns, execution_line;
+    size_t caret, anchor, first_line, first_column, line_count, max_columns, execution_line, page_columns;
     unsigned int gutter_columns; /* 0 when line numbers are hidden */
     int read_only, modified;
 } xxwidgets_codeview_view;

@@ -34,7 +34,7 @@
 typedef struct options_slot {
     const xxwidgets_options_page *page;
     void *state;
-    int created;
+    int created, clipped;
     xxwidgets_widget **controls;
     unsigned char *own_visible; /* Visibility the page chose for each control. */
     size_t count;
@@ -146,6 +146,7 @@ static xxwidgets_status select_page(options_state *state, size_t index)
         if (status == XXWIDGETS_OK) state->current = index;
     }
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state->list, (int)state->current);
+    if (status == XXWIDGETS_OK) (void)xxwidgets_widget_set_tooltip(state->list, state->slots[index].clipped ? state->slots[index].page->title : NULL);
     return status;
 }
 
@@ -224,6 +225,34 @@ rejected:
     error[sizeof(error) - 1] = 0;
     set_error(state, error[0] ? error : XXW_TR(state->window->app, "Cannot apply these settings."));
     return select_page(state, i);
+}
+
+/* A native list can use a different font from the control grid. Measure the
+ * translated rows after the list has its font, before laying out any pages.
+ * Bound the growth for extreme fonts or translations and show the selected
+ * title in a tooltip if it still does not fit. */
+static xxwidgets_status fit_categories(options_state *state, int *list_width, int *width)
+{
+    enum { max_columns = 48 };
+    xxwidgets_metrics metrics;
+    xxwidgets_rect list = state->list->rect, window = state->window->rect;
+    xxwidgets_status status = xxwidgets_app_get_metrics(state->window->app, &metrics);
+    if (status != XXWIDGETS_OK || metrics.unit_is_cell) return status;
+    for (size_t i = 0; i < state->count; ++i) {
+        int w, h, columns;
+        status = xxwidgets_widget_measure_text(state->list, state->slots[i].page->title, &w, &h);
+        if (status != XXWIDGETS_OK) return status;
+        columns = 1 + (w - 1) / metrics.cell_width;
+        state->slots[i].clipped = columns > max_columns;
+        if (columns > list.width) list.width = columns > max_columns ? max_columns : columns;
+    }
+    if (list.width == *list_width) return XXWIDGETS_OK;
+    *width += list.width - *list_width;
+    *list_width = list.width;
+    window.width = *width;
+    status = xxwidgets_widget_set_rect(state->window, window);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_rect(state->list, list);
+    return status;
 }
 
 /* Native backends: Default, OK and Cancel at the natural button height,
@@ -314,8 +343,9 @@ xxwidgets_status xxwidgets_options_pages_dialog(xxwidgets_widget *owner, const c
     app->create_hidden = create_hidden;
     if (status != XXWIDGETS_OK) goto finish;
     app->modal_window = state.window;
-    status = xxwidgets_window_set_minimum_size(state.window, width, height);
-    if (status == XXWIDGETS_OK) status = xxwidgets_widget_create(app, state.window, XXWIDGETS_LISTBOX, "", (xxwidgets_rect){2, 1, list_width, page_height}, &state.list);
+    status = xxwidgets_widget_create(app, state.window, XXWIDGETS_LISTBOX, "", (xxwidgets_rect){2, 1, list_width, page_height}, &state.list);
+    if (status == XXWIDGETS_OK) status = fit_categories(&state, &list_width, &width);
+    if (status == XXWIDGETS_OK) status = xxwidgets_window_set_minimum_size(state.window, width, height);
     for (i = 0; i < count && status == XXWIDGETS_OK; ++i) status = xxwidgets_listbox_add(state.list, pages[i].title);
     for (i = 0; i < count && status == XXWIDGETS_OK; ++i) status = create_slot(&state, &state.slots[i], (xxwidgets_rect){list_width + 4, 1, page_width, page_height});
     /* Two rows, up to the buttons: a message that names a path wraps on Win32
@@ -331,7 +361,7 @@ xxwidgets_status xxwidgets_options_pages_dialog(xxwidgets_widget *owner, const c
     if (status == XXWIDGETS_OK) status = place_buttons(&state);
     if (status == XXWIDGETS_OK) status = xxwidgets_window_set_shortcuts(state.window, shortcuts, 1);
     if (status == XXWIDGETS_OK) status = conceal_hidden(&state);
-    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(state.list, (int)first);
+    if (status == XXWIDGETS_OK) status = select_page(&state, first);
     if (status != XXWIDGETS_OK) goto finish;
     app->modal_default = state.ok;
     status = xxwidgets_window_set_modality(state.window, owner, XXWIDGETS_APPLICATION_MODAL);

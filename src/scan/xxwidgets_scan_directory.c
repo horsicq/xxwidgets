@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>. SPDX-License-Identifier: MIT */
 #include "xxwidgets/xxwidgets_scan_directory.h"
+#include "xxfclib/io/xx_io.h"
 #include "xxfclib/threads/xx_threads.h"
 #include "xxwidgets_internal.h"
 #include "xxwidgets_scan_directory_platform.h"
@@ -356,7 +357,10 @@ static int valid_bounds(xxwidgets_rect bounds)
 static void rectangles(xxwidgets_rect b, xxwidgets_rect *r)
 {
     r[XXWIDGETS_SCAN_DIRECTORY_LABEL] = (xxwidgets_rect){b.x, b.y, b.width, 1};
-    r[XXWIDGETS_SCAN_DIRECTORY_PATH] = (xxwidgets_rect){b.x, b.y + 1, b.width, 2};
+    r[XXWIDGETS_SCAN_DIRECTORY_PATH] = (xxwidgets_rect){b.x, b.y + 1, b.width - 39, 2};
+    r[XXWIDGETS_SCAN_DIRECTORY_BROWSE] = (xxwidgets_rect){b.x + b.width - 38, b.y + 1, 12, 2};
+    r[XXWIDGETS_SCAN_DIRECTORY_CLEAR] = (xxwidgets_rect){b.x + b.width - 25, b.y + 1, 12, 2};
+    r[XXWIDGETS_SCAN_DIRECTORY_SAVE] = (xxwidgets_rect){b.x + b.width - 12, b.y + 1, 12, 2};
     r[XXWIDGETS_SCAN_DIRECTORY_RECURSIVE] = (xxwidgets_rect){b.x, b.y + 3, b.width - 40, 2};
     r[XXWIDGETS_SCAN_DIRECTORY_OPTIONS] = (xxwidgets_rect){b.x + b.width - 38, b.y + 3, 12, 2};
     r[XXWIDGETS_SCAN_DIRECTORY_SCAN] = (xxwidgets_rect){b.x + b.width - 25, b.y + 3, 12, 2};
@@ -391,12 +395,22 @@ xxwidgets_status xxwidgets_scan_directory_set_rect(xxwidgets_scan_directory *vie
 }
 static xxwidgets_status enable_controls(xxwidgets_scan_directory *view, int running)
 {
-    static const xxwidgets_scan_directory_control_id ids[] = {XXWIDGETS_SCAN_DIRECTORY_PATH, XXWIDGETS_SCAN_DIRECTORY_RECURSIVE, XXWIDGETS_SCAN_DIRECTORY_OPTIONS,
-                                                              XXWIDGETS_SCAN_DIRECTORY_SCAN, XXWIDGETS_SCAN_DIRECTORY_STOP};
-    int previous[5];
-    for (size_t i = 0; i < 5; ++i) previous[i] = view->controls[ids[i]]->enabled;
-    for (size_t i = 0; i < 5; ++i) {
-        int enabled = i == 4 ? running : !running && (i != 3 || view->scanner != NULL);
+    static const xxwidgets_scan_directory_control_id ids[] = {
+        XXWIDGETS_SCAN_DIRECTORY_PATH, XXWIDGETS_SCAN_DIRECTORY_RECURSIVE, XXWIDGETS_SCAN_DIRECTORY_OPTIONS, XXWIDGETS_SCAN_DIRECTORY_SCAN,
+        XXWIDGETS_SCAN_DIRECTORY_STOP, XXWIDGETS_SCAN_DIRECTORY_BROWSE, XXWIDGETS_SCAN_DIRECTORY_CLEAR, XXWIDGETS_SCAN_DIRECTORY_SAVE};
+    int previous[sizeof(ids) / sizeof(ids[0])];
+    int chooser = xxwidgets_file_dialog_available(view->owner->app);
+    for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); ++i) previous[i] = view->controls[ids[i]]->enabled;
+    for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); ++i) {
+        int enabled = !running;
+        switch (ids[i]) {
+            case XXWIDGETS_SCAN_DIRECTORY_STOP: enabled = running; break;
+            case XXWIDGETS_SCAN_DIRECTORY_SCAN: enabled = !running && view->scanner; break;
+            case XXWIDGETS_SCAN_DIRECTORY_BROWSE: enabled = !running && chooser; break;
+            case XXWIDGETS_SCAN_DIRECTORY_CLEAR: enabled = !running && view->progress.state != XXWIDGETS_SCAN_DIRECTORY_IDLE; break;
+            case XXWIDGETS_SCAN_DIRECTORY_SAVE: enabled = !running && chooser && view->count; break;
+            default: break;
+        }
         xxwidgets_status status = xxwidgets_widget_set_enabled(view->controls[ids[i]], enabled);
         if (status != XXWIDGETS_OK) {
             for (size_t j = 0; j < i; ++j) {
@@ -411,9 +425,11 @@ static xxwidgets_status enable_controls(xxwidgets_scan_directory *view, int runn
 xxwidgets_status xxwidgets_scan_directory_create(xxwidgets_widget *owner, xxwidgets_rect bounds, xxwidgets_scan_directory **out)
 {
     static const xxwidgets_kind kinds[] = {XXWIDGETS_LABEL,  XXWIDGETS_EDIT,  XXWIDGETS_CHECKBOX, XXWIDGETS_BUTTON,  XXWIDGETS_BUTTON,
-                                           XXWIDGETS_BUTTON, XXWIDGETS_LABEL, XXWIDGETS_LABEL,    XXWIDGETS_TREEVIEW};
+                                           XXWIDGETS_BUTTON, XXWIDGETS_LABEL, XXWIDGETS_LABEL,    XXWIDGETS_TREEVIEW, XXWIDGETS_BUTTON,
+                                           XXWIDGETS_BUTTON, XXWIDGETS_BUTTON};
     static const char *const names[] = {
-        XXW_N_("Directory"), "", XXW_N_("Recursive"), XXW_N_("Options"), XXW_N_("Scan"), XXW_N_("Stop"), XXW_N_("Ready"), "", XXW_N_("Directory scan results")};
+        XXW_N_("Directory"), "", XXW_N_("Recursive"), XXW_N_("Options"), XXW_N_("Scan"), XXW_N_("Stop"), XXW_N_("Ready"), "", XXW_N_("Directory scan results"),
+        XXW_N_("Browse..."), XXW_N_("Clear"), XXW_N_("Save...")};
     xxwidgets_scan_directory *view;
     xxwidgets_rect rects[XXWIDGETS_SCAN_DIRECTORY_CONTROL_COUNT];
     xxwidgets_status status;
@@ -556,9 +572,12 @@ xxwidgets_status xxwidgets_scan_directory_handle_event(xxwidgets_scan_directory 
     if (!view || !event) return XXWIDGETS_INVALID_ARGUMENT;
     if (event->type != XXWIDGETS_EVENT_CLICK) return XXWIDGETS_OK;
     if (event->widget == CONTROL(view, STOP)) return xxwidgets_scan_directory_cancel(view);
-    if (!view->job) {
-        if (event->widget == CONTROL(view, SCAN)) view->pending = 1;
-        else if (event->widget == CONTROL(view, OPTIONS)) view->pending = 2;
+    if (!view->job && event->widget && event->widget->enabled) {
+        if (event->widget == CONTROL(view, SCAN)) view->pending = XXWIDGETS_SCAN_DIRECTORY_SCAN;
+        else if (event->widget == CONTROL(view, OPTIONS)) view->pending = XXWIDGETS_SCAN_DIRECTORY_OPTIONS;
+        else if (event->widget == CONTROL(view, BROWSE)) view->pending = XXWIDGETS_SCAN_DIRECTORY_BROWSE;
+        else if (event->widget == CONTROL(view, CLEAR)) view->pending = XXWIDGETS_SCAN_DIRECTORY_CLEAR;
+        else if (event->widget == CONTROL(view, SAVE)) view->pending = XXWIDGETS_SCAN_DIRECTORY_SAVE;
     }
     return XXWIDGETS_OK;
 }
@@ -584,6 +603,102 @@ static char *detection_text(const xxwidgets_scan_result *r)
     }
     return text;
 }
+static int write_text(xx_io_device *file, const char *text)
+{
+    size_t left = strlen(text);
+    while (left) {
+        size_t chunk = left > 65536 ? 65536 : left;
+        ssize_t written = xx_io_write(file, text, chunk);
+        if (written <= 0 || (size_t)written > chunk) return 0;
+        text += written;
+        left -= (size_t)written;
+    }
+    return 1;
+}
+
+/* Export the complete records, including collapsed detections and failed
+ * files. The edit can already point at the next directory. */
+static int write_results(const xxwidgets_scan_directory *view, xx_io_device *file)
+{
+    for (size_t i = 0; i < view->count; ++i) {
+        const xxwidgets_scan_directory_result *result = &view->records[i]->result;
+        if (!write_text(file, result->path)) return 0;
+        if (result->status != XXWIDGETS_OK &&
+            (!write_text(file, " [") || !write_text(file, XXW_TR(view->owner->app, "Error")) || !write_text(file, ": ") ||
+             !write_text(file, xxwidgets_status_string(result->status)) || !write_text(file, "]"))) return 0;
+        if (!write_text(file, "\n")) return 0;
+        for (size_t j = 0; j < result->detection_count; ++j) {
+            char *text = detection_text(result->detections + j);
+            int ok = text && write_text(file, "  ") && write_text(file, text) && write_text(file, "\n");
+            free(text);
+            if (!ok) return 0;
+        }
+    }
+    return 1;
+}
+
+/* Replace a confirmed destination only after the entire report is closed. */
+static int save_results(const xxwidgets_scan_directory *view, const char *path)
+{
+    size_t length = strlen(path);
+    char *temporary;
+    int ok = 0;
+    if (length > SIZE_MAX - 32 || !(temporary = malloc(length + 32))) return 0;
+    for (unsigned i = 0; i < 32; ++i) {
+        xx_io_device *file;
+        snprintf(temporary, length + 32, "%s.xxwidgets-%u.tmp", path, i);
+        file = xx_io_file_open(temporary, "wbx");
+        if (!file) continue;
+        ok = write_results(view, file);
+        if (xx_io_close(file) != 0) ok = 0;
+        if (ok) ok = xxwidgets_backup_destination(view->owner->app, path) == XXWIDGETS_OK && xx_io_file_replace_a(temporary, path, 1);
+        if (!ok) (void)xx_io_file_remove_a(temporary);
+        break;
+    }
+    free(temporary);
+    return ok;
+}
+
+static xxwidgets_status choose_path(xxwidgets_scan_directory *view, int save)
+{
+    xxwidgets_app *app = view->owner->app;
+    char *initial;
+    char *path = NULL;
+    int accepted = 0;
+    xxwidgets_status status;
+    if (!save) {
+        status = xxwidgets_widget_get_text(CONTROL(view, PATH), NULL, 0, NULL);
+        if (status != XXWIDGETS_OK) return status;
+    }
+    initial = save ? join_path(view->root, "result.txt") : xxwidgets_strdup(CONTROL(view, PATH)->text);
+    if (!initial) return XXWIDGETS_OUT_OF_MEMORY;
+    status = xxwidgets_file_dialog(view->owner, save ? XXWIDGETS_FILE_DIALOG_SAVE : XXWIDGETS_FILE_DIALOG_FOLDER,
+                                   save ? XXW_TR(app, "Save result") : XXW_TR(app, "Open directory"), initial, &path, &accepted);
+    free(initial);
+    if (status != XXWIDGETS_OK) {
+        status = xxwidgets_widget_set_text(CONTROL(view, CURRENT_FILE), save ? XXW_TR(app, "Cannot save results") : XXW_TR(app, "Cannot open directory"));
+    } else if (accepted) {
+        if (save) {
+            const char *message = save_results(view, path) ? XXW_TR(app, "Results saved") : XXW_TR(app, "Cannot save results");
+            status = xxwidgets_widget_set_text(CONTROL(view, CURRENT_FILE), message);
+        } else status = xxwidgets_scan_directory_set_path(view, path);
+    }
+    free(path);
+    return status;
+}
+
+static xxwidgets_status clear_results(xxwidgets_scan_directory *view)
+{
+    xxwidgets_status status = xxwidgets_treeview_clear(CONTROL(view, RESULTS));
+    if (status != XXWIDGETS_OK) return status;
+    clear_records(view);
+    free(view->root);
+    view->root = NULL;
+    view->dirty = view->reset_tree = 0;
+    memset(&view->progress, 0, sizeof(view->progress));
+    return xxwidgets_widget_set_text(CONTROL(view, CURRENT_FILE), "");
+}
+
 static const char *display_path(const xxwidgets_scan_directory *view, const char *path)
 {
     size_t length = view->root ? strlen(view->root) : 0;
@@ -696,14 +811,14 @@ xxwidgets_status xxwidgets_scan_directory_poll(xxwidgets_scan_directory *view)
     xxwidgets_status status;
     if (!view) return XXWIDGETS_INVALID_ARGUMENT;
     if (ui_busy(view)) return XXWIDGETS_BUSY;
-    if (view->pending == 1) {
+    if (!view->job && view->pending) {
+        int accepted, action = view->pending;
         view->pending = 0;
-        status = xxwidgets_scan_directory_start(view);
-        if (status != XXWIDGETS_OK) return status;
-    } else if (view->pending == 2) {
-        int accepted;
-        view->pending = 0;
-        status = xxwidgets_scan_options_dialog(view->owner, XXW_TR(view->owner->app, "Scan options"), &view->options, &accepted);
+        if (action == XXWIDGETS_SCAN_DIRECTORY_SCAN) status = xxwidgets_scan_directory_start(view);
+        else if (action == XXWIDGETS_SCAN_DIRECTORY_OPTIONS)
+            status = xxwidgets_scan_options_dialog(view->owner, XXW_TR(view->owner->app, "Scan options"), &view->options, &accepted);
+        else if (action == XXWIDGETS_SCAN_DIRECTORY_CLEAR) status = clear_results(view);
+        else status = choose_path(view, action == XXWIDGETS_SCAN_DIRECTORY_SAVE);
         if (status != XXWIDGETS_OK) return status;
     }
     job = view->job;
@@ -865,7 +980,7 @@ xxwidgets_status xxwidgets_scan_directory_dialog(xxwidgets_widget *owner, const 
             closing = 1;
             (void)xxwidgets_scan_directory_cancel(state.view);
         }
-        /* The form's own Options dialog is modal too: step aside for it. */
+        /* Step aside for the form's Options and file dialogs. */
         app->modal_window = NULL;
         status = xxwidgets_scan_directory_poll(state.view);
         app->modal_window = state.window;

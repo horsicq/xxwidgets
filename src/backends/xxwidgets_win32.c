@@ -6611,6 +6611,14 @@ static xxwidgets_status win32_measure(xxwidgets_widget *widget, const char *text
     if (previous && previous != HGDI_ERROR) SelectObject(dc, previous);
     ReleaseDC(handle, dc);
     if (status != XXWIDGETS_OK) return status;
+    /* An explicit sample asks how wide a list row needs to be in the
+     * list's own font. Reserve the client edges and a vertical scrollbar,
+     * even if the list has not been populated yet. */
+    if (widget->kind == XXWIDGETS_LISTBOX && text) {
+        *width = extent.cx + 2 * GetSystemMetrics(SM_CXEDGE) + GetSystemMetrics(SM_CXVSCROLL) + win32_scaled(6, dpi);
+        *height = metrics.tmHeight;
+        return XXWIDGETS_OK;
+    }
     control = metrics.tmHeight + 8;
     if (widget->kind == XXWIDGETS_BUTTON && widget->icon_rgba) icon = win32_scaled((int)widget->icon_width, dpi);
     switch (widget->kind) {
