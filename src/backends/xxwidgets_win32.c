@@ -3136,11 +3136,13 @@ static LRESULT CALLBACK win32_canvas_proc(HWND handle, UINT message, WPARAM wp, 
         PAINTSTRUCT paint;
         RECT rect;
         HDC dc = BeginPaint(handle, &paint);
+        int background_drawn = 0;
         GetClientRect(handle, &rect);
         if (w->kind == XXWIDGETS_SPLITTER && win32_dark(w)) {
             SetDCBrushColor(dc, WIN32_DARK_FACE);
             FillRect(dc, &rect, (HBRUSH)GetStockObject(DC_BRUSH));
-        } else FillRect(dc, &rect, GetSysColorBrush(COLOR_3DFACE));
+            background_drawn = 1;
+        }
         if (w->kind == XXWIDGETS_CANVAS) xxwidgets_imageview_prepare(w, rect.right, rect.bottom);
         if (w->kind == XXWIDGETS_CANVAS && w->canvas_pixels && w->canvas_width && w->canvas_height) {
             size_t n = (size_t)w->canvas_width * w->canvas_height;
@@ -3157,8 +3159,14 @@ static LRESULT CALLBACK win32_canvas_proc(HWND handle, UINT message, WPARAM wp, 
                 double x, y, rw, rh;
                 xxwidgets_canvas_fit(w, rect.right, rect.bottom, &x, &y, &rw, &rh);
                 SetStretchBltMode(dc, COLORONCOLOR);
-                StretchDIBits(dc, (int)x, (int)y, (int)rw, (int)rh, 0, 0, w->canvas_width, w->canvas_height, pixels, &info, DIB_RGB_COLORS, SRCCOPY);
+                int copied = StretchDIBits(dc, (int)x, (int)y, (int)rw, (int)rh, 0, 0, w->canvas_width, w->canvas_height, pixels, &info, DIB_RGB_COLORS, SRCCOPY);
                 free(pixels);
+                /* Only the space around the picture is filled: a fill under it would flicker on every frame. */
+                int saved = SaveDC(dc);
+                if (copied > 0 && rw >= 1 && rh >= 1) ExcludeClipRect(dc, (int)x, (int)y, (int)x + (int)rw, (int)y + (int)rh);
+                FillRect(dc, &rect, GetSysColorBrush(COLOR_3DFACE));
+                RestoreDC(dc, saved);
+                background_drawn = 1;
                 SetBkMode(dc, TRANSPARENT);
                 for (size_t i = 0; i < w->canvas_label_count; ++i) {
                     xxwidgets_canvas_label *l = w->canvas_labels + i;
@@ -3183,6 +3191,7 @@ static LRESULT CALLBACK win32_canvas_proc(HWND handle, UINT message, WPARAM wp, 
                 }
             }
         }
+        if (!background_drawn) FillRect(dc, &rect, GetSysColorBrush(COLOR_3DFACE));
         EndPaint(handle, &paint);
         return 0;
     }
