@@ -36,6 +36,9 @@ void xxwidgets_shortcuts_dispose(xxwidgets_widget *widget)
     free(widget->shortcuts);
     widget->shortcuts = NULL;
     widget->shortcut_count = 0;
+    free(widget->viewer_shortcuts);
+    widget->viewer_shortcuts = NULL;
+    widget->viewer_shortcut_count = 0;
 }
 
 static unsigned int upper(unsigned int c)
@@ -199,7 +202,12 @@ xxwidgets_status xxwidgets_shortcut_parse(const char *sequence, unsigned int *ke
     return status;
 }
 
-xxwidgets_status xxwidgets_window_set_shortcuts(xxwidgets_widget *window, const xxwidgets_shortcut *shortcuts, size_t count)
+static int table_action(int action)
+{
+    return action >= XXWIDGETS_VIEWER_TABLE_FOCUS;
+}
+
+static xxwidgets_status set_shortcuts(xxwidgets_widget *window, const xxwidgets_shortcut *shortcuts, size_t count, int viewers)
 {
     shortcut_binding *bindings;
     size_t used = 0;
@@ -209,22 +217,85 @@ xxwidgets_status xxwidgets_window_set_shortcuts(xxwidgets_widget *window, const 
     for (size_t i = 0; i < count; ++i) {
         shortcut_binding binding;
         xxwidgets_status status = parse(shortcuts[i].sequence, &binding);
+        binding.action = shortcuts[i].action;
+        if (viewers && (binding.action < XXWIDGETS_VIEWER_HEX_REFRESH || binding.action > XXWIDGETS_VIEWER_TABLE_COPY_VISIBLE ||
+                        (status == XXWIDGETS_OK && binding.key == XXWIDGETS_KEY_ESCAPE && !binding.modifiers)))
+            status = XXWIDGETS_INVALID_ARGUMENT;
         if (status != XXWIDGETS_OK) {
             free(bindings);
             return status;
         }
         if (!binding.key) continue;
         for (size_t j = 0; j < used; ++j)
-            if (bindings[j].key == binding.key && bindings[j].modifiers == binding.modifiers) {
+            if (bindings[j].key == binding.key && bindings[j].modifiers == binding.modifiers &&
+                (!viewers || table_action(bindings[j].action) == table_action(binding.action))) {
                 free(bindings);
                 return XXWIDGETS_INVALID_ARGUMENT;
             }
-        binding.action = shortcuts[i].action;
         bindings[used++] = binding;
     }
-    free(window->shortcuts);
-    window->shortcuts = bindings;
-    window->shortcut_count = used;
+    if (viewers) {
+        free(window->viewer_shortcuts);
+        window->viewer_shortcuts = bindings;
+        window->viewer_shortcut_count = used;
+    } else {
+        free(window->shortcuts);
+        window->shortcuts = bindings;
+        window->shortcut_count = used;
+    }
+    return XXWIDGETS_OK;
+}
+
+xxwidgets_status xxwidgets_window_set_shortcuts(xxwidgets_widget *window, const xxwidgets_shortcut *shortcuts, size_t count)
+{
+    return set_shortcuts(window, shortcuts, count, 0);
+}
+
+xxwidgets_status xxwidgets_window_set_viewer_shortcuts(xxwidgets_widget *owner, const xxwidgets_shortcut *shortcuts, size_t count)
+{
+    return set_shortcuts(owner, shortcuts, count, 1);
+}
+
+/* Leave selection and clipboard keys to other controls, such as the
+ * offset field, when the corresponding view does not have focus. */
+static int viewer_focus(xxwidgets_widget *window, int action, void *view)
+{
+    (void)window;
+    return action == 1 || action == XXWIDGETS_VIEWER_HEX_REFRESH || action == XXWIDGETS_VIEWER_HEX_OFFSET ||
+           action == XXWIDGETS_VIEWER_TABLE_FOCUS || xxwidgets_widget_has_focus(view) != 0;
+}
+
+xxwidgets_status xxwidgets_install_viewer_shortcuts(const xxwidgets_widget *owner, xxwidgets_widget *dialog, xxwidgets_widget *view)
+{
+    int table = view->kind != XXWIDGETS_HEXVIEW;
+    if (!owner->viewer_shortcuts) {
+        static const xxwidgets_shortcut hex_keys[] = {{"Esc", 1}, {"F5", XXWIDGETS_VIEWER_HEX_REFRESH},
+                                                     {"Ctrl+G", XXWIDGETS_VIEWER_HEX_OFFSET}, {"Meta+G", XXWIDGETS_VIEWER_HEX_OFFSET}};
+        static const xxwidgets_shortcut table_keys[] = {{"Esc", 1}, {"Ctrl+F", XXWIDGETS_VIEWER_TABLE_FOCUS}, {"Meta+F", XXWIDGETS_VIEWER_TABLE_FOCUS}};
+        return table ? xxwidgets_window_set_shortcuts(dialog, table_keys, sizeof(table_keys) / sizeof(*table_keys))
+                     : xxwidgets_window_set_shortcuts(dialog, hex_keys, sizeof(hex_keys) / sizeof(*hex_keys));
+    }
+    /* Each modal gets a private copy and an unconditional Close binding.
+     * An explicitly empty profile still suppresses the built-in keys. */
+    if (owner->viewer_shortcut_count >= SIZE_MAX / sizeof(shortcut_binding)) return XXWIDGETS_OUT_OF_MEMORY;
+    shortcut_binding *bindings = malloc((1 + owner->viewer_shortcut_count) * sizeof(*bindings));
+    if (!bindings) return XXWIDGETS_OUT_OF_MEMORY;
+    size_t count = 0;
+    bindings[count++] = (shortcut_binding){XXWIDGETS_KEY_ESCAPE, 0, 1};
+    for (size_t i = 0; i < owner->viewer_shortcut_count; ++i)
+        if (table_action(owner->viewer_shortcuts[i].action) == table) bindings[count++] = owner->viewer_shortcuts[i];
+    free(dialog->shortcuts);
+    dialog->shortcuts = bindings;
+    dialog->shortcut_count = count;
+    if (!table) view->hex_custom_shortcuts = 1;
+    return xxwidgets_window_set_shortcut_filter(dialog, viewer_focus, view);
+}
+
+xxwidgets_status xxwidgets_table_dialog_shortcut(int action, xxwidgets_widget *table, xxwidgets_widget *copy, xxwidgets_widget *visible)
+{
+    if (action == XXWIDGETS_VIEWER_TABLE_FOCUS) return xxwidgets_widget_focus(table);
+    xxwidgets_widget *button = action == XXWIDGETS_VIEWER_TABLE_COPY ? copy : action == XXWIDGETS_VIEWER_TABLE_COPY_VISIBLE ? visible : NULL;
+    if (button && xxwidgets_focusable(button)) xxwidgets_emit(button, XXWIDGETS_EVENT_CLICK, 0);
     return XXWIDGETS_OK;
 }
 

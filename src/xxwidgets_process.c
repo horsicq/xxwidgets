@@ -432,7 +432,7 @@ xxwidgets_status xxwidgets_process_dialog(xxwidgets_widget *owner, const char *t
 {
     process_state state = {0};
     xxwidgets_app *app;
-    xxwidgets_widget *previous_focus = NULL, *widget;
+    xxwidgets_widget *previous_focus = NULL, *widget, *previous_modal, *previous_default;
     xxwidgets_event_fn previous_event;
     void *previous_user;
     xxwidgets_rect rect;
@@ -441,7 +441,7 @@ xxwidgets_status xxwidgets_process_dialog(xxwidgets_widget *owner, const char *t
     int owner_enabled, modal_attached = 0, finished = 0, updated = 0;
     if (!owner || owner->kind != XXWIDGETS_WINDOW || !title || !xxwidgets_valid_utf8(title) || !progress || !update) return XXWIDGETS_INVALID_ARGUMENT;
     app = owner->app;
-    if (app->dispatch_depth || app->polling || app->syncing || app->modal_window || app->quit) return XXWIDGETS_BUSY;
+    if (app->dispatch_depth || app->polling || app->syncing || (app->modal_window && app->modal_window != owner) || app->quit) return XXWIDGETS_BUSY;
     status = xxwidgets_process_clock(&started);
     if (status != XXWIDGETS_OK) return status;
     state.owner = owner;
@@ -456,6 +456,9 @@ xxwidgets_status xxwidgets_process_dialog(xxwidgets_widget *owner, const char *t
                 break;
             }
         }
+    previous_modal = app->modal_window;
+    previous_default = app->modal_default;
+    app->modal_default = NULL;
     app->on_event = process_event;
     app->user_data = &state;
     status = xxwidgets_widget_set_enabled(owner, 0);
@@ -510,8 +513,8 @@ xxwidgets_status xxwidgets_process_dialog(xxwidgets_widget *owner, const char *t
         cleanup = xxwidgets_widget_destroy(state.window);
         if (status == XXWIDGETS_OK) status = cleanup;
     }
-    app->modal_window = NULL;
-    app->modal_default = NULL;
+    app->modal_window = previous_modal;
+    app->modal_default = previous_default;
     app->on_event = previous_event;
     app->user_data = previous_user;
     if (previous_focus) xxwidgets_widget_focus(previous_focus);

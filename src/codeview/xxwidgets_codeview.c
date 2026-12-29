@@ -1219,6 +1219,7 @@ void xxwidgets_codeview_view_get(const xxwidgets_widget *w, xxwidgets_codeview_v
     if (!view) return;
     memset(view, 0, sizeof(*view));
     if (!s) return;
+    view->revision = s->revision;
     view->caret = s->caret;
     view->anchor = s->anchor;
     view->first_line = s->first_line;

@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>. SPDX-License-Identifier: MIT */
 #include "xxwidgets_internal.h"
+#include "xxfclib/io/xx_io.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -131,4 +132,35 @@ xxwidgets_status xxwidgets_backup_destination(const xxwidgets_app *app, const ch
     free(temporary);
     return ok ? XXWIDGETS_OK : XXWIDGETS_PLATFORM_ERROR;
 #endif
+}
+
+/* Publish only a complete, closed file. As for directory reports, use
+ * exclusive staging beside the target and respect the backup preference. */
+int xxwidgets_write_text_file(const xxwidgets_app *app, const char *path, const char *body, int replace)
+{
+    size_t length = strlen(path), remaining = strlen(body);
+    char *temporary;
+    int ok = 0;
+    if (length > SIZE_MAX - 32 || !(temporary = malloc(length + 32))) return 0;
+    for (unsigned i = 0; i < 32; ++i) {
+        xx_io_device *file;
+        const char *text = body;
+        snprintf(temporary, length + 32, "%s.xxwidgets-%u.tmp", path, i);
+        file = xx_io_file_open(temporary, "wbx");
+        if (!file) continue;
+        while (remaining) {
+            size_t chunk = remaining > 65536 ? 65536 : remaining;
+            ssize_t written = xx_io_write(file, text, chunk);
+            if (written <= 0 || (size_t)written > chunk) break;
+            remaining -= (size_t)written;
+            text += written;
+        }
+        ok = xx_io_close(file) == 0 && !remaining &&
+             (!replace || xxwidgets_backup_destination(app, path) == XXWIDGETS_OK) &&
+             xx_io_file_replace_a(temporary, path, replace);
+        if (!ok) (void)xx_io_file_remove_a(temporary);
+        break;
+    }
+    free(temporary);
+    return ok;
 }

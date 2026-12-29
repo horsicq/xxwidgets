@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>. SPDX-License-Identifier: MIT */
 #include "xxwidgets_internal.h"
 #include "xxwidgets/xxwidgets_forms.h"
+#include "xxwidgets/xxwidgets_codeview.h"
 #include "xxwidgets/xxwidgets_hex_options.h"
 
 #include <limits.h>
@@ -414,6 +415,75 @@ finish:
         *accepted = 1;
     }
     return status;
+}
+
+xxwidgets_status xxwidgets_archivebrowser_dialog(xxwidgets_widget *owner, const char *title, const char *archive, const xxwidgets_archive_browser_entry *entries,
+                                                 size_t count)
+{
+    form_modal modal = {0};
+    xxwidgets_status status;
+    int width;
+    if (!owner_valid(owner, title, 22) || !archive || (!entries && count)) return XXWIDGETS_INVALID_ARGUMENT;
+    width = form_width(owner);
+    status = modal_begin(&modal, owner, title, width, 22);
+    if (status == XXWIDGETS_OK)
+        status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_ARCHIVEBROWSER, "", (xxwidgets_rect){2, 1, width - 4, 17}, &modal.list);
+    if (status == XXWIDGETS_OK) status = xxwidgets_archivebrowser_set_archive(modal.list, archive);
+    if (status == XXWIDGETS_OK) status = xxwidgets_archivebrowser_set_entries(modal.list, entries, count);
+    if (status == XXWIDGETS_OK)
+        status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_BUTTON, XXW_TR(modal.app, "Close"), (xxwidgets_rect){width - 14, 20, 12, 1}, &modal.cancel);
+    if (status == XXWIDGETS_OK) status = modal_show(&modal, modal.list);
+    /* Let Enter reach the focused browser instead of clicking Close. */
+    if (status == XXWIDGETS_OK) modal.app->modal_default = NULL;
+    while (status == XXWIDGETS_OK && !modal.done && !modal.app->quit) status = xxwidgets_app_poll(modal.app, 30);
+    return modal_finish(&modal, status);
+}
+
+xxwidgets_status xxwidgets_archive_details_dialog(xxwidgets_widget *owner, const char *title, const xxwidgets_tree_node *nodes, size_t count,
+                                                  xxwidgets_archive_details_fn fill, void *user)
+{
+    form_modal modal = {0};
+    xxwidgets_widget *label, *inspector, *strings;
+    xxwidgets_status status;
+    const char *columns[2];
+    int width, height, split, right, middle, current = 0;
+    if (!owner_valid(owner, title, 30) || owner->rect.x > INT_MAX - 108 || !nodes || !count || !fill) return XXWIDGETS_INVALID_ARGUMENT;
+    width = owner->app->backend == XXWIDGETS_BACKEND_TUI ? form_width(owner) : 108;
+    height = owner->app->backend == XXWIDGETS_BACKEND_TUI ? 22 : 30;
+    split = width / 3;
+    right = width - split - 2;
+    middle = height / 2;
+    columns[0] = XXW_TR(owner->app, "Field");
+    columns[1] = XXW_TR(owner->app, "Value");
+    status = modal_begin(&modal, owner, title, width, height);
+    if (status == XXWIDGETS_OK)
+        status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_TREEVIEW, "", (xxwidgets_rect){2, 1, split - 3, height - 5}, &modal.list);
+    if (status == XXWIDGETS_OK) status = xxwidgets_treeview_set_nodes(modal.list, nodes, count);
+    if (status == XXWIDGETS_OK)
+        status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_LABEL, XXW_TR(modal.app, "Inspector"), (xxwidgets_rect){split, 1, right, 1}, &label);
+    if (status == XXWIDGETS_OK) status = xxwidgets_table_create(modal.window, (xxwidgets_rect){split, 2, right, middle - 3}, columns, 2, &inspector);
+    if (status == XXWIDGETS_OK)
+        status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_LABEL, XXW_TR(modal.app, "Strings"), (xxwidgets_rect){split, middle, right, 1}, &label);
+    if (status == XXWIDGETS_OK)
+        status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_CODEVIEW, "", (xxwidgets_rect){split, middle + 1, right, height - middle - 5}, &strings);
+    if (status == XXWIDGETS_OK) status = xxwidgets_codeview_set_line_numbers(strings, 0);
+    if (status == XXWIDGETS_OK)
+        status = xxwidgets_widget_create(modal.app, modal.window, XXWIDGETS_BUTTON, XXW_TR(modal.app, "Close"),
+                                         (xxwidgets_rect){width - 14, height - 3, 12, 2}, &modal.cancel);
+    if (status == XXWIDGETS_OK) status = fill(user, 0, inspector, strings);
+    if (status == XXWIDGETS_OK) status = modal_show(&modal, modal.list);
+    if (status == XXWIDGETS_OK) modal.app->modal_default = NULL;
+    while (status == XXWIDGETS_OK && !modal.done && !modal.app->quit) {
+        int selected;
+        status = xxwidgets_app_poll(modal.app, 30);
+        if (status != XXWIDGETS_OK || modal.done || modal.app->quit) break;
+        status = xxwidgets_widget_get_value(modal.list, &selected);
+        if (status == XXWIDGETS_OK && selected >= 0 && selected != current && (size_t)selected < count) {
+            current = selected;
+            status = fill(user, (size_t)current, inspector, strings);
+        }
+    }
+    return modal_finish(&modal, status);
 }
 
 xxwidgets_status xxwidgets_structure_dialog(xxwidgets_widget *owner, const char *title, const xxwidgets_data_struct_field *fields, size_t count, size_t *selection,

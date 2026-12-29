@@ -105,12 +105,20 @@ XXWIDGETS_API xxwidgets_status xxwidgets_memory_map_find(xxwidgets_memory_map *,
 XXWIDGETS_API xxwidgets_status xxwidgets_memory_map_navigate(xxwidgets_memory_map *, const char *, int kind);
 /* Stream exports without modifying the source or replacing existing files.
  * Save includes filtered rows; dump_all writes physical rows and a new patch
- * manifest in an existing directory. Calls use a joined disk-write worker and
- * modal progress; filtered metadata is snapshotted before the worker starts.
+ * manifest in an existing directory. It tries memory-map.patch.json first,
+ * then memory-map_1.patch.json through memory-map_9999.patch.json. Region files
+ * use independent suffixes. Name exhaustion returns XXWIDGETS_UNAVAILABLE.
+ * Calls use a joined disk-write worker and modal progress. Filtered metadata
+ * is snapshotted before the worker starts.
  * Keep the borrowed source exclusively available until the call returns. */
 XXWIDGETS_API xxwidgets_status xxwidgets_memory_map_save(xxwidgets_memory_map *, const char *path);
 XXWIDGETS_API xxwidgets_status xxwidgets_memory_map_dump(xxwidgets_memory_map *, xx_io_device *, size_t row, const char *path);
+/* Version 1 object with relative file names and hexadecimal string fields. */
 XXWIDGETS_API xxwidgets_status xxwidgets_memory_map_dump_all(xxwidgets_memory_map *, xx_io_device *, const char *directory);
+/* The GUI's Dump all uses the Qt patch array. Each nonempty physical row
+ * has an absolute UTF-8 filename and numeric offset and size in bytes.
+ * Both formats share the exclusive naming and rollback rules above. */
+XXWIDGETS_API xxwidgets_status xxwidgets_memory_map_dump_all_qt(xxwidgets_memory_map *, xx_io_device *, const char *directory);
 XXWIDGETS_API xxwidgets_status xxwidgets_memory_map_choose_directory(xxwidgets_widget *, char **path, int *accepted);
 /* index SIZE_MAX exports all rows as tab-separated, single-line escaped cells.
  * required includes NUL; NULL/0 queries size. Short buffers are terminated. */

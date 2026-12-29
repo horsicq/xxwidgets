@@ -141,6 +141,9 @@ XXWIDGETS_API size_t xxwidgets_scan_panel_count(const xxwidgets_scan_panel *pane
 /* required includes NUL; short output remains valid UTF-8. */
 XXWIDGETS_API xxwidgets_status xxwidgets_scan_panel_get_report(const xxwidgets_scan_panel *panel, char *buffer, size_t capacity, size_t *required);
 XXWIDGETS_API xxwidgets_status xxwidgets_scan_panel_show_report(xxwidgets_scan_panel *panel);
+/* Borrowed read-only preview while the app's scan report dialog is active.
+ * NULL for other dialogs. Do not retain across event loop iterations. */
+XXWIDGETS_API const xxwidgets_widget *xxwidgets_scan_report_view(const xxwidgets_app *app);
 
 /* Main-window options, for xxwidgets_die_main_panel. Options 0 (the default)
  * keep the cell layout above unchanged: ENGINE and ENGINE_LABEL exist but stay

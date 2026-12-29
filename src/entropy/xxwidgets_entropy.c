@@ -596,6 +596,16 @@ xxwidgets_status xxwidgets_entropy_get_region(const xxwidgets_entropy *v, size_t
     *entropy = v->model->region_entropy[i];
     return XXWIDGETS_OK;
 }
+size_t xxwidgets_entropy_input_count(xxwidgets_widget *edit)
+{
+    char text[32], *end = NULL;
+    unsigned long count;
+    if (xxwidgets_widget_get_text(edit, text, sizeof(text), NULL) != XXWIDGETS_OK) return 0;
+    if (text[strspn(text, "0123456789")]) return 0;
+    count = strtoul(text, &end, 10);
+    return text[0] && !*end && count >= 1 && count <= 1000 ? (size_t)count : 0;
+}
+
 xxwidgets_status xxwidgets_entropy_handle_event(xxwidgets_entropy *v, const xxwidgets_event *event)
 {
     if (!v || !event) return XXWIDGETS_INVALID_ARGUMENT;
@@ -612,15 +622,12 @@ xxwidgets_status xxwidgets_entropy_handle_event(xxwidgets_entropy *v, const xxwi
     }
     if ((event->type == XXWIDGETS_EVENT_CLICK && event->widget == CONTROL(v, RELOAD)) ||
         (event->type == XXWIDGETS_EVENT_ACTIVATE && event->widget == CONTROL(v, COUNT))) {
-        char text[32], *end = NULL;
-        unsigned long count;
-        if (xxwidgets_widget_get_text(CONTROL(v, COUNT), text, sizeof(text), NULL) != XXWIDGETS_OK) return XXWIDGETS_INVALID_ARGUMENT;
-        count = strtoul(text, &end, 10);
-        if (!text[0] || *end || count < 1 || count > 1000) {
+        size_t count = xxwidgets_entropy_input_count(CONTROL(v, COUNT));
+        if (!count) {
             xxwidgets_widget_set_text(CONTROL(v, TRACKER), "Count must be 1..1000");
             return XXWIDGETS_INVALID_ARGUMENT;
         }
-        return xxwidgets_entropy_set_count(v, (size_t)count);
+        return xxwidgets_entropy_set_count(v, count);
     }
     if (event->type == XXWIDGETS_EVENT_CHANGE && event->widget == CONTROL(v, FILTER)) return refresh_table(v, 0);
     if (event->type == XXWIDGETS_EVENT_SELECT && event->widget == CONTROL(v, MAP)) {

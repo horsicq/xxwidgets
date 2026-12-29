@@ -416,6 +416,12 @@ static void free_widget(xxwidgets_widget *widget)
 xxwidgets_status xxwidgets_widget_create(xxwidgets_app *app, xxwidgets_widget *parent, xxwidgets_kind kind, const char *text, xxwidgets_rect rect,
                                          xxwidgets_widget **out_widget)
 {
+    return xxwidgets_widget_create_internal(app, parent, kind, text, rect, 0, out_widget);
+}
+
+xxwidgets_status xxwidgets_widget_create_internal(xxwidgets_app *app, xxwidgets_widget *parent, xxwidgets_kind kind, const char *text, xxwidgets_rect rect,
+                                                  int table_virtual, xxwidgets_widget **out_widget)
+{
     xxwidgets_widget *widget, **tail;
     xxwidgets_status status;
     if (!out_widget) return XXWIDGETS_INVALID_ARGUMENT;
@@ -435,6 +441,7 @@ xxwidgets_status xxwidgets_widget_create(xxwidgets_app *app, xxwidgets_widget *p
     widget->app = app;
     widget->parent = parent;
     widget->kind = kind;
+    widget->table_virtual = kind == XXWIDGETS_TABLE && table_virtual;
     widget->rect = rect;
     widget->visible = (kind == XXWIDGETS_WINDOW && app->create_hidden) ? 0 : 1;
     widget->requested_enabled = 1;

@@ -31,6 +31,8 @@
 #include <commdlg.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <initguid.h>
+#include <oleacc.h>
 
 #include <limits.h>
 #include <math.h>
@@ -43,16 +45,26 @@
 #include "../die_engine/xxwidgets_die_signature_edit_internal.h"
 #include "../codeview/xxwidgets_codeview_internal.h"
 
+#ifndef WM_DPICHANGED
+#define WM_DPICHANGED 0x02E0
+#endif
+
+typedef struct win32_scale {
+    HFONT role_fonts[XXWIDGETS_FONT_ROLE_COUNT];
+    int cell_width, cell_height, dpi;
+} win32_scale;
+
 typedef struct xxwidgets_win32_app {
     HINSTANCE instance;
+    xxwidgets_color_scheme color_scheme; /* Zero-initialized to SYSTEM, including before the first window. */
+    IAccPropServices *code_properties;
+    int code_properties_tried, code_com_initialized;
     HFONT font;
     HFONT monospace_font;
     int owns_font;
     int owns_monospace_font;
-    HFONT role_fonts[XXWIDGETS_FONT_ROLE_COUNT];
+    win32_scale base;
     int owns_role_font[XXWIDGETS_FONT_ROLE_COUNT];
-    int cell_width;
-    int cell_height;
     /* The message font's cell and its width of the cell sample: a Controls
      * font's cell is measured against them (win32_cell_size). */
     int base_cell_width, base_cell_height, base_sample_width;
@@ -75,6 +87,7 @@ typedef struct win32_font_layout {
 } win32_font_layout;
 
 typedef struct xxwidgets_win32_widget {
+    win32_scale *scale; /* WINDOW only. NULL uses the application's system-DPI fonts. */
     xxwidgets_rect applied_rect;
     size_t list_count;
     uint64_t hex_revision;
@@ -116,6 +129,8 @@ typedef struct xxwidgets_win32_widget {
     int die_font_initialized;
     uint32_t die_surrogate;
     size_t die_rows, die_columns;
+    size_t accessible_line;
+    uint64_t accessible_revision;
     int owner_hidden; /* WINDOW: Windows hid it with its minimized owner; it shows it on restore. */
     /* WINDOW: a resizable text dialog, and the grid its buttons were last laid out for. */
     int about_resizable, about_columns, about_rows;
@@ -145,11 +160,32 @@ typedef struct xxwidgets_win32_widget {
     unsigned int tree_style_applied;
     /* LABEL: its alignment was set (xxwidgets_widget_set_alignment). */
     int label_aligned;
+    int app_dark; /* WINDOW: use the Windows app palette instead of classic system colors. */
     /* WINDOW: borderless-fullscreen state and the style/placement to restore. */
     int fullscreen;
     LONG_PTR saved_style;
     WINDOWPLACEMENT saved_placement;
 } xxwidgets_win32_widget;
+
+static int win32_dpi(void);
+
+static const win32_scale *win32_widget_scale(const xxwidgets_widget *widget)
+{
+    const xxwidgets_win32_widget *native;
+    while (widget->parent) widget = widget->parent;
+    native = widget->platform;
+    return native && native->scale ? native->scale : &((xxwidgets_win32_app *)widget->app->platform)->base;
+}
+
+/* Keep the backend loadable on versions preceding the Windows 10 DPI APIs. */
+static BOOL win32_adjust_frame(const xxwidgets_widget *widget, RECT *frame, DWORD style, BOOL menu, DWORD extended)
+{
+    BOOL (WINAPI *adjust)(RECT *, DWORD, BOOL, DWORD, UINT);
+    FARPROC proc = GetProcAddress(GetModuleHandleW(L"user32.dll"), "AdjustWindowRectExForDpi");
+    if (!proc) return AdjustWindowRectEx(frame, style, menu, extended);
+    memcpy(&adjust, &proc, sizeof(adjust));
+    return adjust(frame, style, menu, extended, win32_widget_scale(widget)->dpi);
+}
 
 static xxwidgets_status win32_sync(xxwidgets_widget *widget);
 static xxwidgets_status win32_read_text(xxwidgets_widget *widget);
@@ -167,7 +203,7 @@ static void win32_tree_expansion_input(xxwidgets_widget *widget, size_t index, H
 static xxwidgets_status win32_apply_fonts(xxwidgets_app *app, const xxwidgets_font_options *options);
 static int win32_cell_sample_width(HDC dc, HFONT font, TEXTMETRICW *metrics);
 static void win32_cell_size(const xxwidgets_win32_app *state, HFONT font, int *width, int *height);
-static void win32_cells_relayout(xxwidgets_app *app);
+static void win32_cells_relayout(xxwidgets_app *app, const xxwidgets_widget *only);
 static COLORREF win32_rgb(uint32_t color);
 static xxwidgets_status win32_choose_font(xxwidgets_widget *owner, xxwidgets_font_role role, xxwidgets_font *font, int *accepted);
 static xxwidgets_status win32_preview_font(xxwidgets_widget *widget, xxwidgets_font_role role, const xxwidgets_font *font);
@@ -280,7 +316,7 @@ static void win32_browser_context(xxwidgets_widget *widget, LPARAM position)
 static void win32_browser_fit_columns(xxwidgets_widget *widget, int viewport_changed)
 {
     xxwidgets_win32_widget *native = (xxwidgets_win32_widget *)widget->platform;
-    xxwidgets_win32_app *state = (xxwidgets_win32_app *)widget->app->platform;
+    const win32_scale *state = win32_widget_scale(widget);
     RECT client;
     int other_width = 0, name_width, column;
     if (!native || !native->browser_list || native->browser_column_syncing) return;
@@ -302,7 +338,7 @@ static void win32_browser_fit_columns(xxwidgets_widget *widget, int viewport_cha
 static void win32_browser_layout(xxwidgets_widget *widget)
 {
     xxwidgets_win32_widget *native = (xxwidgets_win32_widget *)widget->platform;
-    xxwidgets_win32_app *state = (xxwidgets_win32_app *)widget->app->platform;
+    const win32_scale *state = win32_widget_scale(widget);
     RECT client;
     int bar_height = state->cell_height + 4;
     int up_width = bar_height + 6;
@@ -488,8 +524,6 @@ static HFONT win32_default_role_font(xxwidgets_win32_app *app, xxwidgets_font_ro
 
 static xxwidgets_status win32_font_logfont(xxwidgets_win32_app *app, xxwidgets_font_role role, const xxwidgets_font *font, LOGFONTW *logfont)
 {
-    HDC dc;
-    int dpi;
     int generic = font->family[0] && xxwidgets_font_is_monospace(font);
     if (!GetObjectW(win32_default_role_font(app, generic ? XXWIDGETS_FONT_TABLE_VIEWS : role), sizeof(*logfont), logfont)) return XXWIDGETS_PLATFORM_ERROR;
     if (font->family[0] && !generic) {
@@ -504,11 +538,7 @@ static xxwidgets_status win32_font_logfont(xxwidgets_win32_app *app, xxwidgets_f
         memcpy(logfont->lfFaceName, family, (wcslen(family) + 1) * sizeof(*family));
         free(family);
     }
-    dc = GetDC(NULL);
-    if (!dc) return XXWIDGETS_PLATFORM_ERROR;
-    dpi = GetDeviceCaps(dc, LOGPIXELSY);
-    ReleaseDC(NULL, dc);
-    if (font->point_size) logfont->lfHeight = -MulDiv((int)font->point_size, dpi, 72);
+    if (font->point_size) logfont->lfHeight = -MulDiv((int)font->point_size, app->base.dpi, 72);
     logfont->lfWeight = font->bold ? FW_BOLD : FW_NORMAL;
     logfont->lfItalic = (BYTE)font->italic;
     logfont->lfCharSet = DEFAULT_CHARSET;
@@ -543,12 +573,12 @@ static int win32_hex_cell_width(const xxwidgets_widget *widget)
         if (previous) SelectObject(dc, previous);
         ReleaseDC((HWND)widget->native, dc);
     }
-    return extent.cx > 0 ? extent.cx : ((xxwidgets_win32_app *)widget->app->platform)->cell_width;
+    return extent.cx > 0 ? extent.cx : win32_widget_scale(widget)->cell_width;
 }
 
 static void win32_apply_widget_font(xxwidgets_widget *widget)
 {
-    xxwidgets_win32_app *app = (xxwidgets_win32_app *)widget->app->platform;
+    const win32_scale *app = win32_widget_scale(widget);
     xxwidgets_win32_widget *native = (xxwidgets_win32_widget *)widget->platform;
     HFONT font = native && native->preview_font                                    ? native->preview_font
                  : widget->kind == XXWIDGETS_HEXVIEW && native && native->hex_font ? native->hex_font
@@ -582,39 +612,121 @@ static void win32_apply_widget_font(xxwidgets_widget *widget)
     }
 }
 
+static void win32_free_scale(win32_scale *scale)
+{
+    if (!scale) return;
+    for (size_t role = 0; role < XXWIDGETS_FONT_ROLE_COUNT; ++role)
+        if (scale->role_fonts[role]) DeleteObject(scale->role_fonts[role]);
+    free(scale);
+}
+
+/* Always derive from the base, never the last rounded monitor size. */
+static win32_scale *win32_make_scale(const win32_scale *base, int dpi, const xxwidgets_font_options *options)
+{
+    win32_scale *next = calloc(1, sizeof(*next));
+    if (!next) return NULL;
+    next->dpi = dpi;
+    next->cell_width = MulDiv(base->cell_width, dpi, base->dpi);
+    next->cell_height = MulDiv(base->cell_height, dpi, base->dpi);
+    if (next->cell_width < 1 || next->cell_height < 1) goto failed;
+    for (size_t role = 0; role < XXWIDGETS_FONT_ROLE_COUNT; ++role) {
+        LOGFONTW font;
+        int points = (int)options->fonts[role].point_size;
+        if (!GetObjectW(base->role_fonts[role], sizeof(font), &font)) goto failed;
+        font.lfHeight = points ? -MulDiv(points, dpi, 72) : MulDiv(font.lfHeight, dpi, base->dpi);
+        font.lfWidth = MulDiv(font.lfWidth, dpi, base->dpi);
+        next->role_fonts[role] = CreateFontIndirectW(&font);
+        if (!next->role_fonts[role]) goto failed;
+    }
+    return next;
+failed:
+    win32_free_scale(next);
+    return NULL;
+}
+
+/* Switch all controls before releasing their old fonts, including on a
+ * return to system DPI. Allocation failure leaves the previous set intact. */
+static int win32_window_scale(xxwidgets_widget *window, int dpi, const xxwidgets_font_options *options)
+{
+    xxwidgets_win32_widget *native = window->platform;
+    const win32_scale *base = &((xxwidgets_win32_app *)window->app->platform)->base;
+    win32_scale *previous = native->scale, *next = NULL;
+    if (dpi <= 0) return 0;
+    if (dpi != base->dpi) {
+        next = win32_make_scale(base, dpi, options);
+        if (!next) return 0;
+    }
+    native->scale = next;
+    for (xxwidgets_widget *child = window->app->widgets; child; child = child->next) {
+        xxwidgets_widget *top = child;
+        while (top->parent) top = top->parent;
+        if (top == window) win32_apply_widget_font(child);
+    }
+    win32_free_scale(previous);
+    return 1;
+}
+
 static xxwidgets_status win32_apply_fonts(xxwidgets_app *app, const xxwidgets_font_options *options)
 {
+    struct pending_scale {
+        xxwidgets_win32_widget *window;
+        win32_scale *scale;
+        struct pending_scale *next;
+    } *pending = NULL, *item;
     xxwidgets_win32_app *native = (xxwidgets_win32_app *)app->platform;
-    HFONT fonts[XXWIDGETS_FONT_ROLE_COUNT] = {0}, previous[XXWIDGETS_FONT_ROLE_COUNT];
+    win32_scale next = native->base, previous = native->base;
     int owned[XXWIDGETS_FONT_ROLE_COUNT] = {0}, previous_owned[XXWIDGETS_FONT_ROLE_COUNT];
     xxwidgets_widget *widget;
     size_t role;
-    int cell_width, cell_height;
     xxwidgets_status status;
     for (role = 0; role < XXWIDGETS_FONT_ROLE_COUNT; ++role) {
-        status = win32_make_font(native, (xxwidgets_font_role)role, &options->fonts[role], &fonts[role], &owned[role]);
-        if (status != XXWIDGETS_OK) {
-            size_t i;
-            for (i = 0; i < role; ++i)
-                if (owned[i]) DeleteObject(fonts[i]);
-            return status;
+        status = win32_make_font(native, (xxwidgets_font_role)role, &options->fonts[role], &next.role_fonts[role], &owned[role]);
+        if (status != XXWIDGETS_OK) goto cleanup;
+    }
+    win32_cell_size(native, next.role_fonts[XXWIDGETS_FONT_CONTROLS], &next.cell_width, &next.cell_height);
+    /* Font options apply to the entire app. Prepare every monitor's fonts
+     * before changing any window, so a failed allocation is all-or-nothing. */
+    for (widget = app->widgets; widget; widget = widget->next) {
+        xxwidgets_win32_widget *window = widget->platform;
+        if (widget->kind != XXWIDGETS_WINDOW || !window || !window->scale) continue;
+        item = malloc(sizeof(*item));
+        if (!item) {
+            status = XXWIDGETS_OUT_OF_MEMORY;
+            goto cleanup;
+        }
+        item->next = pending;
+        pending = item;
+        item->window = window;
+        item->scale = win32_make_scale(&next, window->scale->dpi, options);
+        if (!item->scale) {
+            status = XXWIDGETS_PLATFORM_ERROR;
+            goto cleanup;
         }
     }
-    memcpy(previous, native->role_fonts, sizeof(previous));
     memcpy(previous_owned, native->owns_role_font, sizeof(previous_owned));
-    memcpy(native->role_fonts, fonts, sizeof(fonts));
+    native->base = next;
     memcpy(native->owns_role_font, owned, sizeof(owned));
-    for (widget = app->widgets; widget; widget = widget->next) win32_apply_widget_font(widget);
-    /* The cells follow the Controls font; existing windows take the new ones. */
-    win32_cell_size(native, native->role_fonts[XXWIDGETS_FONT_CONTROLS], &cell_width, &cell_height);
-    if (cell_width != native->cell_width || cell_height != native->cell_height) {
-        native->cell_width = cell_width;
-        native->cell_height = cell_height;
-        win32_cells_relayout(app);
+    for (item = pending; item; item = item->next) {
+        win32_scale *old = item->window->scale;
+        item->window->scale = item->scale;
+        item->scale = old;
     }
-    for (role = 0; role < XXWIDGETS_FONT_ROLE_COUNT; ++role)
-        if (previous_owned[role]) DeleteObject(previous[role]);
-    return XXWIDGETS_OK;
+    for (widget = app->widgets; widget; widget = widget->next) win32_apply_widget_font(widget);
+    if (next.cell_width != previous.cell_width || next.cell_height != previous.cell_height) win32_cells_relayout(app, NULL);
+    status = XXWIDGETS_OK;
+cleanup:
+    while (pending) {
+        item = pending;
+        pending = pending->next;
+        win32_free_scale(item->scale);
+        free(item);
+    }
+    for (role = 0; role < XXWIDGETS_FONT_ROLE_COUNT; ++role) {
+        if (status == XXWIDGETS_OK) {
+            if (previous_owned[role]) DeleteObject(previous.role_fonts[role]);
+        } else if (owned[role]) DeleteObject(next.role_fonts[role]);
+    }
+    return status;
 }
 
 static xxwidgets_status win32_preview_font(xxwidgets_widget *widget, xxwidgets_font_role role, const xxwidgets_font *font)
@@ -870,7 +982,7 @@ static xxwidgets_status win32_font_layout_update(xxwidgets_widget *dialog, int r
 
 static xxwidgets_status win32_font_options_layout(xxwidgets_widget *dialog, int refresh)
 {
-    xxwidgets_win32_app *app = (xxwidgets_win32_app *)dialog->app->platform;
+    const win32_scale *app = win32_widget_scale(dialog);
     xxwidgets_win32_widget *native = (xxwidgets_win32_widget *)dialog->platform;
     win32_font_layout *layout = native->font_layout;
     HWND window = (HWND)dialog->native;
@@ -989,7 +1101,7 @@ static xxwidgets_status win32_font_options_layout(xxwidgets_widget *dialog, int 
 
 static xxwidgets_status win32_optimization_options_layout(xxwidgets_widget *dialog, int refresh)
 {
-    xxwidgets_win32_app *app = (xxwidgets_win32_app *)dialog->app->platform;
+    const win32_scale *app = win32_widget_scale(dialog);
     xxwidgets_win32_widget *native = (xxwidgets_win32_widget *)dialog->platform;
     win32_font_layout *layout;
     HWND window = (HWND)dialog->native;
@@ -1185,7 +1297,7 @@ static BOOL win32_frame_rect(HWND handle, RECT *rect)
 
 static xxwidgets_status win32_geometry(xxwidgets_widget *widget, DWORD style, DWORD extended, int *x, int *y, int *width, int *height)
 {
-    xxwidgets_win32_app *state = (xxwidgets_win32_app *)widget->app->platform;
+    const win32_scale *state = win32_widget_scale(widget);
     int64_t px = (int64_t)widget->rect.x * state->cell_width;
     int64_t py = (int64_t)widget->rect.y * state->cell_height;
     int64_t pw = (int64_t)widget->rect.width * state->cell_width;
@@ -1202,7 +1314,7 @@ static xxwidgets_status win32_geometry(xxwidgets_widget *widget, DWORD style, DW
         frame.left = frame.top = 0;
         frame.right = *width;
         frame.bottom = *height;
-        if (!AdjustWindowRectEx(&frame, style, widget->menu_count != 0, extended)) return XXWIDGETS_PLATFORM_ERROR;
+        if (!win32_adjust_frame(widget, &frame, style, widget->menu_count != 0, extended)) return XXWIDGETS_PLATFORM_ERROR;
         *width = frame.right - frame.left;
         *height = frame.bottom - frame.top;
     }
@@ -1722,12 +1834,33 @@ static size_t win32_tree_mark_at(xxwidgets_widget *control, HWND handle, int x, 
     return count - 1 - (size_t)((client.right - 1 - x) / width);
 }
 
-/* Light or dark pair of a node's colors for the current system palette. */
+#define WIN32_DARK_FACE RGB(45, 45, 45)
+#define WIN32_DARK_WINDOW RGB(30, 30, 30)
+#define WIN32_DARK_TEXT RGB(230, 230, 230)
+
+static int win32_dark(const xxwidgets_widget *widget)
+{
+    const xxwidgets_win32_widget *window = widget->parent ? widget->parent->platform : widget->platform;
+    return window && window->app_dark;
+}
+
+/* Paired colors also follow a dark high-contrast palette. */
+static int win32_dark_background(COLORREF window, COLORREF text)
+{
+    return GetRValue(window) + GetGValue(window) + GetBValue(window) < GetRValue(text) + GetGValue(text) + GetBValue(text);
+}
+
+static HBRUSH win32_dc_brush(HDC dc, COLORREF color)
+{
+    SetDCBrushColor(dc, color);
+    return (HBRUSH)GetStockObject(DC_BRUSH);
+}
+
+/* Light or dark pair of a node's colors for the current window palette. */
 static void win32_tree_colors(xxwidgets_widget *control, size_t index, uint32_t *foreground, uint32_t *background)
 {
     xxwidgets_tree_color colors = xxwidgets_treeview_node_color(control, index);
-    COLORREF window = GetSysColor(COLOR_WINDOW), text = GetSysColor(COLOR_WINDOWTEXT);
-    int dark = GetRValue(window) + GetGValue(window) + GetBValue(window) < GetRValue(text) + GetGValue(text) + GetBValue(text);
+    int dark = win32_dark(control) || win32_dark_background(GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT));
     *foreground = dark ? colors.dark_foreground : colors.foreground;
     *background = dark ? colors.dark_background : colors.background;
 }
@@ -1748,7 +1881,8 @@ static void win32_tree_draw_marks(xxwidgets_widget *control, NMTVCUSTOMDRAW *dra
     uint32_t foreground, background;
     int width, height = row.bottom - row.top, left, mode;
     COLORREF text;
-    HBRUSH fill;
+    COLORREF background_color;
+    int dark = win32_dark(control);
     int selected, themed;
     if (!count || !GetClientRect(handle, &client) || height <= 0) return;
     win32_tree_colors(control, index, &foreground, &background);
@@ -1760,19 +1894,21 @@ static void win32_tree_draw_marks(xxwidgets_widget *control, NMTVCUSTOMDRAW *dra
     text = SetTextColor(dc, !control->enabled          ? GetSysColor(COLOR_GRAYTEXT)
                             : selected && !themed      ? GetSysColor(GetFocus() == handle ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT)
                             : foreground != UINT32_MAX ? win32_rgb(foreground)
+                            : dark                     ? WIN32_DARK_TEXT
                                                        : GetSysColor(COLOR_WINDOWTEXT));
     mode = SetBkMode(dc, TRANSPARENT);
     width = win32_tree_mark_width(control, dc, height);
     left = client.right - width * (int)count;
     row.left = left;
     row.right = client.right;
+    background_color = dark ? WIN32_DARK_WINDOW : GetSysColor(COLOR_WINDOW);
     if (themed) {
-        COLORREF tint = GetSysColor(COLOR_HIGHLIGHT), window = GetSysColor(COLOR_WINDOW);
-        fill = CreateSolidBrush(
-            RGB((GetRValue(tint) + 3 * GetRValue(window)) / 4, (GetGValue(tint) + 3 * GetGValue(window)) / 4, (GetBValue(tint) + 3 * GetBValue(window)) / 4));
-    } else fill = !selected && background != UINT32_MAX && control->enabled ? CreateSolidBrush(win32_rgb(background)) : NULL;
-    FillRect(dc, &row, fill ? fill : GetSysColorBrush(selected ? (GetFocus() == handle ? COLOR_HIGHLIGHT : COLOR_BTNFACE) : COLOR_WINDOW));
-    if (fill) DeleteObject(fill);
+        COLORREF tint = GetSysColor(COLOR_HIGHLIGHT), window = background_color;
+        background_color = RGB((GetRValue(tint) + 3 * GetRValue(window)) / 4, (GetGValue(tint) + 3 * GetGValue(window)) / 4,
+                               (GetBValue(tint) + 3 * GetBValue(window)) / 4);
+    } else if (selected) background_color = GetSysColor(GetFocus() == handle ? COLOR_HIGHLIGHT : COLOR_BTNFACE);
+    else if (background != UINT32_MAX && control->enabled) background_color = win32_rgb(background);
+    FillRect(dc, &row, win32_dc_brush(dc, background_color));
     for (mark = 0; mark < count; ++mark) {
         RECT cell = {left + width * (int)mark, row.top, left + width * (int)(mark + 1), row.bottom};
         wchar_t *label;
@@ -1811,14 +1947,14 @@ static LRESULT win32_tree_draw(xxwidgets_widget *control, NMTVCUSTOMDRAW *draw)
  * off the screen. GTK and Cocoa cap theirs the same way. */
 static void win32_work_area_cells(const xxwidgets_widget *widget, HWND handle, int *columns, int *rows)
 {
-    const xxwidgets_win32_app *state = (const xxwidgets_win32_app *)widget->app->platform;
+    const win32_scale *state = win32_widget_scale(widget);
     MONITORINFO monitor;
     RECT frame = {0, 0, 0, 0};
     int most;
     ZeroMemory(&monitor, sizeof(monitor));
     monitor.cbSize = sizeof(monitor);
     if (!state || state->cell_width <= 0 || state->cell_height <= 0 || !GetMonitorInfoW(MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST), &monitor) ||
-        !AdjustWindowRectEx(&frame, (DWORD)GetWindowLongPtrW(handle, GWL_STYLE), widget->menu_count != 0, (DWORD)GetWindowLongPtrW(handle, GWL_EXSTYLE)))
+        !win32_adjust_frame(widget, &frame, (DWORD)GetWindowLongPtrW(handle, GWL_STYLE), widget->menu_count != 0, (DWORD)GetWindowLongPtrW(handle, GWL_EXSTYLE)))
         return;
     most = (monitor.rcWork.right - monitor.rcWork.left - (frame.right - frame.left)) / state->cell_width;
     if (most > 0 && *columns > most) *columns = most;
@@ -1831,7 +1967,7 @@ static void win32_work_area_cells(const xxwidgets_widget *widget, HWND handle, i
  * to the work area, plus what its style adds. 0 when it has none. */
 static int win32_minimum_frame(const xxwidgets_widget *widget, HWND handle, int *width, int *height)
 {
-    const xxwidgets_win32_app *state = (const xxwidgets_win32_app *)widget->app->platform;
+    const win32_scale *state = win32_widget_scale(widget);
     const xxwidgets_win32_widget *native = (const xxwidgets_win32_widget *)widget->platform;
     int columns = widget->has_minimum ? widget->min_columns : 0, rows = widget->has_minimum ? widget->min_rows : 0;
     int client_width, client_height;
@@ -1853,7 +1989,7 @@ static int win32_minimum_frame(const xxwidgets_widget *widget, HWND handle, int 
         ZeroMemory(&monitor, sizeof(monitor));
         monitor.cbSize = sizeof(monitor);
         if (GetMonitorInfoW(MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST), &monitor) &&
-            AdjustWindowRectEx(&decoration, (DWORD)GetWindowLongPtrW(handle, GWL_STYLE), widget->menu_count != 0, (DWORD)GetWindowLongPtrW(handle, GWL_EXSTYLE))) {
+            win32_adjust_frame(widget, &decoration, (DWORD)GetWindowLongPtrW(handle, GWL_STYLE), widget->menu_count != 0, (DWORD)GetWindowLongPtrW(handle, GWL_EXSTYLE))) {
             int most_width = monitor.rcWork.right - monitor.rcWork.left - (decoration.right - decoration.left);
             int most_height = monitor.rcWork.bottom - monitor.rcWork.top - (decoration.bottom - decoration.top);
             if (most_width > 0 && frame_width > most_width) frame_width = most_width;
@@ -1865,7 +2001,7 @@ static int win32_minimum_frame(const xxwidgets_widget *widget, HWND handle, int 
     frame.left = frame.top = 0;
     frame.right = client_width;
     frame.bottom = client_height;
-    if (!AdjustWindowRectEx(&frame, (DWORD)GetWindowLongPtrW(handle, GWL_STYLE), widget->menu_count != 0, (DWORD)GetWindowLongPtrW(handle, GWL_EXSTYLE))) return 0;
+    if (!win32_adjust_frame(widget, &frame, (DWORD)GetWindowLongPtrW(handle, GWL_STYLE), widget->menu_count != 0, (DWORD)GetWindowLongPtrW(handle, GWL_EXSTYLE))) return 0;
     *width = frame.right - frame.left;
     *height = frame.bottom - frame.top;
     return 1;
@@ -1874,7 +2010,7 @@ static int win32_minimum_frame(const xxwidgets_widget *widget, HWND handle, int 
 /* The rect follows the client area, in whole cells. */
 static void win32_window_resized(xxwidgets_widget *widget, HWND handle, int notify)
 {
-    xxwidgets_win32_app *state = (xxwidgets_win32_app *)widget->app->platform;
+    const win32_scale *state = win32_widget_scale(widget);
     xxwidgets_win32_widget *native = (xxwidgets_win32_widget *)widget->platform;
     RECT client;
     if (!native || !GetClientRect(handle, &client)) return;
@@ -1897,7 +2033,7 @@ static void win32_window_resized(xxwidgets_widget *widget, HWND handle, int noti
  * Close on the right). For every size, also one set while syncing. */
 static void win32_about_layout(xxwidgets_widget *window, HWND handle)
 {
-    xxwidgets_win32_app *state = (xxwidgets_win32_app *)window->app->platform;
+    const win32_scale *state = win32_widget_scale(window);
     xxwidgets_win32_widget *native = (xxwidgets_win32_widget *)window->platform;
     xxwidgets_widget *child;
     RECT client;
@@ -1991,19 +2127,21 @@ static void win32_cell_size(const xxwidgets_win32_app *state, HFONT font, int *w
  * resized since (the held_* fields). A maximized window keeps its frame; a
  * minimized one is restored to the new size. The font and optimization
  * dialogs place their controls themselves and are left to it. */
-static void win32_cells_relayout(xxwidgets_app *app)
+static void win32_cells_relayout(xxwidgets_app *app, const xxwidgets_widget *only)
 {
-    xxwidgets_win32_app *state = (xxwidgets_win32_app *)app->platform;
     xxwidgets_widget *widget;
     ++app->syncing;
     for (widget = app->widgets; widget; widget = widget->next) {
         xxwidgets_win32_widget *native = (xxwidgets_win32_widget *)widget->platform;
+        const win32_scale *state = win32_widget_scale(widget);
         const xxwidgets_widget *top = widget;
         HWND handle = (HWND)widget->native;
         MONITORINFO monitor = {sizeof(monitor), {0, 0, 0, 0}, {0, 0, 0, 0}, 0};
         RECT frame;
         POINT origin;
         int x, y, width, height, on_monitor, requested_width, requested_height, held = 0, give_back = 0;
+        while (top->parent) top = top->parent;
+        if (only && (widget == only || top != only)) continue;
         if (widget->has_frame) {
             /* Placed in pixels (xxwidgets_widget_set_frame): its program
              * places it again on the RESIZE its window gets (posted below,
@@ -2011,7 +2149,6 @@ static void win32_cells_relayout(xxwidgets_app *app)
             if (widget->kind == XXWIDGETS_WINDOW && handle) PostMessageW(handle, XXWIDGETS_WIN32_RESIZED, 0, 0);
             continue;
         }
-        while (top->parent) top = top->parent;
         if (native && handle && widget->kind == XXWIDGETS_WINDOW && native->held) {
             /* Held by an earlier relayout and neither moved nor resized since:
              * it asks for its own size again, where it was. */
@@ -2072,7 +2209,8 @@ static void win32_cells_relayout(xxwidgets_app *app)
             if (x != origin.x || y != origin.y) held = 1;
             if (SetWindowPos(handle, NULL, x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER)) SetRect(&frame, x, y, x + width, y + height);
         }
-        /* In whole cells, as WM_MOVE and WM_SIZE keep it. */
+        /* Moving a window can send WM_DPICHANGED synchronously. */
+        state = win32_widget_scale(widget);
         widget->rect.x = frame.left / state->cell_width;
         widget->rect.y = frame.top / state->cell_height;
         win32_window_resized(widget, handle, 0);
@@ -2089,6 +2227,174 @@ static void win32_cells_relayout(xxwidgets_app *app)
     --app->syncing;
 }
 
+static void win32_dpi_changed(xxwidgets_widget *window, int dpi, const RECT *suggested)
+{
+    xxwidgets_win32_widget *native = window->platform;
+    HWND handle = (HWND)window->native;
+    if (!native || !suggested || !dpi) return;
+    ++window->app->syncing;
+    if (win32_window_scale(window, dpi, &window->app->font_options)) {
+        RECT position;
+        native->held = 0;
+        SetWindowPos(handle, NULL, suggested->left, suggested->top, suggested->right - suggested->left, suggested->bottom - suggested->top,
+                     SWP_NOACTIVATE | SWP_NOZORDER);
+        if (GetWindowRect(handle, &position)) {
+            window->rect.x = position.left / win32_widget_scale(window)->cell_width;
+            window->rect.y = position.top / win32_widget_scale(window)->cell_height;
+        }
+        win32_window_resized(window, handle, 0);
+        win32_cells_relayout(window->app, window);
+        PostMessageW(handle, XXWIDGETS_WIN32_RESIZED, 0, 0);
+    }
+    --window->app->syncing;
+}
+
+/* An owner-data table borrows one filtered cell only for this notification.
+ * Fill the control's buffer, never a pointer into the replaceable model. */
+static void win32_table_text(const xxwidgets_widget *widget, int row, int column, void *buffer, int capacity, int unicode)
+{
+    const char *cell;
+    wchar_t *wide = NULL;
+    if (!buffer || buffer == LPSTR_TEXTCALLBACKW || capacity <= 0) return;
+    if (unicode) ((wchar_t *)buffer)[0] = 0;
+    else ((char *)buffer)[0] = 0;
+    if (capacity == 1 || row < 0 || column < 0 || (size_t)row >= xxwidgets_tabular_rows(widget) || (size_t)column >= xxwidgets_tabular_column_count(widget))
+        return;
+    cell = xxwidgets_tabular_cell(widget, (size_t)row, (size_t)column);
+    if (!cell) return;
+    if (unicode && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, cell, -1, buffer, capacity)) return;
+    /* Short buffers must still contain complete characters, including pairs
+     * of UTF-16 surrogates. ANSI notifications use the active code page. */
+    if (unicode) ((wchar_t *)buffer)[0] = 0;
+    if (win32_wide(cell, &wide) != XXWIDGETS_OK) return;
+    if (unicode) {
+        size_t length = wcslen(wide);
+        if (length >= (size_t)capacity) length = (size_t)capacity - 1;
+        if (length && IS_HIGH_SURROGATE(wide[length - 1])) --length;
+        memcpy(buffer, wide, length * sizeof(*wide));
+        ((wchar_t *)buffer)[length] = 0;
+    } else {
+        int used = 0;
+        for (const wchar_t *ch = wide; *ch && used < capacity - 1;) {
+            int units = IS_HIGH_SURROGATE(*ch) ? 2 : 1;
+            int bytes = WideCharToMultiByte(CP_ACP, 0, ch, units, (char *)buffer + used, capacity - 1 - used, NULL, NULL);
+            if (!bytes) break;
+            used += bytes;
+            ch += units;
+        }
+        ((char *)buffer)[used] = 0;
+    }
+    free(wide);
+}
+
+/* Contrast themes take precedence without losing the user's choice. In
+ * System mode COLOR_WINDOW and COLOR_WINDOWTEXT alone do not reflect the
+ * app preference. Use the classic colors if that preference is missing. */
+static int win32_app_dark(const xxwidgets_app *app)
+{
+    const xxwidgets_win32_app *state = app->platform;
+    HIGHCONTRASTW contrast = {0};
+    DWORD light, size = sizeof(light);
+    contrast.cbSize = sizeof(contrast);
+    if (!SystemParametersInfoW(SPI_GETHIGHCONTRAST, contrast.cbSize, &contrast, 0) || (contrast.dwFlags & HCF_HIGHCONTRASTON)) return 0;
+    if (state->color_scheme != XXWIDGETS_COLORS_SYSTEM) return state->color_scheme == XXWIDGETS_COLORS_DARK;
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD,
+                        NULL, &light, &size) == ERROR_SUCCESS && size == sizeof(light) && light == 0;
+}
+
+/* Load theme support on demand so the backend still links on older systems. */
+static void win32_set_theme(HWND handle, LPCWSTR name)
+{
+    typedef HRESULT(WINAPI * set_theme_fn)(HWND, LPCWSTR, LPCWSTR);
+    HMODULE theme = GetModuleHandleW(L"uxtheme.dll");
+    set_theme_fn set_theme;
+    if (!theme) theme = LoadLibraryExW(L"uxtheme.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    set_theme = theme ? (set_theme_fn)(void (*)(void))GetProcAddress(theme, "SetWindowTheme") : NULL;
+    if (set_theme) set_theme(handle, name, NULL);
+}
+
+static void win32_theme_list(HWND handle, int dark)
+{
+    HWND header;
+    LPCWSTR name = dark ? L"DarkMode_Explorer" : NULL;
+    win32_set_theme(handle, name);
+    header = ListView_GetHeader(handle);
+    if (header) win32_set_theme(header, name);
+    ListView_SetBkColor(handle, dark ? WIN32_DARK_WINDOW : GetSysColor(COLOR_WINDOW));
+    ListView_SetTextBkColor(handle, dark ? WIN32_DARK_WINDOW : GetSysColor(COLOR_WINDOW));
+    ListView_SetTextColor(handle, dark ? WIN32_DARK_TEXT : GetSysColor(COLOR_WINDOWTEXT));
+}
+
+static void win32_theme_control(xxwidgets_widget *widget, int dark)
+{
+    xxwidgets_win32_widget *native = widget->platform;
+    HWND handle = (HWND)widget->native;
+    LPCWSTR name = dark ? L"DarkMode_Explorer" : NULL;
+    switch (widget->kind) {
+        case XXWIDGETS_TABLE:
+        case XXWIDGETS_SCANRESULTS: win32_theme_list(handle, dark); break;
+        case XXWIDGETS_TREEVIEW:
+            if (!dark && (widget->tree_style & XXWIDGETS_TREE_ARROWS)) name = L"Explorer";
+            win32_set_theme(handle, name);
+            TreeView_SetBkColor(handle, dark ? WIN32_DARK_WINDOW : GetSysColor(COLOR_WINDOW));
+            TreeView_SetTextColor(handle, dark ? WIN32_DARK_TEXT : GetSysColor(COLOR_WINDOWTEXT));
+            break;
+        case XXWIDGETS_GROUP:
+        case XXWIDGETS_CHECKBOX:
+            /* Let WM_CTLCOLORBTN provide the caption color. */
+            win32_set_theme(handle, dark ? L"" : NULL);
+            break;
+        case XXWIDGETS_CHECKCOMBOBOX:
+            if (native->combo_list) win32_theme_list(native->combo_list, dark);
+            win32_set_theme(handle, dark ? L"DarkMode_CFD" : NULL);
+            break;
+        case XXWIDGETS_COMBOBOX:
+        case XXWIDGETS_EDIT:
+        case XXWIDGETS_VALUE: win32_set_theme(handle, dark ? L"DarkMode_CFD" : NULL); break;
+        case XXWIDGETS_LISTBOX:
+        case XXWIDGETS_BUTTON:
+        case XXWIDGETS_CODEVIEW:
+        case XXWIDGETS_DIE_SIGNATURE_EDIT: win32_set_theme(handle, name); break;
+        default: break;
+    }
+}
+
+static void win32_refresh_palette(xxwidgets_widget *window, int system_colors_changed)
+{
+    xxwidgets_win32_widget *native = window->platform;
+    int dark = win32_app_dark(window->app);
+    if (!native || (!system_colors_changed && native->app_dark == dark)) return;
+    if (native->app_dark != dark) {
+        typedef HRESULT(WINAPI * attribute_fn)(HWND, DWORD, LPCVOID, DWORD);
+        HMODULE dwm = LoadLibraryExW(L"dwmapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        native->app_dark = dark;
+        if (dwm) {
+            attribute_fn set = (attribute_fn)(void (*)(void))GetProcAddress(dwm, "DwmSetWindowAttribute");
+            BOOL enabled = dark;
+            /* DWMWA_USE_IMMERSIVE_DARK_MODE was 19 on early Windows 10. */
+            if (set && FAILED(set(window->native, 20, &enabled, sizeof(enabled)))) set(window->native, 19, &enabled, sizeof(enabled));
+            FreeLibrary(dwm);
+        }
+    }
+    if (native->about_edit) win32_set_theme(native->about_edit, dark ? L"DarkMode_CFD" : NULL);
+    for (xxwidgets_widget *child = window->app->widgets; child; child = child->next)
+        if (child->parent == window && child->native) win32_theme_control(child, dark);
+    RedrawWindow(window->native, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+}
+
+static xxwidgets_status win32_set_color_scheme(xxwidgets_app *app, xxwidgets_color_scheme scheme)
+{
+    xxwidgets_win32_app *state = app->platform;
+    state->color_scheme = scheme;
+    /* A modal dialog is another top-level window. Include hidden windows
+     * too. Future windows read the same preference in win32_create. */
+    ++app->syncing;
+    for (xxwidgets_widget *window = app->widgets; window; window = window->next)
+        if (window->kind == XXWIDGETS_WINDOW && window->native) win32_refresh_palette(window, 0);
+    --app->syncing;
+    return XXWIDGETS_OK;
+}
+
 static LRESULT CALLBACK win32_window_proc(HWND handle, UINT message, WPARAM wp, LPARAM lp)
 {
     xxwidgets_widget *widget = (xxwidgets_widget *)GetWindowLongPtrW(handle, GWLP_USERDATA);
@@ -2100,6 +2406,19 @@ static LRESULT CALLBACK win32_window_proc(HWND handle, UINT message, WPARAM wp, 
     }
     if (!widget) return DefWindowProcW(handle, message, wp, lp);
     switch (message) {
+        case WM_SETTINGCHANGE:
+        case WM_THEMECHANGED:
+        case WM_SYSCOLORCHANGE:
+            win32_refresh_palette(widget, message == WM_SYSCOLORCHANGE);
+            break;
+        case WM_ERASEBKGND:
+            if (win32_dark(widget)) {
+                RECT client;
+                GetClientRect(handle, &client);
+                FillRect((HDC)wp, &client, win32_dc_brush((HDC)wp, WIN32_DARK_FACE));
+                return 1;
+            }
+            break;
         case WM_CLOSE: xxwidgets_emit(widget, XXWIDGETS_EVENT_CLOSE, 0); return 0;
         case WM_DROPFILES: win32_drop_files(widget, (HDROP)wp); return 0;
         case WM_COMMAND:
@@ -2145,10 +2464,23 @@ static LRESULT CALLBACK win32_window_proc(HWND handle, UINT message, WPARAM wp, 
                 }
             }
             break;
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORLISTBOX:
+        case WM_CTLCOLORBTN:
         case WM_CTLCOLORSTATIC:
+            if (lp && win32_dark(widget)) {
+                xxwidgets_widget *control = win32_find_widget(widget->app, (HWND)lp);
+                int field = message == WM_CTLCOLOREDIT || message == WM_CTLCOLORLISTBOX || ((xxwidgets_win32_widget *)widget->platform)->about_edit == (HWND)lp ||
+                            (control && (control->kind == XXWIDGETS_EDIT || control->kind == XXWIDGETS_VALUE || control->kind == XXWIDGETS_COMBOBOX ||
+                                         control->kind == XXWIDGETS_CHECKCOMBOBOX));
+                COLORREF background = field ? WIN32_DARK_WINDOW : WIN32_DARK_FACE;
+                SetTextColor((HDC)wp, IsWindowEnabled((HWND)lp) ? WIN32_DARK_TEXT : RGB(160, 160, 160));
+                SetBkColor((HDC)wp, background);
+                return (LRESULT)win32_dc_brush((HDC)wp, background);
+            }
             /* A value field is a read-only edit, which Windows paints on the
              * dialog face: it keeps the field background, as Qt's line edits. */
-            if (lp) {
+            if (message == WM_CTLCOLORSTATIC && lp) {
                 xxwidgets_widget *control = win32_find_widget(widget->app, (HWND)lp);
                 if (control && control->kind == XXWIDGETS_VALUE && control->parent == widget && IsWindowEnabled((HWND)lp)) {
                     SetTextColor((HDC)wp, GetSysColor(COLOR_WINDOWTEXT));
@@ -2158,6 +2490,22 @@ static LRESULT CALLBACK win32_window_proc(HWND handle, UINT message, WPARAM wp, 
             }
             break;
         case WM_NOTIFY:
+            /* List views can request text synchronously while the model is
+             * being applied. This is a read, not a user selection event. */
+            if (lp && (((NMHDR *)lp)->code == LVN_GETDISPINFOW || ((NMHDR *)lp)->code == LVN_GETDISPINFOA)) {
+                NMHDR *notification = (NMHDR *)lp;
+                xxwidgets_widget *control = win32_find_widget(widget->app, notification->hwndFrom);
+                if (control && control->parent == widget && control->table_virtual) {
+                    if (notification->code == LVN_GETDISPINFOW) {
+                        LVITEMW *item = &((NMLVDISPINFOW *)lp)->item;
+                        if (item->mask & LVIF_TEXT) win32_table_text(control, item->iItem, item->iSubItem, item->pszText, item->cchTextMax, 1);
+                    } else {
+                        LVITEMA *item = &((NMLVDISPINFOA *)lp)->item;
+                        if (item->mask & LVIF_TEXT) win32_table_text(control, item->iItem, item->iSubItem, item->pszText, item->cchTextMax, 0);
+                    }
+                    return 0;
+                }
+            }
             if (lp && ((NMHDR *)lp)->code == NM_CUSTOMDRAW) {
                 xxwidgets_widget *control = win32_find_widget(widget->app, ((NMHDR *)lp)->hwndFrom);
                 if (control && control->kind == XXWIDGETS_TREEVIEW) return win32_tree_draw(control, (NMTVCUSTOMDRAW *)lp);
@@ -2167,6 +2515,12 @@ static LRESULT CALLBACK win32_window_proc(HWND handle, UINT message, WPARAM wp, 
                 xxwidgets_widget *control = win32_find_widget(widget->app, notification->hwndFrom);
                 if (control && control->kind == XXWIDGETS_HEXVIEW && notification->code == NM_CUSTOMDRAW) return win32_hex_draw(control, (NMLVCUSTOMDRAW *)lp);
                 if (control && control->kind == XXWIDGETS_DEBUGGER_DISASM && notification->code == NM_CUSTOMDRAW) return win32_disasm_draw(control, (NMLVCUSTOMDRAW *)lp);
+                if (control && control->parent == widget && control->table_virtual && control->enabled && notification->code == LVN_ODSTATECHANGED) {
+                    const NMLVODSTATECHANGE *change = (const NMLVODSTATECHANGE *)lp;
+                    int previous = control->value;
+                    if (((change->uOldState ^ change->uNewState) & LVIS_SELECTED) && win32_read_value(control) == XXWIDGETS_OK && previous != control->value)
+                        xxwidgets_emit(control, XXWIDGETS_EVENT_SELECT, control->value);
+                }
                 if (control && control->parent == widget && (xxwidgets_tabular_kind(control)) && control->enabled && notification->code == LVN_ITEMCHANGED) {
                     const NMLISTVIEW *change = (const NMLISTVIEW *)lp;
                     if ((change->uChanged & LVIF_STATE) && ((change->uOldState ^ change->uNewState) & LVIS_SELECTED)) {
@@ -2242,7 +2596,7 @@ static LRESULT CALLBACK win32_window_proc(HWND handle, UINT message, WPARAM wp, 
             /* A minimized frame is parked far off screen (-32000 px): the rect
              * keeps the place it had, which dialogs are centred on. */
             if (!widget->app->syncing && widget->platform && !IsIconic(handle)) {
-                xxwidgets_win32_app *state = (xxwidgets_win32_app *)widget->app->platform;
+                const win32_scale *state = win32_widget_scale(widget);
                 xxwidgets_win32_widget *native = (xxwidgets_win32_widget *)widget->platform;
                 RECT position;
                 if (GetWindowRect(handle, &position)) {
@@ -2252,6 +2606,9 @@ static LRESULT CALLBACK win32_window_proc(HWND handle, UINT message, WPARAM wp, 
                 }
             }
             break;
+        case WM_DPICHANGED:
+            win32_dpi_changed(widget, HIWORD(wp), (const RECT *)lp);
+            return 0;
         case WM_SIZE:
             if (wp != SIZE_MINIMIZED) win32_about_layout(widget, handle);
             if (wp != SIZE_MINIMIZED && !widget->app->syncing && widget->platform) win32_window_resized(widget, handle, 1);
@@ -2317,8 +2674,9 @@ static xxwidgets_status win32_init(xxwidgets_app *app)
     state = (xxwidgets_win32_app *)calloc(1, sizeof(*state));
     if (!state) return XXWIDGETS_OUT_OF_MEMORY;
     state->instance = GetModuleHandleW(NULL);
-    state->cell_width = 8;
-    state->cell_height = 20;
+    state->base.dpi = win32_dpi();
+    state->base.cell_width = 8;
+    state->base.cell_height = 20;
     controls.dwSize = sizeof(controls);
     controls.dwICC = ICC_PROGRESS_CLASS | ICC_LISTVIEW_CLASSES | ICC_TREEVIEW_CLASSES;
     if (!InitCommonControlsEx(&controls)) {
@@ -2347,8 +2705,8 @@ static xxwidgets_status win32_init(xxwidgets_app *app)
         HGDIOBJ previous = SelectObject(dc, state->font);
         SIZE sample = {0, 0};
         if (GetTextMetricsW(dc, &font_metrics)) {
-            if (font_metrics.tmAveCharWidth > 0) state->cell_width = font_metrics.tmAveCharWidth;
-            if (font_metrics.tmHeight > 0) state->cell_height = font_metrics.tmHeight + font_metrics.tmExternalLeading + 4;
+            if (font_metrics.tmAveCharWidth > 0) state->base.cell_width = font_metrics.tmAveCharWidth;
+            if (font_metrics.tmHeight > 0) state->base.cell_height = font_metrics.tmHeight + font_metrics.tmExternalLeading + 4;
         }
         if (GetTextExtentPoint32W(dc, win32_cell_sample, (int)(sizeof(win32_cell_sample) / sizeof(win32_cell_sample[0])) - 1, &sample) && sample.cx > 0)
             state->base_sample_width = sample.cx;
@@ -2356,8 +2714,8 @@ static xxwidgets_status win32_init(xxwidgets_app *app)
         ReleaseDC(NULL, dc);
     }
     /* The message font's cell; win32_apply_fonts follows the Controls font from it. */
-    state->base_cell_width = state->cell_width;
-    state->base_cell_height = state->cell_height;
+    state->base_cell_width = state->base.cell_width;
+    state->base_cell_height = state->base.cell_height;
     swprintf(state->class_name, sizeof(state->class_name) / sizeof(state->class_name[0]), L"xxwidgets_window_%p", (void *)app);
     memset(&window_class, 0, sizeof(window_class));
     window_class.cbSize = sizeof(window_class);
@@ -2389,7 +2747,7 @@ static xxwidgets_status win32_init(xxwidgets_app *app)
     }
     {
         size_t role;
-        for (role = 0; role < XXWIDGETS_FONT_ROLE_COUNT; ++role) state->role_fonts[role] = win32_default_role_font(state, (xxwidgets_font_role)role);
+        for (role = 0; role < XXWIDGETS_FONT_ROLE_COUNT; ++role) state->base.role_fonts[role] = win32_default_role_font(state, (xxwidgets_font_role)role);
     }
     app->platform = state;
     return XXWIDGETS_OK;
@@ -2400,10 +2758,12 @@ static void win32_shutdown(xxwidgets_app *app)
     xxwidgets_win32_app *state = (xxwidgets_win32_app *)app->platform;
     size_t role;
     if (!state) return;
+    if (state->code_properties) IAccPropServices_Release(state->code_properties);
+    if (state->code_com_initialized) CoUninitialize();
     UnregisterClassW(state->browser_class_name, state->instance);
     UnregisterClassW(state->class_name, state->instance);
     for (role = 0; role < XXWIDGETS_FONT_ROLE_COUNT; ++role)
-        if (state->owns_role_font[role]) DeleteObject(state->role_fonts[role]);
+        if (state->owns_role_font[role]) DeleteObject(state->base.role_fonts[role]);
     if (state->owns_font) DeleteObject(state->font);
     if (state->owns_monospace_font) DeleteObject(state->monospace_font);
     free(state);
@@ -2469,6 +2829,7 @@ finish:
 
 static xxwidgets_status win32_browser_create_children(xxwidgets_widget *widget)
 {
+    const win32_scale *scale = win32_widget_scale(widget);
     xxwidgets_win32_app *state = (xxwidgets_win32_app *)widget->app->platform;
     xxwidgets_win32_widget *native = (xxwidgets_win32_widget *)widget->platform;
     HWND parent = (HWND)widget->native;
@@ -2482,10 +2843,10 @@ static xxwidgets_status win32_browser_create_children(xxwidgets_widget *widget)
     native->browser_list = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SHOWSELALWAYS, 0, 0, 0, 0, parent,
                                            (HMENU)(INT_PTR)XXWIDGETS_BROWSER_LIST_ID, state->instance, NULL);
     if (!native->browser_up || !native->browser_address || !native->browser_list) return XXWIDGETS_PLATFORM_ERROR;
-    SendMessageW(native->browser_up, WM_SETFONT, (WPARAM)state->role_fonts[XXWIDGETS_FONT_CONTROLS], FALSE);
-    SendMessageW(native->browser_address, WM_SETFONT, (WPARAM)state->role_fonts[XXWIDGETS_FONT_CONTROLS], FALSE);
+    SendMessageW(native->browser_up, WM_SETFONT, (WPARAM)scale->role_fonts[XXWIDGETS_FONT_CONTROLS], FALSE);
+    SendMessageW(native->browser_address, WM_SETFONT, (WPARAM)scale->role_fonts[XXWIDGETS_FONT_CONTROLS], FALSE);
     SendMessageW(native->browser_address, EM_SETLIMITTEXT, (WPARAM)INT_MAX - 1, 0);
-    SendMessageW(native->browser_list, WM_SETFONT, (WPARAM)state->role_fonts[XXWIDGETS_FONT_TABLE_VIEWS], FALSE);
+    SendMessageW(native->browser_list, WM_SETFONT, (WPARAM)scale->role_fonts[XXWIDGETS_FONT_TABLE_VIEWS], FALSE);
     SendMessageW(native->browser_list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
     native->browser_images = win32_browser_images();
     if (!native->browser_images) return XXWIDGETS_PLATFORM_ERROR;
@@ -2499,7 +2860,7 @@ static xxwidgets_status win32_browser_create_children(xxwidgets_widget *widget)
         memset(&column, 0, sizeof(column));
         column.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT | LVCF_SUBITEM;
         column.pszText = heading;
-        column.cx = widths[i] * state->cell_width;
+        column.cx = widths[i] * scale->cell_width;
         column.fmt = i == 1 || i == 2 ? LVCFMT_RIGHT : LVCFMT_LEFT;
         column.iSubItem = i;
         inserted = SendMessageW(native->browser_list, LVM_INSERTCOLUMNW, (WPARAM)i, (LPARAM)&column);
@@ -2776,7 +3137,10 @@ static LRESULT CALLBACK win32_canvas_proc(HWND handle, UINT message, WPARAM wp, 
         RECT rect;
         HDC dc = BeginPaint(handle, &paint);
         GetClientRect(handle, &rect);
-        FillRect(dc, &rect, GetSysColorBrush(COLOR_3DFACE));
+        if (w->kind == XXWIDGETS_SPLITTER && win32_dark(w)) {
+            SetDCBrushColor(dc, WIN32_DARK_FACE);
+            FillRect(dc, &rect, (HBRUSH)GetStockObject(DC_BRUSH));
+        } else FillRect(dc, &rect, GetSysColorBrush(COLOR_3DFACE));
         if (w->kind == XXWIDGETS_CANVAS) xxwidgets_imageview_prepare(w, rect.right, rect.bottom);
         if (w->kind == XXWIDGETS_CANVAS && w->canvas_pixels && w->canvas_width && w->canvas_height) {
             size_t n = (size_t)w->canvas_width * w->canvas_height;
@@ -3220,18 +3584,19 @@ static xxwidgets_status win32_hexview_create_overview(xxwidgets_widget *widget, 
  * the portable code view model. */
 static HFONT win32_die_font(xxwidgets_widget *widget)
 {
+    const win32_scale *scale = win32_widget_scale(widget);
     xxwidgets_win32_widget *native = widget->platform;
     xxwidgets_win32_app *app = widget->app->platform;
     xxwidgets_font_role role = xxwidgets_widget_font_role(widget);
     LOGFONTW configured, mono;
     HFONT next;
     if (native->preview_font) return native->preview_font;
-    if (widget->app->font_options.fonts[role].family[0]) return app->role_fonts[role];
+    if (widget->app->font_options.fonts[role].family[0]) return scale->role_fonts[role];
     /* Preserve size/weight/style from the text-editor role while using the
      * standard monospace family when the user has not chosen a family. */
     memset(&configured, 0, sizeof(configured));
     memset(&mono, 0, sizeof(mono));
-    if (!GetObjectW(app->role_fonts[role], sizeof(configured), &configured) || !GetObjectW(app->monospace_font, sizeof(mono), &mono)) return app->monospace_font;
+    if (!GetObjectW(scale->role_fonts[role], sizeof(configured), &configured) || !GetObjectW(app->monospace_font, sizeof(mono), &mono)) return app->monospace_font;
     memcpy(configured.lfFaceName, mono.lfFaceName, sizeof(configured.lfFaceName));
     configured.lfPitchAndFamily = mono.lfPitchAndFamily;
     if (native->die_font_initialized && !memcmp(&configured, &native->die_font_description, sizeof(configured))) return native->die_font;
@@ -3255,6 +3620,45 @@ static void win32_die_metrics(xxwidgets_widget *widget, HDC dc)
     if (native->die_cell_width < 1) native->die_cell_width = 1;
     if (native->die_cell_height < 1) native->die_cell_height = 1;
     if (previous) SelectObject(dc, previous);
+}
+
+/* Annotate the STATIC control's standard MSAA object. Use the model's
+ * caret line, independent of wrapping, scrolling and the painted gutter. */
+static void win32_code_value(xxwidgets_widget *widget, uint64_t revision)
+{
+    xxwidgets_win32_app *app = widget->app->platform;
+    xxwidgets_win32_widget *native = widget->platform;
+    const size_t line = xxwidgets_codeview_current_line(widget);
+    size_t offset, length;
+    wchar_t *wide;
+    int units;
+    HRESULT result;
+    if (!line || (native->accessible_line == line && native->accessible_revision == revision)) return;
+    if (!app->code_properties_tried) {
+        app->code_properties_tried = 1;
+        result = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        app->code_com_initialized = SUCCEEDED(result);
+        /* A host that already chose a different apartment owns that initialization. */
+        if (app->code_com_initialized || result == RPC_E_CHANGED_MODE)
+            (void)CoCreateInstance(&CLSID_AccPropServices, NULL, CLSCTX_INPROC_SERVER, &IID_IAccPropServices, (void **)&app->code_properties);
+    }
+    if (!app->code_properties || xxwidgets_codeview_line_range(widget, line, &offset, &length) != XXWIDGETS_OK) return;
+    /* UTF-8 bytes bound the UTF-16 units. The model limits text to 8 MiB. */
+    wide = malloc((length + 1) * sizeof(*wide));
+    if (!wide) return;
+    units = length ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, widget->text + offset, (int)length, wide, (int)length) : 0;
+    if (length && !units) {
+        free(wide);
+        return;
+    }
+    wide[units] = 0;
+    result = IAccPropServices_SetHwndPropStr(app->code_properties, widget->native, OBJID_CLIENT, CHILDID_SELF, PROPID_ACC_VALUE, wide);
+    free(wide);
+    if (SUCCEEDED(result)) {
+        native->accessible_line = line;
+        native->accessible_revision = revision;
+        NotifyWinEvent(EVENT_OBJECT_VALUECHANGE, widget->native, OBJID_CLIENT, CHILDID_SELF);
+    }
 }
 
 static void win32_die_sync(xxwidgets_widget *widget)
@@ -3298,6 +3702,7 @@ static void win32_die_sync(xxwidgets_widget *widget)
     SetScrollInfo(handle, SB_HORZ, &info, TRUE);
     native->die_layouting = 0;
     InvalidateRect(handle, NULL, FALSE);
+    if (widget->kind == XXWIDGETS_CODEVIEW) win32_code_value(widget, view.revision);
 }
 
 static COLORREF win32_die_rgb(uint32_t rgb)
@@ -3342,13 +3747,6 @@ static void win32_die_markers(HDC dc, const xxwidgets_win32_widget *native, int 
     if (old_pen) SelectObject(dc, old_pen);
 }
 
-/* System palette is dark when its window text is lighter than the window. */
-static int win32_die_dark(void)
-{
-    COLORREF window = GetSysColor(COLOR_WINDOW), text = GetSysColor(COLOR_WINDOWTEXT);
-    return GetRValue(window) + GetGValue(window) + GetBValue(window) < GetRValue(text) + GetGValue(text) + GetBValue(text);
-}
-
 /* Bold/italic variants of the view font for theme styles, made per paint. */
 static HFONT win32_die_style_font(HFONT base, HFONT variants[4], int bold, int italic)
 {
@@ -3376,15 +3774,18 @@ static void win32_die_paint(xxwidgets_widget *widget)
     HFONT font, variants[4] = {NULL, NULL, NULL, NULL};
     xxwidgets_codeview_cell *cells;
     size_t count, current;
-    int dark = win32_die_dark();
-    COLORREF text_color = GetSysColor(COLOR_WINDOWTEXT);
+    int app_dark = win32_dark(widget);
+    COLORREF window = app_dark ? WIN32_DARK_WINDOW : GetSysColor(COLOR_WINDOW);
+    COLORREF text_color = app_dark ? WIN32_DARK_TEXT : GetSysColor(COLOR_WINDOWTEXT);
+    /* Select marker and syntax colors against the actual background, including high contrast. */
+    int dark = win32_dark_background(window, text_color);
     if (!dc) return;
     GetClientRect(handle, &rect);
     win32_die_metrics(widget, dc);
     font = win32_die_font(widget);
     previous = SelectObject(dc, font);
     SetBkMode(dc, TRANSPARENT);
-    win32_die_fill(dc, &rect, GetSysColor(COLOR_WINDOW));
+    win32_die_fill(dc, &rect, window);
     xxwidgets_codeview_view_get(widget, &view);
     current = xxwidgets_codeview_caret_line(widget);
     count = rect.right > native->die_gutter ? (size_t)((rect.right - native->die_gutter) / native->die_cell_width + 1) : 1;
@@ -3687,7 +4088,12 @@ static LRESULT CALLBACK win32_die_proc(HWND handle, UINT message, WPARAM wp, LPA
         win32_die_sync(widget);
         return 0;
     }
-    if (message == WM_NCDESTROY) RemoveWindowSubclass(handle, win32_die_proc, 1);
+    if (message == WM_NCDESTROY) {
+        xxwidgets_win32_app *app = widget->app->platform;
+        if (native->accessible_line)
+            (void)IAccPropServices_ClearHwndProps(app->code_properties, handle, OBJID_CLIENT, CHILDID_SELF, &PROPID_ACC_VALUE, 1);
+        RemoveWindowSubclass(handle, win32_die_proc, 1);
+    }
     return DefSubclassProc(handle, message, wp, lp);
 }
 
@@ -3721,22 +4127,20 @@ static DWORD win32_static_alignment(xxwidgets_alignment alignment)
     return alignment == XXWIDGETS_ALIGN_CENTER ? SS_CENTER : alignment == XXWIDGETS_ALIGN_RIGHT ? SS_RIGHT : SS_LEFT;
 }
 
-/* An untitled GROUP is a plain light frame filling its rect, as Qt draws its
+/* An untitled GROUP is a plain frame filling its rect, as Qt draws its
  * frames: a group box would draw its top line half a text line lower. A
  * titled one is the native group box. */
 static LRESULT CALLBACK win32_group_proc(HWND handle, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data)
 {
-    (void)data;
     if ((message == WM_PAINT || message == WM_PRINTCLIENT) && GetWindowTextLengthW(handle) == 0) {
         PAINTSTRUCT paint;
         HDC dc = message == WM_PAINT ? BeginPaint(handle, &paint) : (HDC)wp;
         RECT client;
         if (dc && GetClientRect(handle, &client)) {
-            COLORREF face = GetSysColor(COLOR_BTNFACE), shadow = GetSysColor(COLOR_BTNSHADOW);
-            HBRUSH brush =
-                CreateSolidBrush(RGB((GetRValue(face) + GetRValue(shadow)) / 2, (GetGValue(face) + GetGValue(shadow)) / 2, (GetBValue(face) + GetBValue(shadow)) / 2));
-            FrameRect(dc, &client, brush ? brush : GetSysColorBrush(COLOR_BTNSHADOW));
-            if (brush) DeleteObject(brush);
+            COLORREF face = win32_dark((xxwidgets_widget *)data) ? WIN32_DARK_FACE : GetSysColor(COLOR_BTNFACE);
+            COLORREF shadow = GetSysColor(COLOR_BTNSHADOW);
+            COLORREF frame = RGB((GetRValue(face) + GetRValue(shadow)) / 2, (GetGValue(face) + GetGValue(shadow)) / 2, (GetBValue(face) + GetBValue(shadow)) / 2);
+            FrameRect(dc, &client, win32_dc_brush(dc, frame));
         }
         if (message == WM_PAINT) EndPaint(handle, &paint);
         return 0;
@@ -3846,6 +4250,7 @@ static xxwidgets_status win32_create(xxwidgets_widget *widget)
         case XXWIDGETS_DATA_STRUCT_TABLE:
             class_name = WC_LISTVIEWW;
             style |= WS_TABSTOP | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL;
+            if (widget->table_virtual) style |= LVS_OWNERDATA;
             extended = WS_EX_CLIENTEDGE;
             break;
         case XXWIDGETS_TREEVIEW:
@@ -3867,8 +4272,9 @@ static xxwidgets_status win32_create(xxwidgets_widget *widget)
     }
     status = win32_geometry(widget, style, extended, &x, &y, &width, &height);
     if (status != XXWIDGETS_OK) return status;
-    if (widget->kind == XXWIDGETS_COMBOBOX) height += 10 * state->cell_height;
-    status = win32_wide(widget->text, &text);
+    if (widget->kind == XXWIDGETS_COMBOBOX) height += 10 * win32_widget_scale(widget)->cell_height;
+    /* The code view paints its own text. Do not retain the initial document as a stale accessible name. */
+    status = win32_wide(widget->kind == XXWIDGETS_CODEVIEW ? "" : widget->text, &text);
     if (status != XXWIDGETS_OK) return status;
     native = (xxwidgets_win32_widget *)calloc(1, sizeof(*native));
     if (!native) {
@@ -3882,6 +4288,7 @@ static xxwidgets_status win32_create(xxwidgets_widget *widget)
     free(text);
     if (!handle) {
         --widget->app->syncing;
+        win32_free_scale(native->scale);
         free(native);
         widget->platform = NULL;
         return XXWIDGETS_PLATFORM_ERROR;
@@ -3904,10 +4311,22 @@ static xxwidgets_status win32_create(xxwidgets_widget *widget)
         return XXWIDGETS_PLATFORM_ERROR;
     }
     if (widget->kind != XXWIDGETS_WINDOW) SetWindowLongPtrW(handle, GWLP_USERDATA, (LONG_PTR)widget);
-    SendMessageW(handle, WM_SETFONT, (WPARAM)state->role_fonts[xxwidgets_widget_font_role(widget)], FALSE);
+    else {
+        UINT (WINAPI *get_dpi)(HWND);
+        FARPROC proc = GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
+        if (proc) {
+            int dpi;
+            memcpy(&get_dpi, &proc, sizeof(get_dpi));
+            dpi = (int)get_dpi(handle);
+            if (dpi && dpi != win32_widget_scale(widget)->dpi && win32_window_scale(widget, dpi, &widget->app->font_options) &&
+                win32_geometry(widget, style, extended, &x, &y, &width, &height) == XXWIDGETS_OK)
+                SetWindowPos(handle, NULL, 0, 0, width, height, SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER);
+        }
+    }
+    SendMessageW(handle, WM_SETFONT, (WPARAM)win32_widget_scale(widget)->role_fonts[xxwidgets_widget_font_role(widget)], FALSE);
     if (widget->kind == XXWIDGETS_PROGRESS) SendMessageW(handle, PBM_SETRANGE32, 0, 100);
     if (widget->kind == XXWIDGETS_EDIT) SendMessageW(handle, EM_SETLIMITTEXT, (WPARAM)INT_MAX - 1, 0);
-    if (widget->kind == XXWIDGETS_TREEVIEW) SendMessageW(handle, CCM_SETUNICODEFORMAT, TRUE, 0);
+    if (widget->kind == XXWIDGETS_TREEVIEW || widget->table_virtual) SendMessageW(handle, CCM_SETUNICODEFORMAT, TRUE, 0);
     status = widget->kind == XXWIDGETS_ARCHIVEBROWSER ? win32_browser_create_children(widget) : XXWIDGETS_OK;
     if (status == XXWIDGETS_OK && (xxwidgets_tabular_kind(widget))) status = win32_scanresults_columns(widget);
     if (status == XXWIDGETS_OK && widget->kind == XXWIDGETS_TREEVIEW && !SetWindowSubclass(handle, win32_tree_proc, 1, (DWORD_PTR)widget))
@@ -3932,6 +4351,10 @@ static xxwidgets_status win32_create(xxwidgets_widget *widget)
     if (status == XXWIDGETS_OK && widget->kind == XXWIDGETS_VALUE) SendMessageW(handle, EM_SETLIMITTEXT, (WPARAM)INT_MAX - 1, 0);
     /* Frames stay below the controls they surround, also ones made later. */
     if (status == XXWIDGETS_OK && widget->parent) win32_groups_to_bottom(widget->parent);
+    if (status == XXWIDGETS_OK) {
+        if (widget->kind == XXWIDGETS_WINDOW) win32_refresh_palette(widget, 0);
+        else if (win32_dark(widget)) win32_theme_control(widget, 1);
+    }
     if (status == XXWIDGETS_OK) status = win32_sync(widget);
     if (status != XXWIDGETS_OK) {
         if (native->hex_container) DestroyWindow(native->hex_container);
@@ -3940,6 +4363,7 @@ static xxwidgets_status win32_create(xxwidgets_widget *widget)
         if (native->browser_images) ImageList_Destroy(native->browser_images);
         if (native->die_font) DeleteObject(native->die_font);
         free(native->tree_items);
+        win32_free_scale(native->scale);
         free(native);
         widget->platform = NULL;
     }
@@ -4026,6 +4450,7 @@ static void win32_destroy(xxwidgets_widget *widget)
     if (native && native->text_bold_font) DeleteObject(native->text_bold_font);
     if (native) free(native->font_layout);
     if (native) free(native->tree_items);
+    if (native) win32_free_scale(native->scale);
     free(widget->platform);
     widget->platform = NULL;
 }
@@ -4417,11 +4842,12 @@ static LRESULT CALLBACK win32_checkcombo_list_proc(HWND handle, UINT message, WP
 
 static xxwidgets_status win32_checkcombo_open(xxwidgets_widget *widget)
 {
+    const win32_scale *scale = win32_widget_scale(widget);
     xxwidgets_win32_app *app = widget->app->platform;
     xxwidgets_win32_widget *state = widget->platform;
     RECT button, work;
     MONITORINFO monitor;
-    int width, height, x, y, row_height = app->cell_height;
+    int width, height, x, y, row_height = scale->cell_height;
     TEXTMETRICW metrics;
     xxwidgets_status status;
     if (!xxwidgets_focusable(widget) || !widget->item_count) return XXWIDGETS_OK;
@@ -4437,8 +4863,9 @@ static xxwidgets_status win32_checkcombo_open(xxwidgets_widget *widget)
         state->combo_list = CreateWindowExW(0, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_NOCOLUMNHEADER | LVS_SINGLESEL, 0, 0, 0, 0,
                                             state->combo_popup, (HMENU)(INT_PTR)1, app->instance, NULL);
         if (!state->combo_list || !SetWindowSubclass(state->combo_list, win32_checkcombo_list_proc, 1, (DWORD_PTR)widget)) goto create_failed;
-        SendMessageW(state->combo_list, WM_SETFONT, (WPARAM)app->role_fonts[XXWIDGETS_FONT_CONTROLS], FALSE);
+        SendMessageW(state->combo_list, WM_SETFONT, (WPARAM)scale->role_fonts[XXWIDGETS_FONT_CONTROLS], FALSE);
         SendMessageW(state->combo_list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+        if (win32_dark(widget)) win32_theme_list(state->combo_list, 1);
         {
             LVCOLUMNW column = {0};
             column.mask = LVCF_WIDTH;
@@ -4453,8 +4880,8 @@ static xxwidgets_status win32_checkcombo_open(xxwidgets_widget *widget)
     if (status != XXWIDGETS_OK) return status;
     if (!GetWindowRect((HWND)widget->native, &button)) return XXWIDGETS_PLATFORM_ERROR;
     width = button.right - button.left;
-    if (width < 24 * app->cell_width) width = 24 * app->cell_width;
-    if (win32_font_metrics((HWND)widget->native, app->role_fonts[XXWIDGETS_FONT_CONTROLS], &metrics) && row_height < metrics.tmHeight + metrics.tmExternalLeading + 6)
+    if (width < 24 * scale->cell_width) width = 24 * scale->cell_width;
+    if (win32_font_metrics((HWND)widget->native, scale->role_fonts[XXWIDGETS_FONT_CONTROLS], &metrics) && row_height < metrics.tmHeight + metrics.tmExternalLeading + 6)
         row_height = metrics.tmHeight + metrics.tmExternalLeading + 6;
     height = ((int)(widget->item_count < 10 ? widget->item_count : 10) + 1) * row_height;
     x = button.left;
@@ -4799,7 +5226,7 @@ static xxwidgets_status win32_sync_browser(xxwidgets_widget *widget)
                 heading.pszText = title;
                 heading.iSubItem = column;
                 heading.fmt = LVCFMT_LEFT;
-                heading.cx = (int)(length < 12 ? 12 : length > 32 ? 32 : length) * ((xxwidgets_win32_app *)widget->app->platform)->cell_width;
+                heading.cx = (int)(length < 12 ? 12 : length > 32 ? 32 : length) * win32_widget_scale(widget)->cell_width;
                 if (SendMessageW(list, LVM_INSERTCOLUMNW, (WPARAM)column, (LPARAM)&heading) == -1) status = XXWIDGETS_PLATFORM_ERROR;
                 free(title);
                 if (status != XXWIDGETS_OK) goto finish;
@@ -4893,7 +5320,7 @@ static xxwidgets_status win32_scanresults_columns(xxwidgets_widget *widget)
 {
     static const int scan_widths[4] = {14, 30, 14, 32};
     static const int data_widths[9] = {20, 14, 18, 16, 10, 14, 22, 22, 32};
-    xxwidgets_win32_app *state = (xxwidgets_win32_app *)widget->app->platform;
+    const win32_scale *state = win32_widget_scale(widget);
     HWND handle = (HWND)widget->native;
     size_t column, count = xxwidgets_tabular_column_count(widget);
     SendMessageW(handle, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
@@ -4974,6 +5401,68 @@ static LRESULT CALLBACK win32_table_filter_proc(HWND handle, UINT message, WPARA
     return DefSubclassProc(handle, message, wp, lp);
 }
 
+static xxwidgets_status win32_widen_columns(xxwidgets_widget *widget, size_t columns)
+{
+    HWND handle = (HWND)widget->native;
+    int character_width = win32_hex_cell_width(widget);
+    for (size_t column = 0; column < columns; ++column) {
+        int needed = (int)xxwidgets_tabular_column_width(widget, column) * character_width + 12;
+        int current = (int)SendMessageW(handle, LVM_GETCOLUMNWIDTH, (WPARAM)column, 0);
+        /* Preserve a user's wider column when replacing the rows. */
+        if (needed > current && !SendMessageW(handle, LVM_SETCOLUMNWIDTH, (WPARAM)column, (LPARAM)needed)) return XXWIDGETS_PLATFORM_ERROR;
+    }
+    return XXWIDGETS_OK;
+}
+
+/* The control owns selection and scrolling, but no row strings. Updating
+ * an unrelated cell must not scroll the selected item back into view. */
+static xxwidgets_status win32_sync_virtual_table(xxwidgets_widget *widget, size_t count, size_t columns, uint64_t revision)
+{
+    HWND handle = (HWND)widget->native;
+    xxwidgets_win32_widget *native = widget->platform;
+    int delta = native->list_initialized && widget->table_dirty_count != 0;
+    size_t first = delta ? widget->table_dirty_first : 0, end = count;
+    if (count > INT_MAX) return XXWIDGETS_INVALID_ARGUMENT;
+    if (delta && first < count && widget->table_dirty_count < count - first) end = first + widget->table_dirty_count;
+    if (!native->list_initialized || count != native->list_count) {
+        /* Rows that disappear cannot be redrawn by LVM_REDRAWITEMS. Clear
+         * their old pixels and let Windows clamp an obsolete scroll origin. */
+        DWORD flags = LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL;
+        RECT row, vacant;
+        int clear = 0;
+        if (count < native->list_count) {
+            int top = ListView_GetTopIndex(handle);
+            if (!count || top < 0 || count <= (size_t)top) flags = 0;
+            else if (count <= (size_t)top + (size_t)ListView_GetCountPerPage(handle)) {
+                if (GetClientRect(handle, &vacant) && ListView_GetItemRect(handle, (int)count, &row, LVIR_BOUNDS)) {
+                    vacant.top = row.top;
+                    clear = 1;
+                } else flags = 0;
+            }
+        }
+        if (!ListView_SetItemCountEx(handle, (int)count, flags)) goto failed;
+        if (clear) InvalidateRect(handle, &vacant, TRUE);
+    }
+    if (win32_widen_columns(widget, columns) != XXWIDGETS_OK) goto failed;
+    if (first < end) {
+        int top = ListView_GetTopIndex(handle), page = ListView_GetCountPerPage(handle);
+        if (top >= 0 && page >= 0) {
+            /* The page count excludes the partly visible last row. */
+            size_t bottom = (size_t)top + (size_t)page + 1;
+            if (first < (size_t)top) first = (size_t)top;
+            if (end > bottom) end = bottom;
+        }
+        if (first < end && !ListView_RedrawItems(handle, (int)first, (int)(end - 1))) goto failed;
+    }
+    native->list_initialized = 1;
+    native->list_count = count;
+    native->scan_revision = revision;
+    return XXWIDGETS_OK;
+failed:
+    native->list_initialized = 0; /* Force the rollback sync to restore the previous count. */
+    return XXWIDGETS_PLATFORM_ERROR;
+}
+
 static xxwidgets_status win32_sync_scanresults(xxwidgets_widget *widget)
 {
     HWND handle = (HWND)widget->native;
@@ -4985,6 +5474,11 @@ static xxwidgets_status win32_sync_scanresults(xxwidgets_widget *widget)
     int rebuild = !native->list_initialized || native->scan_revision != revision;
     int redraw_disabled = 0;
     xxwidgets_status status = XXWIDGETS_OK;
+    if (widget->table_virtual && (rebuild || native->list_count != count)) {
+        status = win32_sync_virtual_table(widget, count, columns, revision);
+        if (status != XXWIDGETS_OK) return status;
+        rebuild = 0;
+    }
     if (widget->kind == XXWIDGETS_MEMORY_MAP && (size_t)Header_GetItemCount((HWND)SendMessageW(handle, LVM_GETHEADER, 0, 0)) != columns) {
         while (SendMessageW(handle, LVM_DELETECOLUMN, 0, 0)) {
         }
@@ -5071,16 +5565,8 @@ static xxwidgets_status win32_sync_scanresults(xxwidgets_widget *widget)
             }
         }
         if (xxwidgets_debugger_table_kind(widget)) {
-            int character_width = win32_hex_cell_width(widget);
-            for (column = 0; column < columns; ++column) {
-                int needed = (int)xxwidgets_tabular_column_width(widget, column) * character_width + 12;
-                int current = (int)SendMessageW(handle, LVM_GETCOLUMNWIDTH, (WPARAM)column, 0);
-                /* Preserve a user's wider column when replacing the rows. */
-                if (needed > current && !SendMessageW(handle, LVM_SETCOLUMNWIDTH, (WPARAM)column, (LPARAM)needed)) {
-                    status = XXWIDGETS_PLATFORM_ERROR;
-                    goto finish;
-                }
-            }
+            status = win32_widen_columns(widget, columns);
+            if (status != XXWIDGETS_OK) goto finish;
         }
         native->list_count = count;
         native->scan_revision = revision;
@@ -5108,7 +5594,8 @@ static xxwidgets_status win32_sync_scanresults(xxwidgets_widget *widget)
         if (rebuild || current != shown) {
             memset(&item, 0, sizeof(item));
             item.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
-            SendMessageW(handle, LVM_SETITEMSTATE, (WPARAM)-1, (LPARAM)&item);
+            if (!widget->table_virtual || current >= 0)
+                SendMessageW(handle, LVM_SETITEMSTATE, widget->table_virtual ? (WPARAM)current : (WPARAM)-1, (LPARAM)&item);
             if (shown >= 0) {
                 item.state = LVIS_SELECTED | LVIS_FOCUSED;
                 SendMessageW(handle, LVM_SETITEMSTATE, (WPARAM)shown, (LPARAM)&item);
@@ -5314,7 +5801,7 @@ static xxwidgets_status win32_sync(xxwidgets_widget *widget)
         int x, y, width, height;
         status = win32_geometry(widget, (DWORD)GetWindowLongPtrW(handle, GWL_STYLE), (DWORD)GetWindowLongPtrW(handle, GWL_EXSTYLE), &x, &y, &width, &height);
         if (status != XXWIDGETS_OK) return status;
-        if (widget->kind == XXWIDGETS_COMBOBOX) height += 10 * ((xxwidgets_win32_app *)widget->app->platform)->cell_height;
+        if (widget->kind == XXWIDGETS_COMBOBOX) height += 10 * win32_widget_scale(widget)->cell_height;
         if (widget->kind == XXWIDGETS_WINDOW && IsIconic(handle)) {
             /* A minimized window stays in the taskbar: the rect is where it
              * is restored to (moving it would show its caption on screen). */
@@ -5415,7 +5902,7 @@ static xxwidgets_status win32_sync(xxwidgets_widget *widget)
     }
     /* Bold, or no longer bold: a host's own font on a plain label stays. */
     if ((widget->kind == XXWIDGETS_LABEL || widget->kind == XXWIDGETS_VALUE) && !native->preview_font && (widget->bold || native->text_bold_font)) {
-        HFONT font = win32_text_font(widget, ((xxwidgets_win32_app *)widget->app->platform)->role_fonts[xxwidgets_widget_font_role(widget)]);
+        HFONT font = win32_text_font(widget, win32_widget_scale(widget)->role_fonts[xxwidgets_widget_font_role(widget)]);
         if ((HFONT)SendMessageW(handle, WM_GETFONT, 0, 0) != font) SendMessageW(handle, WM_SETFONT, (WPARAM)font, TRUE);
     }
     if (widget->kind == XXWIDGETS_TREEVIEW && native->tree_style_applied != widget->tree_style + 1) win32_tree_style(widget);
@@ -5773,6 +6260,7 @@ static xxwidgets_status win32_modal_owner(xxwidgets_widget *dialog, xxwidgets_wi
 
 static xxwidgets_status win32_about_content(xxwidgets_widget *window, const xxwidgets_about_dialog *about, const char *body)
 {
+    const win32_scale *scale = win32_widget_scale(window);
     xxwidgets_win32_app *app = (xxwidgets_win32_app *)window->app->platform;
     xxwidgets_win32_widget *native = (xxwidgets_win32_widget *)window->platform;
     HWND handle = (HWND)window->native, edit;
@@ -5780,7 +6268,7 @@ static xxwidgets_status win32_about_content(xxwidgets_widget *window, const xxwi
     wchar_t *wide;
     char *lines;
     size_t i, length = strlen(body), used = 0;
-    int padding = 2 * app->cell_width, image_box = 12 * app->cell_width;
+    int padding = 2 * scale->cell_width, image_box = 12 * scale->cell_width;
     int text_x = about->image ? image_box + 2 * padding : padding;
     xxwidgets_status status;
     LONG_PTR style = GetWindowLongPtrW(handle, GWL_STYLE);
@@ -5803,20 +6291,21 @@ static xxwidgets_status win32_about_content(xxwidgets_widget *window, const xxwi
     free(lines);
     if (status != XXWIDGETS_OK) return status;
     edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, text_x,
-                           app->cell_height, client.right - text_x - padding, 17 * app->cell_height, handle, (HMENU)(INT_PTR)101, app->instance, NULL);
+                           scale->cell_height, client.right - text_x - padding, 17 * scale->cell_height, handle, (HMENU)(INT_PTR)101, app->instance, NULL);
     if (!edit) {
         free(wide);
         return XXWIDGETS_PLATFORM_ERROR;
     }
     native->about_edit = edit;
+    if (win32_dark(window)) win32_set_theme(edit, L"DarkMode_CFD");
     if (resizable) {
         /* The buttons, created next, are placed for this grid. */
-        native->about_columns = client.right / app->cell_width;
-        native->about_rows = client.bottom / app->cell_height;
+        native->about_columns = client.right / scale->cell_width;
+        native->about_rows = client.bottom / scale->cell_height;
         native->about_resizable = 1;
         win32_about_layout(window, handle);
     }
-    SendMessageW(edit, WM_SETFONT, (WPARAM)app->role_fonts[XXWIDGETS_FONT_TEXT_EDITS], FALSE);
+    SendMessageW(edit, WM_SETFONT, (WPARAM)scale->role_fonts[XXWIDGETS_FONT_TEXT_EDITS], FALSE);
     SendMessageW(edit, EM_SETLIMITTEXT, (WPARAM)INT_MAX - 1, 0);
     if (!SetWindowTextW(edit, wide)) {
         free(wide);
@@ -5827,7 +6316,7 @@ static xxwidgets_status win32_about_content(xxwidgets_widget *window, const xxwi
         BITMAPINFO info;
         unsigned char *pixels;
         HWND picture;
-        COLORREF background = GetSysColor(COLOR_BTNFACE);
+        COLORREF background = win32_dark(window) ? WIN32_DARK_FACE : GetSysColor(COLOR_BTNFACE);
         unsigned int w = (unsigned int)image_box, h = (unsigned int)image_box, x, y;
         if (about->image_width >= about->image_height) h = (unsigned int)((uint64_t)w * about->image_height / about->image_width);
         else w = (unsigned int)((uint64_t)h * about->image_width / about->image_height);
@@ -5854,7 +6343,7 @@ static xxwidgets_status win32_about_content(xxwidgets_widget *window, const xxwi
                 /* Already composited; a zero reserved byte avoids SS_BITMAP making an alpha copy. */
                 dst[3] = 0;
             }
-        picture = CreateWindowExW(0, L"STATIC", L"About image", WS_CHILD | WS_VISIBLE | SS_BITMAP | SS_CENTERIMAGE, padding, app->cell_height, image_box, image_box,
+        picture = CreateWindowExW(0, L"STATIC", L"About image", WS_CHILD | WS_VISIBLE | SS_BITMAP | SS_CENTERIMAGE, padding, scale->cell_height, image_box, image_box,
                                   handle, (HMENU)(INT_PTR)102, app->instance, NULL);
         if (!picture) return XXWIDGETS_PLATFORM_ERROR;
         SendMessageW(picture, STM_SETIMAGE, IMAGE_BITMAP, (LPARAM)native->about_bitmap);
@@ -6099,9 +6588,11 @@ static void win32_about_paint_lines(win32_about_view *view, HWND handle, HDC dc)
     TEXTMETRICW metrics;
     HGDIOBJ previous;
     size_t i, count = 0, row = 0;
-    int line, top, space;
+    int line, top, space, dark = win32_dark(view->window);
+    COLORREF text = dark ? WIN32_DARK_TEXT : GetSysColor(COLOR_WINDOWTEXT);
+    COLORREF link = dark ? RGB(110, 190, 255) : GetSysColor(COLOR_HOTLIGHT);
     GetClientRect(handle, &client);
-    FillRect(dc, &client, GetSysColorBrush(COLOR_WINDOW));
+    FillRect(dc, &client, dark ? win32_dc_brush(dc, WIN32_DARK_WINDOW) : GetSysColorBrush(COLOR_WINDOW));
     SetBkMode(dc, TRANSPARENT);
     previous = SelectObject(dc, view->bold);
     GetTextMetricsW(dc, &metrics);
@@ -6124,10 +6615,10 @@ static void win32_about_paint_lines(win32_about_view *view, HWND handle, HDC dc)
         x = (client.right - caption - (value ? space + value : 0)) / 2;
         if (x < 2) x = 2;
         y = top + (int)row++ * line + (line - metrics.tmHeight) / 2;
-        win32_about_text_out(dc, view->bold, GetSysColor(COLOR_WINDOWTEXT), x, y, item->text);
+        win32_about_text_out(dc, view->bold, text, x, y, item->text);
         if (!value) continue;
         x += caption + (caption ? space : 0);
-        win32_about_text_out(dc, item->link ? view->link : view->regular, item->link ? GetSysColor(COLOR_HOTLIGHT) : GetSysColor(COLOR_WINDOWTEXT), x, y, item->value);
+        win32_about_text_out(dc, item->link ? view->link : view->regular, item->link ? link : text, x, y, item->value);
         if (item->link && view->link_count < XXWIDGETS_ABOUT_ITEMS_MAX) {
             SetRect(&view->links[view->link_count], x, y, x + value, y + metrics.tmHeight);
             view->link_items[view->link_count++] = i;
@@ -6160,24 +6651,26 @@ static LRESULT CALLBACK win32_about_proc(HWND handle, UINT message, WPARAM wp, L
     if (!view) return DefWindowProcW(handle, message, wp, lp);
     switch (message) {
         case WM_ERASEBKGND: return 1;
+        case WM_PRINTCLIENT:
         case WM_PAINT: {
             PAINTSTRUCT paint;
-            HDC dc = BeginPaint(handle, &paint);
-            if (view->container) FillRect(dc, &paint.rcPaint, GetSysColorBrush(COLOR_BTNFACE));
-            else win32_about_paint_lines(view, handle, dc);
-            EndPaint(handle, &paint);
-            return 0;
-        }
-        case WM_PRINTCLIENT:
+            HDC dc = message == WM_PAINT ? BeginPaint(handle, &paint) : (HDC)wp;
             if (view->container) {
                 RECT client;
                 GetClientRect(handle, &client);
-                FillRect((HDC)wp, &client, GetSysColorBrush(COLOR_BTNFACE));
-            } else win32_about_paint_lines(view, handle, (HDC)wp);
+                FillRect(dc, &client, win32_dark(view->window) ? win32_dc_brush(dc, WIN32_DARK_FACE) : GetSysColorBrush(COLOR_BTNFACE));
+            } else win32_about_paint_lines(view, handle, dc);
+            if (message == WM_PAINT) EndPaint(handle, &paint);
             return 0;
+        }
         case WM_CTLCOLORSTATIC:
         case WM_CTLCOLORBTN:
             if (view->container) break;
+            if (win32_dark(view->window)) {
+                SetBkColor((HDC)wp, WIN32_DARK_WINDOW);
+                SetTextColor((HDC)wp, WIN32_DARK_TEXT);
+                return (LRESULT)win32_dc_brush((HDC)wp, WIN32_DARK_WINDOW);
+            }
             SetBkColor((HDC)wp, GetSysColor(COLOR_WINDOW));
             SetTextColor((HDC)wp, GetSysColor(COLOR_WINDOWTEXT));
             return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
@@ -6256,11 +6749,10 @@ static HWND win32_about_view_window(HWND parent, win32_about_view *template_view
 }
 
 /* The image scaled to the content height, smoothly, over the dialog color. */
-static HBITMAP win32_about_scaled_image(const xxwidgets_about_dialog *about, int width, int height)
+static HBITMAP win32_about_scaled_image(const xxwidgets_about_dialog *about, int width, int height, COLORREF background)
 {
     BITMAPINFO info;
     unsigned char *source_pixels, *pixels;
-    COLORREF background = GetSysColor(COLOR_BTNFACE);
     HBITMAP source, target;
     HDC screen = GetDC(NULL), from = CreateCompatibleDC(screen), to = CreateCompatibleDC(screen);
     unsigned int x, y;
@@ -6310,7 +6802,7 @@ static HBITMAP win32_about_scaled_image(const xxwidgets_about_dialog *about, int
 
 static xxwidgets_status win32_about_rich_content(xxwidgets_widget *window, const xxwidgets_about_dialog *about)
 {
-    xxwidgets_win32_app *app = (xxwidgets_win32_app *)window->app->platform;
+    const win32_scale *app = win32_widget_scale(window);
     xxwidgets_win32_widget *native = (xxwidgets_win32_widget *)window->platform;
     HWND handle = (HWND)window->native, tab, container, info, libraries;
     HFONT font = app->role_fonts[XXWIDGETS_FONT_CONTROLS];
@@ -6378,7 +6870,7 @@ static xxwidgets_status win32_about_rich_content(xxwidgets_widget *window, const
             image_width = available;
             height = (int)((int64_t)image_width * about->image_height / about->image_width);
         }
-        native->about_bitmap = win32_about_scaled_image(about, image_width, height);
+        native->about_bitmap = win32_about_scaled_image(about, image_width, height, win32_dark(window) ? WIN32_DARK_FACE : GetSysColor(COLOR_BTNFACE));
         if (!native->about_bitmap) return XXWIDGETS_PLATFORM_ERROR;
         picture = CreateWindowExW(0, L"STATIC", L"About image", WS_CHILD | WS_VISIBLE | SS_BITMAP, margin, margin, image_width, height, handle, (HMENU)(INT_PTR)0x7001,
                                   GetModuleHandleW(NULL), NULL);
@@ -6504,19 +6996,12 @@ static HFONT win32_text_font(xxwidgets_widget *widget, HFONT font)
  * nothing new; without it only the lines go. */
 static void win32_tree_style(xxwidgets_widget *widget)
 {
-    typedef HRESULT(WINAPI * set_theme_fn)(HWND, LPCWSTR, LPCWSTR);
     xxwidgets_win32_widget *native = (xxwidgets_win32_widget *)widget->platform;
     HWND handle = (HWND)widget->native;
     int arrows = (widget->tree_style & XXWIDGETS_TREE_ARROWS) != 0;
     LONG_PTR style = GetWindowLongPtrW(handle, GWL_STYLE);
     LONG_PTR wanted = arrows ? style & ~(LONG_PTR)TVS_HASLINES : style | TVS_HASLINES;
-    if (native->tree_style_applied || arrows) {
-        HMODULE theme = GetModuleHandleW(L"uxtheme.dll");
-        set_theme_fn set_theme;
-        if (!theme) theme = LoadLibraryExW(L"uxtheme.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        set_theme = theme ? (set_theme_fn)(void (*)(void))GetProcAddress(theme, "SetWindowTheme") : NULL;
-        if (set_theme) set_theme(handle, arrows ? L"Explorer" : NULL, NULL);
-    }
+    if (native->tree_style_applied || arrows) win32_theme_control(widget, win32_dark(widget));
     if (wanted != style) {
         SetWindowLongPtrW(handle, GWL_STYLE, wanted);
         SetWindowPos(handle, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
@@ -6527,15 +7012,17 @@ static void win32_tree_style(xxwidgets_widget *widget)
 
 static xxwidgets_status win32_metrics(xxwidgets_app *app, xxwidgets_metrics *metrics)
 {
-    xxwidgets_win32_app *state = (xxwidgets_win32_app *)app->platform;
+    xxwidgets_win32_app *platform = (xxwidgets_win32_app *)app->platform;
+    if (!platform) return XXWIDGETS_PLATFORM_ERROR;
+    xxwidgets_widget *active = win32_find_widget(app, GetActiveWindow());
+    const win32_scale *state = active ? win32_widget_scale(active) : &platform->base;
     TEXTMETRICW text;
     HDC dc;
     HGDIOBJ previous;
-    int dpi = win32_dpi(), height = 0, edit_height = 0, icon = GetSystemMetrics(SM_CXSMICON);
-    if (!state) return XXWIDGETS_PLATFORM_ERROR;
+    int dpi = state->dpi, height = 0, edit_height = 0, icon = GetSystemMetrics(SM_CXSMICON);
     dc = GetDC(NULL);
     if (dc) {
-        previous = SelectObject(dc, state->role_fonts[XXWIDGETS_FONT_CONTROLS] ? state->role_fonts[XXWIDGETS_FONT_CONTROLS] : state->font);
+        previous = SelectObject(dc, state->role_fonts[XXWIDGETS_FONT_CONTROLS] ? state->role_fonts[XXWIDGETS_FONT_CONTROLS] : platform->font);
         if (GetTextMetricsW(dc, &text)) height = text.tmHeight;
         /* Edits share the row height H but may have their own, larger font
          * (XXWIDGETS_FONT_TEXT_EDITS): H must hold its line too. */
@@ -6549,11 +7036,11 @@ static xxwidgets_status win32_metrics(xxwidgets_app *app, xxwidgets_metrics *met
     metrics->cell_width = state->cell_width;
     metrics->cell_height = state->cell_height;
     /* Segoe UI 9 at 96 DPI: a 15 px line, Qt's 23 px fields and 15 px captions. */
-    metrics->control_height = (edit_height > height ? edit_height : height) + 8;
+    metrics->control_height = (edit_height > height ? edit_height : height) + win32_scaled(8, dpi);
     metrics->label_height = height;
     metrics->spacing = win32_scaled(6, dpi);
     metrics->margin = win32_scaled(9, dpi);
-    metrics->small_icon = icon > 0 ? icon : win32_scaled(16, dpi);
+    metrics->small_icon = icon > 0 ? MulDiv(icon, dpi, platform->base.dpi) : win32_scaled(16, dpi);
     metrics->frame_inset = win32_scaled(5, dpi);
     metrics->panel_inset = win32_scaled(3, dpi);
     metrics->caption_gap = win32_scaled(3, dpi);
@@ -6574,7 +7061,7 @@ static int win32_text_extent(HDC dc, const wchar_t *text, int lines, SIZE *size)
 
 static xxwidgets_status win32_measure(xxwidgets_widget *widget, const char *text, int *width, int *height)
 {
-    xxwidgets_win32_app *state = (xxwidgets_win32_app *)widget->app->platform;
+    const win32_scale *state = win32_widget_scale(widget);
     HWND handle = (HWND)widget->native;
     HFONT font = handle ? (HFONT)SendMessageW(handle, WM_GETFONT, 0, 0) : NULL;
     TEXTMETRICW metrics;
@@ -6583,7 +7070,7 @@ static xxwidgets_status win32_measure(xxwidgets_widget *widget, const char *text
     SIZE extent = {0, 0};
     wchar_t *wide = NULL;
     xxwidgets_status status = XXWIDGETS_OK;
-    int dpi = win32_dpi(), control, icon = 0, lines = widget->kind == XXWIDGETS_LABEL;
+    int dpi = state->dpi, control, icon = 0, lines = widget->kind == XXWIDGETS_LABEL;
     if (!state) return XXWIDGETS_PLATFORM_ERROR;
     if (!font) font = win32_text_font(widget, state->role_fonts[xxwidgets_widget_font_role(widget)]);
     dc = GetDC(handle);
@@ -6688,7 +7175,7 @@ static xxwidgets_status win32_restored_size(HWND handle, int width, int height)
 
 static xxwidgets_status win32_place(xxwidgets_widget *widget)
 {
-    xxwidgets_win32_app *state = (xxwidgets_win32_app *)widget->app->platform;
+    const win32_scale *state = win32_widget_scale(widget);
     xxwidgets_win32_widget *native = (xxwidgets_win32_widget *)widget->platform;
     HWND handle = (HWND)widget->native, root;
     xxwidgets_rect frame = widget->frame;
@@ -6697,7 +7184,7 @@ static xxwidgets_status win32_place(xxwidgets_widget *widget)
         /* The client area: the window keeps its place, and Windows holds it
          * to its minimum (WM_GETMINMAXINFO). */
         RECT outer = {0, 0, frame.width, frame.height};
-        if (!AdjustWindowRectEx(&outer, (DWORD)GetWindowLongPtrW(handle, GWL_STYLE), widget->menu_count != 0, (DWORD)GetWindowLongPtrW(handle, GWL_EXSTYLE)))
+        if (!win32_adjust_frame(widget, &outer, (DWORD)GetWindowLongPtrW(handle, GWL_STYLE), widget->menu_count != 0, (DWORD)GetWindowLongPtrW(handle, GWL_EXSTYLE)))
             return XXWIDGETS_PLATFORM_ERROR;
         if (IsIconic(handle) || IsZoomed(handle)) return win32_restored_size(handle, outer.right - outer.left, outer.bottom - outer.top);
         if (!SetWindowPos(handle, NULL, 0, 0, outer.right - outer.left, outer.bottom - outer.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE))
@@ -6802,7 +7289,7 @@ static xxwidgets_status win32_set_icon(xxwidgets_widget *button)
     if (!native || !handle) return XXWIDGETS_PLATFORM_ERROR;
     ZeroMemory(&list, sizeof(list));
     if (button->icon_rgba) {
-        int dpi = win32_dpi(), width = win32_scaled((int)button->icon_width, dpi), height = win32_scaled((int)button->icon_height, dpi);
+        int dpi = win32_widget_scale(button)->dpi, width = win32_scaled((int)button->icon_width, dpi), height = win32_scaled((int)button->icon_height, dpi);
         int state, x, y;
         BITMAPINFO info;
         unsigned char *pixels = NULL;
@@ -6991,4 +7478,4 @@ const xxwidgets_backend_ops xxwidgets_native_ops = {"WinAPI",
                                                     NULL, /* popup_menu: the core shows a choice dialog */
                                                     win32_set_fullscreen,
                                                     win32_set_topmost,
-                                                    NULL /* set_color_scheme */};
+                                                    win32_set_color_scheme};

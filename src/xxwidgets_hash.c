@@ -104,11 +104,17 @@ xxwidgets_status xxwidgets_hash_get_entry(const xxwidgets_hash *v, size_t index,
 }
 xxwidgets_status xxwidgets_hash_set_data(xxwidgets_hash *v, const char *path, uint64_t size, const xxwidgets_hash_entry *entries, size_t count)
 {
+    return xxwidgets_hash_set_range(v, path, size, 0, size, entries, count);
+}
+xxwidgets_status xxwidgets_hash_set_range(xxwidgets_hash *v, const char *path, uint64_t file_size, uint64_t offset, uint64_t size,
+                                          const xxwidgets_hash_entry *entries, size_t count)
+{
     xxwidgets_hash_entry *copy = NULL;
     xxwidgets_tree_node nodes[64];
     char *rows[64] = {0}, *new_path = NULL, *summary = NULL;
     char old_value[513];
     xxwidgets_status status = XXWIDGETS_OUT_OF_MEMORY;
+    if (offset > file_size || size > file_size - offset) return XXWIDGETS_INVALID_ARGUMENT;
     if (!v || !path || !xxwidgets_valid_utf8(path) || count > 64 || (count && !entries)) return XXWIDGETS_INVALID_ARGUMENT;
     for (size_t i = 0; i < count; ++i) {
         const char *name = entries[i].algorithm, *value = entries[i].value;
@@ -123,8 +129,12 @@ xxwidgets_status xxwidgets_hash_set_data(xxwidgets_hash *v, const char *path, ui
     summary = malloc(128);
     copy = count ? calloc(count, sizeof(*copy)) : NULL;
     if (!new_path || !summary || (count && !copy)) goto finish;
-    snprintf(summary, 128, "%" PRIu64 " %s | %zu %s | %s", size, XXW_TR(v->owner->app, "bytes"), count, xxwidgets_app_ngettext(v->owner->app, "hash", "hashes", count),
-             XXW_TR(v->owner->app, "Whole file"));
+    if (size == file_size)
+        snprintf(summary, 128, "%" PRIu64 " %s | %zu %s | %s", size, XXW_TR(v->owner->app, "bytes"), count,
+                 xxwidgets_app_ngettext(v->owner->app, "hash", "hashes", count), XXW_TR(v->owner->app, "Whole file"));
+    else
+        snprintf(summary, 128, "%s 0x%" PRIX64 " | %s 0x%" PRIX64 " (%" PRIu64 " %s)", XXW_TR(v->owner->app, "Offset"), offset,
+                 XXW_TR(v->owner->app, "Size"), size, size, XXW_TR(v->owner->app, "bytes"));
     for (size_t i = 0; i < count; ++i) {
         size_t capacity = strlen(entries[i].algorithm) + strlen(entries[i].value) + 12;
         copy[i].algorithm = xxwidgets_strdup(entries[i].algorithm);

@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>. SPDX-License-Identifier: MIT */
-#include "xxwidgets/xxwidgets_memory_map.h"
+#include "xxwidgets_memory_map_internal.h"
 #include "xxwidgets_internal.h"
 #include "xxwidgets/xxwidgets_combobox.h"
 #include <xxfclib/io/xx_io.h>
@@ -814,6 +814,7 @@ xxwidgets_status xxwidgets_memory_map_handle_event(xxwidgets_memory_map *v, cons
 xxwidgets_status xxwidgets_memory_map_process(xxwidgets_memory_map *v)
 {
     int action;
+    const char *save_error = NULL;
     xxwidgets_status s = XXWIDGETS_OK;
     char *path = NULL;
     int accepted = 0;
@@ -844,7 +845,7 @@ xxwidgets_status xxwidgets_memory_map_process(xxwidgets_memory_map *v)
         s = xxwidgets_file_dialog(v->owner, XXWIDGETS_FILE_DIALOG_SAVE, action == SAVE ? XXW_TR(v->owner->app, "Save Memory Map") : XXW_TR(v->owner->app, "Dump region"),
                                   action == SAVE ? "Memory map.txt" : "region.bin", &path, &accepted);
         if (s == XXWIDGETS_OK && accepted) {
-            if (action == SAVE) s = xxwidgets_memory_map_save(v, path);
+            if (action == SAVE) s = xxwidgets_memory_map_save_confirmed(v, v->device, path, &save_error);
             else {
                 s = xxwidgets_memory_map_table_get_selection(C(v, TABLE), &index, &r);
                 if (s == XXWIDGETS_OK) s = xxwidgets_memory_map_dump(v, v->device, index, path);
@@ -852,7 +853,7 @@ xxwidgets_status xxwidgets_memory_map_process(xxwidgets_memory_map *v)
         }
     } else if (action == DUMP_ALL) {
         s = xxwidgets_memory_map_choose_directory(v->owner, &path, &accepted);
-        if (s == XXWIDGETS_OK && accepted) s = xxwidgets_memory_map_dump_all(v, v->device, path);
+        if (s == XXWIDGETS_OK && accepted) s = xxwidgets_memory_map_dump_all_qt_status(v, v->device, path, &save_error);
     } else if (action == COPY || action == COPY_ALL) {
         size_t required = 0;
         char *text;
@@ -874,6 +875,10 @@ xxwidgets_status xxwidgets_memory_map_process(xxwidgets_memory_map *v)
     free(path);
 report:
     if (s == XXWIDGETS_OUT_OF_MEMORY || s == XXWIDGETS_BUSY) return s;
+    if (action == DUMP_ALL && s != XXWIDGETS_OK)
+        return xxwidgets_widget_set_text(C(v, STATUS), XXW_TR(v->owner->app, save_error ? save_error : XXW_N_("Cannot export the memory map to this folder.")));
+    if (action == SAVE && s != XXWIDGETS_OK)
+        return xxwidgets_widget_set_text(C(v, STATUS), XXW_TR(v->owner->app, save_error ? save_error : XXW_N_("Cannot save the memory map report.")));
     return xxwidgets_widget_set_text(C(v, STATUS), v->search_active                  ? XXW_TR(v->owner->app, "Searching file data...")
                                                    : s == XXWIDGETS_OK               ? ""
                                                    : s == XXWIDGETS_INVALID_ARGUMENT ? "Enter a valid hexadecimal location; unavailable addresses are blank."

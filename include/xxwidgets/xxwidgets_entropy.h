@@ -84,9 +84,16 @@ XXWIDGETS_API xxwidgets_status xxwidgets_entropy_set_data(xxwidgets_entropy *vie
  * Count/Reload are disabled: recomputing requires new source data. Export,
  * filtering, map selection, byte distribution and plot tracking remain active. */
 XXWIDGETS_API xxwidgets_status xxwidgets_entropy_set_statistics(xxwidgets_entropy *view, const xxwidgets_entropy_statistics *statistics);
-/* Resizable modal using the same composite. Close/Esc dismisses it. Export
- * buttons are hidden; hosts embedding the composite use the export APIs. */
+/* Resizable modal with Copy all and Save (CSV) for the active table and
+ * Save diagram (SVG) for the active plot. Saves only to new files. */
 XXWIDGETS_API xxwidgets_status xxwidgets_entropy_dialog(xxwidgets_widget *owner, const char *title, const xxwidgets_entropy_statistics *statistics);
+/* The reload callback runs on the UI thread outside input dispatch. Use
+ * owner for progress and install complete results with set_statistics.
+ * Leave the old view intact on failure. Return UNAVAILABLE on cancellation.
+ * A NULL callback keeps Count and Reload disabled for a fixed snapshot. */
+typedef xxwidgets_status (*xxwidgets_entropy_reload_fn)(xxwidgets_widget *owner, xxwidgets_entropy *view, size_t count, void *user);
+XXWIDGETS_API xxwidgets_status xxwidgets_entropy_dialog_ex(xxwidgets_widget *owner, const char *title, const xxwidgets_entropy_statistics *statistics,
+                                                          xxwidgets_entropy_reload_fn reload, void *user);
 /* Reload the copied data with 1..1000 blocks (clamped to size for small inputs).
  * The final block includes the remainder. Empty inputs have zero samples.
  * Shannon entropy uses [0,8] bits/byte; packed means >= 6.5, as in XBinary. */

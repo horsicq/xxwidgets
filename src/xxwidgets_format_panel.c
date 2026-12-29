@@ -183,7 +183,7 @@ xxwidgets_status xxwidgets_format_panel_get_preferred_size(xxwidgets_format_pane
         int row1 = 0, row2 = 0;
         for (i = 0; status == XXWIDGETS_OK && i < XXWIDGETS_FORMAT_ITEM_COUNT; ++i) {
             int include = (specs[i].page_mask & PAGE(page)) != 0;
-            if (i >= XXWIDGETS_FORMAT_ITEM_ARCHIVE_MANIFEST_MF && i <= XXWIDGETS_FORMAT_ITEM_ARCHIVE_UNPACK) include = 0;
+            if (i == XXWIDGETS_FORMAT_ITEM_ARCHIVE_ANDROID_MANIFEST) include = 0;
             if (!include || resource_field_button(i)) continue;
             status = item_width(panel, i, &w);
             if (status != XXWIDGETS_OK) break;
@@ -212,7 +212,7 @@ xxwidgets_status xxwidgets_format_panel_get_minimum_size(xxwidgets_format_panel 
         int row1 = 0, row2 = 0;
         for (i = 0; i < XXWIDGETS_FORMAT_ITEM_COUNT; ++i) {
             int include = (specs[i].page_mask & PAGE(page)) != 0;
-            if (i >= XXWIDGETS_FORMAT_ITEM_ARCHIVE_MANIFEST_MF && i <= XXWIDGETS_FORMAT_ITEM_ARCHIVE_UNPACK) include = 0;
+            if (i == XXWIDGETS_FORMAT_ITEM_ARCHIVE_ANDROID_MANIFEST) include = 0;
             if (!include || resource_field_button(i)) continue;
             if (specs[i].row2) ++row2;
             else ++row1;

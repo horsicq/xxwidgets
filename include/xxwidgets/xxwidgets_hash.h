@@ -28,6 +28,10 @@ XXWIDGETS_API xxwidgets_status xxwidgets_hash_create(xxwidgets_widget *owner, xx
 XXWIDGETS_API xxwidgets_status xxwidgets_hash_destroy(xxwidgets_hash *view);
 XXWIDGETS_API xxwidgets_status xxwidgets_hash_set_rect(xxwidgets_hash *view, xxwidgets_rect bounds);
 XXWIDGETS_API xxwidgets_status xxwidgets_hash_set_data(xxwidgets_hash *view, const char *path, uint64_t size, const xxwidgets_hash_entry *entries, size_t count);
+/* The range describes the results currently displayed, independently of any
+ * edits that have not yet been applied. */
+XXWIDGETS_API xxwidgets_status xxwidgets_hash_set_range(xxwidgets_hash *view, const char *path, uint64_t file_size, uint64_t offset, uint64_t size,
+                                                         const xxwidgets_hash_entry *entries, size_t count);
 XXWIDGETS_API size_t xxwidgets_hash_count(const xxwidgets_hash *view);
 /* Borrowed data, valid until replacement/destruction. */
 XXWIDGETS_API xxwidgets_status xxwidgets_hash_get_entry(const xxwidgets_hash *view, size_t index, xxwidgets_hash_entry *entry);
@@ -41,6 +45,24 @@ XXWIDGETS_API xxwidgets_status xxwidgets_hash_export_text(const xxwidgets_hash *
  * Call outside event dispatch. Nested modal requests return BUSY. */
 XXWIDGETS_API xxwidgets_status xxwidgets_hash_dialog(xxwidgets_widget *owner, const char *title, const char *path, uint64_t size, const xxwidgets_hash_entry *entries,
                                                      size_t count);
+typedef struct xxwidgets_hash_region {
+    const char *name;
+    uint64_t offset, size;
+} xxwidgets_hash_region;
+/* Called outside input dispatch. Method 0 requests all algorithms, otherwise
+ * method-1 indexes the initial entries. Install the complete result with
+ * xxwidgets_hash_set_range only on success. Return UNAVAILABLE on cancellation. */
+typedef xxwidgets_status (*xxwidgets_hash_reload_fn)(xxwidgets_widget *owner, xxwidgets_hash *view, uint64_t offset, uint64_t size, size_t method, void *user);
+typedef struct xxwidgets_hash_source {
+    const xxwidgets_hash_region *regions;
+    size_t count;
+    xxwidgets_hash_reload_fn reload;
+    void *user;
+} xxwidgets_hash_source;
+/* Borrows the source for this call. NULL gives the original snapshot dialog.
+ * Save exports displayed values and the applied range to a new text file. */
+XXWIDGETS_API xxwidgets_status xxwidgets_hash_dialog_ex(xxwidgets_widget *owner, const char *title, const char *path, uint64_t size, const xxwidgets_hash_entry *entries,
+                                                        size_t count, const xxwidgets_hash_source *source);
 #ifdef __cplusplus
 }
 #endif

@@ -11,18 +11,33 @@ typedef struct hex_modal {
     xxwidgets_status failure;
 } hex_modal;
 
+static xxwidgets_status hex_shortcut(xxwidgets_hexview_browser *view, int action)
+{
+    xxwidgets_widget *hex = xxwidgets_hexview_browser_control(view, XXWIDGETS_HEX_BROWSER_HEX);
+    if (action == XXWIDGETS_VIEWER_HEX_OFFSET) return xxwidgets_widget_focus(xxwidgets_hexview_browser_control(view, XXWIDGETS_HEX_BROWSER_OFFSET));
+    if (action == XXWIDGETS_VIEWER_HEX_COPY) action = hex->hex_header == 2 ? XXWIDGETS_VIEWER_HEX_COPY_TEXT : XXWIDGETS_VIEWER_HEX_COPY_HEX;
+    /* The read-only portion of the body menu runs from Dump through Copy
+     * offset. Reuse its selection checks and deferred clipboard/file work. */
+    if (action >= XXWIDGETS_VIEWER_HEX_DUMP && action <= XXWIDGETS_VIEWER_HEX_COPY_OFFSET)
+        return xxwidgets_hexview_body_action(hex, (size_t)(action - XXWIDGETS_VIEWER_HEX_DUMP));
+    xxwidgets_hexview_browser_control_id id;
+    if (action == XXWIDGETS_VIEWER_HEX_REFRESH) id = XXWIDGETS_HEX_BROWSER_REFRESH;
+    else if (action == XXWIDGETS_VIEWER_HEX_PREVIOUS) id = XXWIDGETS_HEX_BROWSER_PREVIOUS;
+    else if (action == XXWIDGETS_VIEWER_HEX_NEXT) id = XXWIDGETS_HEX_BROWSER_NEXT;
+    else return XXWIDGETS_OK;
+    xxwidgets_event click = {0};
+    click.type = XXWIDGETS_EVENT_CLICK;
+    click.widget = xxwidgets_hexview_browser_control(view, id);
+    return xxwidgets_focusable(click.widget) ? xxwidgets_hexview_browser_handle_event(view, &click) : XXWIDGETS_OK;
+}
+
 static void hex_event(xxwidgets_app *app, const xxwidgets_event *event, void *user)
 {
     hex_modal *modal = user;
     xxwidgets_status status = XXWIDGETS_OK;
     (void)app;
     if (event->type == XXWIDGETS_EVENT_SHORTCUT && event->widget == modal->window && modal->view) {
-        if (event->value == 2) {
-            xxwidgets_event refresh = {0};
-            refresh.type = XXWIDGETS_EVENT_CLICK;
-            refresh.widget = xxwidgets_hexview_browser_control(modal->view, XXWIDGETS_HEX_BROWSER_REFRESH);
-            status = xxwidgets_hexview_browser_handle_event(modal->view, &refresh);
-        } else if (event->value == 3) status = xxwidgets_widget_focus(xxwidgets_hexview_browser_control(modal->view, XXWIDGETS_HEX_BROWSER_OFFSET));
+        status = hex_shortcut(modal->view, event->value);
         if (status != XXWIDGETS_OK) {
             modal->failure = status;
             modal->done = 1;
@@ -81,7 +96,6 @@ static xxwidgets_status hex_dialog(xxwidgets_widget *owner, const char *title, c
     xxwidgets_widget *focus = NULL, *widget, *previous_default;
     xxwidgets_status status, cleanup;
     int enabled, disabled = 0, attached = 0;
-    const xxwidgets_shortcut shortcuts[] = {{"Esc", 1}, {"F5", 2}, {"Ctrl+G", 3}, {"Meta+G", 3}};
     if (!owner || owner->kind != XXWIDGETS_WINDOW || !title || !xxwidgets_valid_utf8(title) || owner->rect.x > INT_MAX - 2 || owner->rect.y > INT_MAX - 2)
         return XXWIDGETS_INVALID_ARGUMENT;
     app = owner->app;
@@ -112,7 +126,8 @@ static xxwidgets_status hex_dialog(xxwidgets_widget *owner, const char *title, c
     if (status == XXWIDGETS_OK && at) status = xxwidgets_hexview_browser_select(modal.view, offset, length);
     if (status == XXWIDGETS_OK)
         status = xxwidgets_widget_create(app, modal.window, XXWIDGETS_BUTTON, XXW_TR(app, "Close"), (xxwidgets_rect){114, 31, 12, 2}, &modal.close);
-    if (status == XXWIDGETS_OK) status = xxwidgets_window_set_shortcuts(modal.window, shortcuts, sizeof(shortcuts) / sizeof(shortcuts[0]));
+    if (status == XXWIDGETS_OK)
+        status = xxwidgets_install_viewer_shortcuts(owner, modal.window, xxwidgets_hexview_browser_control(modal.view, XXWIDGETS_HEX_BROWSER_HEX));
     if (status != XXWIDGETS_OK) goto finish;
     status = xxwidgets_widget_set_enabled(owner, 0);
     if (status != XXWIDGETS_OK) goto finish;

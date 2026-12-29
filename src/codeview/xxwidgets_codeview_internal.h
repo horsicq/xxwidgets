@@ -9,6 +9,7 @@
  * through these calls only. */
 typedef struct xxwidgets_codeview_view {
     size_t caret, anchor, first_line, first_column, line_count, max_columns, execution_line, page_columns;
+    uint64_t revision; /* Changes when the model installs new text. */
     unsigned int gutter_columns; /* 0 when line numbers are hidden */
     int read_only, modified;
 } xxwidgets_codeview_view;

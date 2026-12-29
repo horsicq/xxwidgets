@@ -293,6 +293,36 @@ XXWIDGETS_API int xxwidgets_window_find_shortcut(const xxwidgets_widget *window,
 typedef int (*xxwidgets_shortcut_filter_fn)(xxwidgets_widget *window, int action, void *user_data);
 XXWIDGETS_API xxwidgets_status xxwidgets_window_set_shortcut_filter(xxwidgets_widget *, xxwidgets_shortcut_filter_fn, void *);
 
+/* Actions in the read-only Hex View and the Imports, Exports, Resources
+ * and Symbols table dialogs. The two contexts can reuse the same keys. */
+typedef enum xxwidgets_viewer_command {
+    XXWIDGETS_VIEWER_HEX_REFRESH = 2,
+    XXWIDGETS_VIEWER_HEX_OFFSET,
+    XXWIDGETS_VIEWER_HEX_PREVIOUS,
+    XXWIDGETS_VIEWER_HEX_NEXT,
+    XXWIDGETS_VIEWER_HEX_COPY,
+    XXWIDGETS_VIEWER_HEX_DUMP,
+    XXWIDGETS_VIEWER_HEX_BEGIN,
+    XXWIDGETS_VIEWER_HEX_END,
+    XXWIDGETS_VIEWER_HEX_SELECTION_START,
+    XXWIDGETS_VIEWER_HEX_SELECTION_END,
+    XXWIDGETS_VIEWER_HEX_SELECT_ALL,
+    XXWIDGETS_VIEWER_HEX_SELECT_ROW,
+    XXWIDGETS_VIEWER_HEX_CLEAR,
+    XXWIDGETS_VIEWER_HEX_COPY_HEX,
+    XXWIDGETS_VIEWER_HEX_COPY_TEXT,
+    XXWIDGETS_VIEWER_HEX_COPY_ARRAY,
+    XXWIDGETS_VIEWER_HEX_COPY_OFFSET,
+    XXWIDGETS_VIEWER_TABLE_FOCUS,
+    XXWIDGETS_VIEWER_TABLE_COPY,
+    XXWIDGETS_VIEWER_TABLE_COPY_VISIBLE
+} xxwidgets_viewer_command;
+
+/* Replace both sets of bindings for dialogs subsequently opened by owner.
+ * Sequences are copied and parsed like window shortcuts, using viewer_command
+ * as the action. Escape is reserved for Close. Count 0 restores built-ins. */
+XXWIDGETS_API xxwidgets_status xxwidgets_window_set_viewer_shortcuts(xxwidgets_widget *owner, const xxwidgets_shortcut *bindings, size_t count);
+
 typedef struct xxwidgets_menu_item {
     const char *menu;  /* Top-level group, e.g. "File". Adjacent entries share a group. */
     const char *label; /* UTF-8 label; NULL or empty inserts a separator.
@@ -335,7 +365,8 @@ XXWIDGETS_API xxwidgets_status xxwidgets_window_set_topmost(xxwidgets_widget *wi
 
 /* The program's colors: the system's, always light or always dark. Applies at
  * once to every window, open or not. UNAVAILABLE where the system's colors
- * cannot be overridden (Windows, the terminal); SYSTEM always succeeds. */
+ * cannot be overridden (the terminal). SYSTEM always succeeds. Windows
+ * honors high contrast regardless of the requested scheme. */
 typedef enum xxwidgets_color_scheme { XXWIDGETS_COLORS_SYSTEM = 0, XXWIDGETS_COLORS_LIGHT, XXWIDGETS_COLORS_DARK } xxwidgets_color_scheme;
 XXWIDGETS_API xxwidgets_status xxwidgets_app_set_color_scheme(xxwidgets_app *app, xxwidgets_color_scheme scheme);
 XXWIDGETS_API int xxwidgets_app_color_scheme_available(const xxwidgets_app *app);
@@ -565,10 +596,20 @@ XXWIDGETS_API xxwidgets_status xxwidgets_treeview_source_select(xxwidgets_widget
  * xxwidgets_widget_create makes one too, its text the titles separated by tabs. */
 #define XXWIDGETS_TABLE_MAX_COLUMNS 9
 XXWIDGETS_API xxwidgets_status xxwidgets_table_create(xxwidgets_widget *owner, xxwidgets_rect bounds, const char *const *titles, size_t columns, xxwidgets_widget **out);
+/* Same copied model, but let native views request cells on demand. On
+ * Win32 the list uses LVS_OWNERDATA. Read cells with xxwidgets_table_cell
+ * because LVM_GETITEMTEXT is unavailable on an owner-data list. */
+XXWIDGETS_API xxwidgets_status xxwidgets_table_create_virtual(xxwidgets_widget *owner, xxwidgets_rect bounds, const char *const *titles, size_t columns,
+                                                             xxwidgets_widget **out);
 /* Replaces the rows: rows * columns UTF-8 cells, row by row, copied; NULL is an
  * empty cell. Control characters show as \xNN. Selects the first row and keeps
  * the filters. On failure the previous rows stay. */
 XXWIDGETS_API xxwidgets_status xxwidgets_table_set_rows(xxwidgets_widget *table, const char *const *cells, size_t rows);
+/* Edit one model row. With remove_row=1, replace it with the copied cells
+ * or delete it if cells is NULL. With 0, insert before row (row count to
+ * append). Select the given model index after the edit, clearing selection
+ * for -1 or a filtered row. Filters and other rows stay. No events. */
+XXWIDGETS_API xxwidgets_status xxwidgets_table_splice(xxwidgets_widget *table, size_t row, int remove_row, const char *const *cells, int selection);
 XXWIDGETS_API size_t xxwidgets_table_row_count(const xxwidgets_widget *table);
 XXWIDGETS_API size_t xxwidgets_table_column_count(const xxwidgets_widget *table);
 /* The cell as given, borrowed until the rows change; "" when out of range. */
@@ -691,7 +732,8 @@ typedef xxwidgets_status (*xxwidgets_process_update_fn)(void *user_data, int sto
  * UI/callback failures or app quit request stop and invoke update once more
  * before returning; the caller must still stop/join unfinished work. OK means
  * the UI succeeded: inspect progress.is_stop / last_error for the job outcome.
- * Call outside input callbacks/polling. No xxfclib runtime linkage is needed. */
+ * Call outside input callbacks/polling. The current modal window can own
+ * the progress dialog and is restored on return. No xxfclib runtime linkage is needed. */
 XXWIDGETS_API xxwidgets_status xxwidgets_process_dialog(xxwidgets_widget *owner, const char *title, xx_pd_struct *progress, xxwidgets_process_update_fn update,
                                                         void *user_data);
 
@@ -803,6 +845,10 @@ XXWIDGETS_API xxwidgets_status xxwidgets_result_dialog(xxwidgets_widget *owner, 
  * rules are the same as about_dialog_show. Text is borrowed for this call. */
 /* May be owned by the current modal window; restores that modal on close. */
 XXWIDGETS_API xxwidgets_status xxwidgets_text_dialog(xxwidgets_widget *owner, const char *title, const char *text);
+/* A read-only UTF-8 preview with wrapping and Save to a new file. The
+ * picker starts with suggested_name. Save writes the original text and
+ * line endings. An existing file is never replaced. */
+XXWIDGETS_API xxwidgets_status xxwidgets_text_file_dialog(xxwidgets_widget *owner, const char *title, const char *text, const char *suggested_name);
 
 /* Opens an http(s) or mailto URL, already percent-encoded, with the desktop's
  * default handler and returns without waiting for it. owner is any widget of

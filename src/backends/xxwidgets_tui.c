@@ -1260,9 +1260,11 @@ static void tui_control(tui_state *state, xxwidgets_widget *widget, tui_clip cli
                     }
                 } else if (compact_debugger) {
                     tui_debugger_line(state, widget, clip, x, row, item, item_style);
-                } else if (widget->kind == XXWIDGETS_MEMORY_MAP && widget->memory_map_compact) {
+                } else if (widget->kind == XXWIDGETS_TABLE || (widget->kind == XXWIDGETS_MEMORY_MAP && widget->memory_map_compact)) {
+                    /* A single edit can grow a column without reformatting older rows. */
                     long long cell_x = x + 1 - (long long)(hexview ? hexview->horizontal : 0);
-                    for (size_t column = 0; column < 4; ++column) {
+                    size_t columns = widget->kind == XXWIDGETS_TABLE ? xxwidgets_tabular_column_count(widget) : 4;
+                    for (size_t column = 0; column < columns; ++column) {
                         size_t width = xxwidgets_tabular_column_width(widget, column);
                         tui_clip cell_clip = clip;
                         cell_clip.left = cell_x;

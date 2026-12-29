@@ -45,6 +45,8 @@ int xxwidgets_modality_enabled(const xxwidgets_widget *window);
 xxwidgets_status xxwidgets_modality_refresh(xxwidgets_app *app);
 xxwidgets_status xxwidgets_modality_release(xxwidgets_widget *window);
 xxwidgets_status xxwidgets_scan_report_dialog(xxwidgets_widget *owner, const char *text);
+int xxwidgets_write_text_file(const xxwidgets_app *app, const char *path, const char *body, int replace);
+size_t xxwidgets_entropy_input_count(xxwidgets_widget *edit);
 xxwidgets_status xxwidgets_backup_destination(const xxwidgets_app *app, const char *path);
 
 xxwidgets_status xxwidgets_translated_choices(xxwidgets_widget *, const char *const *, const uint64_t *, size_t);
@@ -289,6 +291,9 @@ struct xxwidgets_widget {
     int memory_map_compact;                        /* Four-column Memory Map presentation; raw cells retain six columns. */
     struct xxwidgets_text_table_state *text_table; /* XXWIDGETS_TABLE; rows use debugger_revision. */
     uint64_t debugger_revision;
+    int table_virtual; /* Opt in at creation. Win32 cannot toggle LVS_OWNERDATA later. */
+    /* Range affected during a table sync. Zero count requests a full refresh. */
+    size_t table_dirty_first, table_dirty_count;
     const char *(*debugger_shortcut)(void *, const char *);
     void *debugger_shortcut_data;
     int (*debugger_row_query)(void *, xxwidgets_widget *, int);
@@ -326,6 +331,9 @@ struct xxwidgets_widget {
     uint64_t tree_content_revision;
     struct xxwidgets_shortcut_binding *shortcuts;
     size_t shortcut_count;
+    struct xxwidgets_shortcut_binding *viewer_shortcuts;
+    size_t viewer_shortcut_count;
+    int hex_custom_shortcuts;
     xxwidgets_shortcut_filter_fn shortcut_filter;
     void *shortcut_filter_user;
     /* WINDOW: xxwidgets_window_set_minimum_size; backends without a resize
@@ -442,6 +450,8 @@ int xxwidgets_emit_drop_files(xxwidgets_widget *window, const char *const *paths
 /* Return 1 when consumed. No references into the list survive the callback. */
 int xxwidgets_shortcut_dispatch(xxwidgets_widget *window, unsigned int key, unsigned int modifiers);
 void xxwidgets_shortcuts_dispose(xxwidgets_widget *widget);
+xxwidgets_status xxwidgets_install_viewer_shortcuts(const xxwidgets_widget *owner, xxwidgets_widget *dialog, xxwidgets_widget *view);
+xxwidgets_status xxwidgets_table_dialog_shortcut(int action, xxwidgets_widget *table, xxwidgets_widget *copy, xxwidgets_widget *visible);
 /* Native context-menu request coordinates are pixels relative to the widget's
  * container. The event exists only for the duration of the callback. */
 void xxwidgets_emit_context(xxwidgets_widget *widget, int value, int x, int y);
@@ -664,6 +674,8 @@ xxwidgets_status xxwidgets_binaryviewer_get_selection(xxwidgets_widget *, xxwidg
 void xxwidgets_binaryviewer_dispose(xxwidgets_widget *);
 void xxwidgets_debugger_table_dispose(xxwidgets_widget *);
 /* XXWIDGETS_TABLE: init takes the titles from widget->text. */
+xxwidgets_status xxwidgets_widget_create_internal(xxwidgets_app *app, xxwidgets_widget *parent, xxwidgets_kind kind, const char *text, xxwidgets_rect rect,
+                                                  int table_virtual, xxwidgets_widget **out_widget);
 xxwidgets_status xxwidgets_text_table_init(xxwidgets_widget *);
 /* set_rows selecting the given model row, or the first shown when filtered out. */
 xxwidgets_status xxwidgets_text_table_replace(xxwidgets_widget *, const char *const *cells, size_t rows, int selection);

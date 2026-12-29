@@ -39,6 +39,18 @@ XXWIDGETS_API xxwidgets_status xxwidgets_form_dialog(xxwidgets_widget *owner, co
 XXWIDGETS_API xxwidgets_status xxwidgets_choice_dialog(xxwidgets_widget *owner, const char *title, const char *const *items, size_t count, size_t *selection,
                                                        int *accepted);
 
+/* Browse a read-only hierarchy of copied members. Archive is a display
+ * label only. Enter opens a folder, Escape or Close returns to the owner. */
+XXWIDGETS_API xxwidgets_status xxwidgets_archivebrowser_dialog(xxwidgets_widget *owner, const char *title, const char *archive,
+                                                               const xxwidgets_archive_browser_entry *entries, size_t count);
+
+/* Read-only navigation tree with an Inspector (Field/Value table) and
+ * Strings (text view). The host fills both controls for the selected node,
+ * initially the first root and then after polling, outside event dispatch. */
+typedef xxwidgets_status (*xxwidgets_archive_details_fn)(void *user, size_t index, xxwidgets_widget *inspector, xxwidgets_widget *strings);
+XXWIDGETS_API xxwidgets_status xxwidgets_archive_details_dialog(xxwidgets_widget *owner, const char *title, const xxwidgets_tree_node *nodes, size_t count,
+                                                                xxwidgets_archive_details_fn fill, void *user);
+
 /* A popup menu at x, y relative to widget (container pixels on native
  * backends, as CONTEXT_MENU events report them; cells in the terminal).
  * An item "-" is a separator; an item starting with '~' is shown disabled

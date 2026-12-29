@@ -21,6 +21,7 @@
 
 #include "xxwidgets_internal.h"
 #include "xxwidgets/xxwidgets_canvas.h"
+#include "xxwidgets/xxwidgets_scan_panel.h"
 #include "codeview/xxwidgets_codeview_internal.h"
 #include "xxfclib/io/xx_io.h"
 #include <stdio.h>
@@ -242,6 +243,7 @@ typedef struct about_state {
     xxwidgets_widget *window, *close, *copy;
     const char *body;
     xxwidgets_widget *view, *wrap, *save, *message;
+    const char *save_name; /* Named text exports must leave existing files intact. */
     int pending_save;
     int done;
     int relabeled;      /* The copy button reports a click. */
@@ -320,45 +322,18 @@ static xxwidgets_status report_wrap(about_state *state, int enabled)
     return status;
 }
 
-/* Publish only a complete, closed file. As for directory reports, use
- * exclusive staging beside the target and respect the backup preference. */
-static int report_write(const about_state *state, const char *path)
-{
-    size_t length = strlen(path), remaining = strlen(state->body);
-    char *temporary;
-    int ok = 0;
-    if (length > SIZE_MAX - 32 || !(temporary = malloc(length + 32))) return 0;
-    for (unsigned i = 0; i < 32; ++i) {
-        xx_io_device *file;
-        const char *text = state->body;
-        snprintf(temporary, length + 32, "%s.xxwidgets-%u.tmp", path, i);
-        file = xx_io_file_open(temporary, "wbx");
-        if (!file) continue;
-        while (remaining) {
-            size_t chunk = remaining > 65536 ? 65536 : remaining;
-            ssize_t written = xx_io_write(file, text, chunk);
-            if (written <= 0 || (size_t)written > chunk) break;
-            remaining -= (size_t)written;
-            text += written;
-        }
-        ok = xx_io_close(file) == 0 && !remaining && xxwidgets_backup_destination(state->window->app, path) == XXWIDGETS_OK &&
-             xx_io_file_replace_a(temporary, path, 1);
-        if (!ok) (void)xx_io_file_remove_a(temporary);
-        break;
-    }
-    free(temporary);
-    return ok;
-}
-
 static void report_save(about_state *state)
 {
     xxwidgets_app *app = state->window->app;
     char *path = NULL;
     int accepted = 0;
-    xxwidgets_status status = xxwidgets_file_dialog(state->window, XXWIDGETS_FILE_DIALOG_SAVE, XXW_TR(app, "Save report"), "report.txt", &path, &accepted);
+    const char *title = state->save_name ? XXW_TR(app, "Save") : XXW_TR(app, "Save report");
+    const char *initial = state->save_name ? state->save_name : "report.txt";
+    xxwidgets_status status = xxwidgets_file_dialog(state->window, XXWIDGETS_FILE_DIALOG_SAVE, title, initial, &path, &accepted);
     const char *message = "";
     if (status != XXWIDGETS_OK) message = XXW_TR(app, "Save failed");
-    else if (accepted) message = report_write(state, path) ? XXW_TR(app, "Saved") : XXW_TR(app, "Save failed");
+    else if (accepted && state->save_name && xx_io_file_exists_a(path)) message = XXW_TR(app, "File exists. Choose another name.");
+    else if (accepted) message = xxwidgets_write_text_file(app, path, state->body, !state->save_name) ? XXW_TR(app, "Saved") : XXW_TR(app, "Save failed");
     free(path);
     (void)xxwidgets_widget_set_text(state->message, message);
 }
@@ -409,6 +384,15 @@ static void about_event(xxwidgets_app *app, const xxwidgets_event *event, void *
             state->copied_at = about_clock();
         }
     }
+}
+
+const xxwidgets_widget *xxwidgets_scan_report_view(const xxwidgets_app *app)
+{
+    /* Only show_content installs this private handler and its about_state.
+     * Named text previews are separate from scan reports. */
+    if (!app || app->on_event != about_event || !app->modal_window) return NULL;
+    const about_state *state = app->user_data;
+    return state && !state->save_name && state->window == app->modal_window ? state->view : NULL;
 }
 
 /* Wrap to fit the terminal's scrolling text list after the row marker: at the last space that fits, or within a longer word at a Unicode
@@ -745,7 +729,7 @@ static xxwidgets_status about_portable_content(about_state *state, const xxwidge
     return xxwidgets_widget_set_frame(state->window, (xxwidgets_rect){0, 0, x + page_inner + M, close_y + H + M});
 }
 
-static xxwidgets_status show_content(xxwidgets_about_dialog *dialog, xxwidgets_widget *owner, int copyable, int report)
+static xxwidgets_status show_content(xxwidgets_about_dialog *dialog, xxwidgets_widget *owner, int copyable, int report, const char *save_name)
 {
     xxwidgets_app *app;
     xxwidgets_event_fn previous_event;
@@ -764,6 +748,7 @@ static xxwidgets_status show_content(xxwidgets_about_dialog *dialog, xxwidgets_w
     body = about_body(dialog);
     if (!body) return XXWIDGETS_OUT_OF_MEMORY;
     state.body = body;
+    state.save_name = save_name;
     dialog->showing = 1;
     previous_modal = app->modal_window;
     previous_default = app->modal_default;
@@ -869,6 +854,7 @@ static xxwidgets_status show_content(xxwidgets_about_dialog *dialog, xxwidgets_w
         }
     }
 finish:
+    state.view = NULL;
     if (state.window) {
         cleanup = xxwidgets_widget_set_visible(state.window, 0);
         if (status == XXWIDGETS_OK) status = cleanup;
@@ -891,10 +877,10 @@ finish:
 
 xxwidgets_status xxwidgets_about_dialog_show(xxwidgets_about_dialog *dialog, xxwidgets_widget *owner)
 {
-    return show_content(dialog, owner, 0, 0);
+    return show_content(dialog, owner, 0, 0, NULL);
 }
 
-static xxwidgets_status text_dialog(xxwidgets_widget *owner, const char *title, const char *text, int report)
+static xxwidgets_status text_dialog(xxwidgets_widget *owner, const char *title, const char *text, int report, const char *save_name)
 {
     xxwidgets_about_dialog *content = NULL;
     xxwidgets_status status;
@@ -904,17 +890,23 @@ static xxwidgets_status text_dialog(xxwidgets_widget *owner, const char *title, 
     if (status == XXWIDGETS_OK) status = xxwidgets_about_dialog_set_text(content, XXWIDGETS_ABOUT_PROGRAM_NAME, "");
     if (status == XXWIDGETS_OK) status = xxwidgets_about_dialog_set_text(content, XXWIDGETS_ABOUT_DESCRIPTION, text);
     if (status == XXWIDGETS_OK) status = xxwidgets_about_dialog_set_text(content, XXWIDGETS_ABOUT_CLOSE_LABEL, XXW_TR(owner->app, "Close"));
-    if (status == XXWIDGETS_OK) status = show_content(content, owner, 1, report);
+    if (status == XXWIDGETS_OK) status = show_content(content, owner, 1, report, save_name);
     if (content) xxwidgets_about_dialog_destroy(content);
     return status;
 }
 
 xxwidgets_status xxwidgets_text_dialog(xxwidgets_widget *owner, const char *title, const char *text)
 {
-    return text_dialog(owner, title, text, 0);
+    return text_dialog(owner, title, text, 0, NULL);
+}
+
+xxwidgets_status xxwidgets_text_file_dialog(xxwidgets_widget *owner, const char *title, const char *text, const char *suggested_name)
+{
+    if (!suggested_name || !*suggested_name || !xxwidgets_valid_utf8(suggested_name)) return XXWIDGETS_INVALID_ARGUMENT;
+    return text_dialog(owner, title, text, 1, suggested_name);
 }
 
 xxwidgets_status xxwidgets_scan_report_dialog(xxwidgets_widget *owner, const char *text)
 {
-    return owner ? text_dialog(owner, XXW_TR(owner->app, "Scan report"), text, 1) : XXWIDGETS_INVALID_ARGUMENT;
+    return owner ? text_dialog(owner, XXW_TR(owner->app, "Scan report"), text, 1, NULL) : XXWIDGETS_INVALID_ARGUMENT;
 }

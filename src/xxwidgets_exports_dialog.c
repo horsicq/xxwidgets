@@ -16,7 +16,9 @@ static void exports_event(xxwidgets_app *app, const xxwidgets_event *event, void
     xxwidgets_status status = XXWIDGETS_OK;
     (void)app;
     if (event->type == XXWIDGETS_EVENT_SHORTCUT && event->widget == modal->window && modal->view) {
-        if (event->value == 3) status = xxwidgets_widget_focus(xxwidgets_exports_control(modal->view, XXWIDGETS_EXPORTS_TABLE));
+        status = xxwidgets_table_dialog_shortcut(event->value, xxwidgets_exports_control(modal->view, XXWIDGETS_EXPORTS_TABLE),
+                                                 xxwidgets_exports_control(modal->view, XXWIDGETS_EXPORTS_COPY),
+                                                 xxwidgets_exports_control(modal->view, XXWIDGETS_EXPORTS_COPY_ALL));
         if (status != XXWIDGETS_OK) {
             modal->failure = status;
             modal->done = 1;
@@ -51,7 +53,6 @@ xxwidgets_status xxwidgets_exports_dialog(xxwidgets_widget *owner, const char *t
     xxwidgets_widget *focus = NULL, *widget, *previous_default;
     xxwidgets_status status, cleanup;
     int enabled, disabled = 0, attached = 0;
-    const xxwidgets_shortcut shortcuts[] = {{"Esc", 1}, {"Ctrl+F", 3}, {"Meta+F", 3}};
     if (!owner || owner->kind != XXWIDGETS_WINDOW || !title || !xxwidgets_valid_utf8(title) || owner->rect.x > INT_MAX - 2 || owner->rect.y > INT_MAX - 2)
         return XXWIDGETS_INVALID_ARGUMENT;
     app = owner->app;
@@ -80,7 +81,7 @@ xxwidgets_status xxwidgets_exports_dialog(xxwidgets_widget *owner, const char *t
     if (status == XXWIDGETS_OK) status = xxwidgets_exports_set_data(modal.view, data);
     if (status == XXWIDGETS_OK)
         status = xxwidgets_widget_create(app, modal.window, XXWIDGETS_BUTTON, XXW_TR(app, "Close"), (xxwidgets_rect){95, 29, 12, 2}, &modal.close);
-    if (status == XXWIDGETS_OK) status = xxwidgets_window_set_shortcuts(modal.window, shortcuts, sizeof(shortcuts) / sizeof(shortcuts[0]));
+    if (status == XXWIDGETS_OK) status = xxwidgets_install_viewer_shortcuts(owner, modal.window, xxwidgets_exports_control(modal.view, XXWIDGETS_EXPORTS_TABLE));
     if (status != XXWIDGETS_OK) goto finish;
     status = xxwidgets_widget_set_enabled(owner, 0);
     if (status != XXWIDGETS_OK) goto finish;

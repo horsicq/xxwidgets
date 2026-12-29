@@ -1681,7 +1681,10 @@ static xxwidgets_status hexview_key_input(xxwidgets_widget *widget, unsigned int
         *handled = 1;
         return queue_hex_edit(widget, 9, key, modifiers);
     }
-    if ((modifiers & (XXWIDGETS_MOD_CTRL | XXWIDGETS_MOD_META)) && (key == 'a' || key == 'A' || key == 'c' || key == 'C' || key == 'd' || key == 'D')) {
+    /* A dialog with its own bindings has already dispatched these keys.
+     * Do not resurrect shortcuts the user cleared or reassigned. */
+    if (!widget->hex_custom_shortcuts && (modifiers & (XXWIDGETS_MOD_CTRL | XXWIDGETS_MOD_META)) &&
+        (key == 'a' || key == 'A' || key == 'c' || key == 'C' || key == 'd' || key == 'D')) {
         *handled = 1;
         return xxwidgets_hexview_body_action(widget, key == 'a' || key == 'A' ? 5 : key == 'c' || key == 'C' ? (widget->hex_header == 2 ? 9 : 8) : 0);
     }

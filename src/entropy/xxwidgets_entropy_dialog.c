@@ -1,12 +1,16 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>. SPDX-License-Identifier: MIT */
 #include "xxwidgets_internal.h"
 #include "xxwidgets/xxwidgets_entropy.h"
+#include "xxfclib/io/xx_io.h"
 #include <limits.h>
 #include <stdlib.h>
 
 typedef struct entropy_modal {
     xxwidgets_widget *window, *close, *copy, *copied;
     xxwidgets_entropy *view;
+    xxwidgets_entropy_reload_fn reload;
+    void *user;
+    xxwidgets_entropy_control_id pending;
     int done;
     xxwidgets_status failure;
 } entropy_modal;
@@ -24,6 +28,51 @@ static xxwidgets_status entropy_copy_all(entropy_modal *modal)
         message = xxwidgets_clipboard_set_text(modal->window, text) == XXWIDGETS_OK ? XXW_TR(app, "Copied") : XXW_TR(app, "Clipboard unavailable");
     free(text);
     return xxwidgets_widget_set_text(modal->copied, message);
+}
+
+static xxwidgets_status entropy_save(entropy_modal *modal, int diagram)
+{
+    xxwidgets_app *app = modal->window->app;
+    const char *message = "";
+    size_t size = 0;
+    char *text = NULL, *path = NULL;
+    int accepted = 0;
+    xxwidgets_status status = xxwidgets_file_dialog(modal->window, XXWIDGETS_FILE_DIALOG_SAVE,
+                                                   diagram ? XXW_TR(app, "Save diagram") : XXW_TR(app, "Save"),
+                                                   diagram ? "entropy.svg" : "entropy.csv", &path, &accepted);
+    if (status != XXWIDGETS_OK) message = XXW_TR(app, "Save failed");
+    else if (accepted && xx_io_file_exists_a(path)) message = XXW_TR(app, "File exists. Choose another name.");
+    else if (accepted) {
+        status = diagram ? xxwidgets_entropy_export_svg(modal->view, 1200, 720, NULL, 0, &size)
+                         : xxwidgets_entropy_export_csv(modal->view, NULL, 0, &size);
+        if (status == XXWIDGETS_OK && size && (text = malloc(size)) != NULL)
+            status = diagram ? xxwidgets_entropy_export_svg(modal->view, 1200, 720, text, size, NULL)
+                             : xxwidgets_entropy_export_csv(modal->view, text, size, NULL);
+        message = text && status == XXWIDGETS_OK && xxwidgets_write_text_file(app, path, text, 0) ? XXW_TR(app, "Saved") : XXW_TR(app, "Save failed");
+    }
+    free(text);
+    free(path);
+    return xxwidgets_widget_set_text(modal->copied, message);
+}
+
+static xxwidgets_status enable_reload(entropy_modal *modal)
+{
+    xxwidgets_widget *count = xxwidgets_entropy_control(modal->view, XXWIDGETS_ENTROPY_COUNT);
+    xxwidgets_status status = xxwidgets_widget_set_enabled(count, 1);
+    if (status == XXWIDGETS_OK && !xxwidgets_entropy_sample_count(modal->view)) status = xxwidgets_widget_set_text(count, "1");
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(xxwidgets_entropy_control(modal->view, XXWIDGETS_ENTROPY_RELOAD), 1);
+    return status;
+}
+
+static xxwidgets_status entropy_reload(entropy_modal *modal)
+{
+    xxwidgets_app *app = modal->window->app;
+    size_t count = xxwidgets_entropy_input_count(xxwidgets_entropy_control(modal->view, XXWIDGETS_ENTROPY_COUNT));
+    if (!count) return xxwidgets_widget_set_text(modal->copied, XXW_TR(app, "Count must be 1..1000"));
+    xxwidgets_status result = modal->reload(modal->window, modal->view, count, modal->user);
+    xxwidgets_status status = enable_reload(modal);
+    if (status != XXWIDGETS_OK) return status;
+    return xxwidgets_widget_set_text(modal->copied, result == XXWIDGETS_OK ? "" : result == XXWIDGETS_UNAVAILABLE ? XXW_TR(app, "Cancelled") : XXW_TR(app, "Reload failed"));
 }
 
 static void entropy_event(xxwidgets_app *app, const xxwidgets_event *event, void *user)
@@ -46,7 +95,16 @@ static void entropy_event(xxwidgets_app *app, const xxwidgets_event *event, void
         if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_rect(modal->copy, (xxwidgets_rect){1, bounds.height - 3, 14, 2});
         if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_rect(modal->copied, (xxwidgets_rect){16, bounds.height - 3, bounds.width - 30, 2});
         if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_rect(modal->close, (xxwidgets_rect){bounds.width - 13, bounds.height - 3, 12, 2});
-    } else if (modal->view) status = xxwidgets_entropy_handle_event(modal->view, event);
+    } else if (modal->view) {
+        if (event->type == XXWIDGETS_EVENT_CLICK && event->widget == xxwidgets_entropy_control(modal->view, XXWIDGETS_ENTROPY_SAVE))
+            modal->pending = XXWIDGETS_ENTROPY_SAVE;
+        else if (event->type == XXWIDGETS_EVENT_CLICK && event->widget == xxwidgets_entropy_control(modal->view, XXWIDGETS_ENTROPY_SAVE_DIAGRAM))
+            modal->pending = XXWIDGETS_ENTROPY_SAVE_DIAGRAM;
+        else if (modal->reload && ((event->type == XXWIDGETS_EVENT_CLICK && event->widget == xxwidgets_entropy_control(modal->view, XXWIDGETS_ENTROPY_RELOAD)) ||
+                                   (event->type == XXWIDGETS_EVENT_ACTIVATE && event->widget == xxwidgets_entropy_control(modal->view, XXWIDGETS_ENTROPY_COUNT))))
+            modal->pending = XXWIDGETS_ENTROPY_RELOAD;
+        else status = xxwidgets_entropy_handle_event(modal->view, event);
+    }
     if (status != XXWIDGETS_OK) {
         modal->failure = status;
         modal->done = 1;
@@ -54,6 +112,12 @@ static void entropy_event(xxwidgets_app *app, const xxwidgets_event *event, void
 }
 
 xxwidgets_status xxwidgets_entropy_dialog(xxwidgets_widget *owner, const char *title, const xxwidgets_entropy_statistics *statistics)
+{
+    return xxwidgets_entropy_dialog_ex(owner, title, statistics, NULL, NULL);
+}
+
+xxwidgets_status xxwidgets_entropy_dialog_ex(xxwidgets_widget *owner, const char *title, const xxwidgets_entropy_statistics *statistics,
+                                             xxwidgets_entropy_reload_fn reload, void *user)
 {
     entropy_modal modal = {0};
     xxwidgets_app *app;
@@ -94,10 +158,13 @@ xxwidgets_status xxwidgets_entropy_dialog(xxwidgets_widget *owner, const char *t
         status = xxwidgets_widget_create(app, modal.window, XXWIDGETS_BUTTON, XXW_TR(app, "Close"), (xxwidgets_rect){87, 31, 12, 2}, &modal.close);
     if (status == XXWIDGETS_OK) status = xxwidgets_window_set_shortcuts(modal.window, shortcuts, 1);
     if (status != XXWIDGETS_OK) goto finish;
-    /* Export remains available to embedding hosts. This read-only modal has
-     * no destination policy, so do not present buttons with no action. */
-    status = xxwidgets_widget_set_visible(xxwidgets_entropy_control(modal.view, XXWIDGETS_ENTROPY_SAVE), 0);
-    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_visible(xxwidgets_entropy_control(modal.view, XXWIDGETS_ENTROPY_SAVE_DIAGRAM), 0);
+    modal.reload = reload;
+    modal.user = user;
+    if (reload) status = enable_reload(&modal);
+    if (status == XXWIDGETS_OK && !xxwidgets_file_dialog_available(app)) {
+        status = xxwidgets_widget_set_enabled(xxwidgets_entropy_control(modal.view, XXWIDGETS_ENTROPY_SAVE), 0);
+        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(xxwidgets_entropy_control(modal.view, XXWIDGETS_ENTROPY_SAVE_DIAGRAM), 0);
+    }
     if (status != XXWIDGETS_OK) goto finish;
     status = xxwidgets_widget_set_enabled(owner, 0);
     if (status != XXWIDGETS_OK) goto finish;
@@ -106,7 +173,15 @@ xxwidgets_status xxwidgets_entropy_dialog(xxwidgets_widget *owner, const char *t
     if (status != XXWIDGETS_OK) goto finish;
     attached = 1;
     status = xxwidgets_widget_focus(xxwidgets_entropy_control(modal.view, XXWIDGETS_ENTROPY_REGIONS_TABLE));
-    while (status == XXWIDGETS_OK && !modal.done && !app->quit) status = xxwidgets_app_poll(app, 30);
+    while (status == XXWIDGETS_OK && !modal.done && !app->quit) {
+        modal.pending = XXWIDGETS_ENTROPY_CONTROL_COUNT;
+        status = xxwidgets_app_poll(app, 30);
+        if (status != XXWIDGETS_OK || modal.done || app->quit) break;
+        /* File pickers and progress windows cannot run inside a callback. */
+        if (modal.pending == XXWIDGETS_ENTROPY_RELOAD) status = entropy_reload(&modal);
+        else if (modal.pending == XXWIDGETS_ENTROPY_SAVE || modal.pending == XXWIDGETS_ENTROPY_SAVE_DIAGRAM)
+            status = entropy_save(&modal, modal.pending == XXWIDGETS_ENTROPY_SAVE_DIAGRAM);
+    }
     if (status == XXWIDGETS_OK) status = modal.failure;
 finish:
     if (attached) {

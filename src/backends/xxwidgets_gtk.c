@@ -3004,6 +3004,57 @@ static void scanresults_selected(GtkTreeSelection *selection, gpointer data)
     xxwidgets_emit(widget, XXWIDGETS_EVENT_SELECT, widget->value);
 }
 
+static void sync_tabular_store(const xxwidgets_widget *widget, GtkListStore *store)
+{
+    const gtk_widget_state *state = widget->platform;
+    size_t rows = xxwidgets_tabular_rows(widget), first = 0, end = rows;
+    size_t current = (size_t)gtk_tree_model_iter_n_children(GTK_TREE_MODEL(store), NULL);
+    /* Clearing the model makes GTK align the new cursor with the top
+     * of the viewport, even when the next instruction was visible. */
+    gboolean reuse = widget->debugger_navigation && rows == current, splice = FALSE;
+    if (widget->kind == XXWIDGETS_TABLE && widget->table_dirty_count && state->rendered_hex_revision + 1 == xxwidgets_row_revision(widget)) {
+        /* One edit can enter or leave a filter. The store already holds
+         * the unchanged suffix and GTK shifts it on insertion/removal. */
+        size_t row = widget->table_dirty_first;
+        GtkTreeIter iter;
+        if (row == SIZE_MAX && rows == current) return;
+        if (current == rows + 1 && row < current && gtk_tree_model_iter_nth_child(GTK_TREE_MODEL(store), &iter, NULL, (gint)row)) {
+            gtk_list_store_remove(store, &iter);
+            return;
+        }
+        if (row < rows && (rows == current || rows == current + 1)) {
+            splice = TRUE;
+            first = row;
+            end = row + 1;
+            reuse = rows == current;
+        }
+    }
+    if (!reuse && !splice) gtk_list_store_clear(store);
+    /* Publish complete rows. Updating one cell at a time emits a
+     * row-changed signal and invalidates the layout for every cell. */
+    size_t columns = xxwidgets_tabular_column_count(widget);
+    gint *indices = g_new(gint, columns);
+    GValue *values = g_new0(GValue, columns);
+    for (size_t column = 0; column < columns; ++column) {
+        indices[column] = (gint)column;
+        g_value_init(&values[column], G_TYPE_STRING);
+    }
+    for (size_t row = first; row < end; ++row) {
+        GtkTreeIter iter;
+        for (size_t column = 0; column < columns; ++column)
+            g_value_set_string(&values[column], xxwidgets_tabular_cell(widget, row, column));
+        if (reuse) {
+            gtk_tree_model_iter_nth_child(GTK_TREE_MODEL(store), &iter, NULL, (gint)row);
+            gtk_list_store_set_valuesv(store, &iter, indices, values, (gint)columns);
+        } else {
+            gtk_list_store_insert_with_valuesv(store, &iter, splice ? (gint)row : -1, indices, values, (gint)columns);
+        }
+    }
+    for (size_t column = 0; column < columns; ++column) g_value_unset(&values[column]);
+    g_free(values);
+    g_free(indices);
+}
+
 static void scanresults_sync(xxwidgets_widget *widget)
 {
     gtk_widget_state *state = widget->platform;
@@ -3048,39 +3099,12 @@ static void scanresults_sync(xxwidgets_widget *widget)
         }
     }
     if (refreshed) {
-        size_t row, column, columns = xxwidgets_tabular_column_count(widget);
         /* Debugger listings have fixed-width columns and a single line per
          * row. Measure one row per font instead of every row on each step. */
         if (widget->debugger_navigation && !gtk_tree_view_get_fixed_height_mode(tree))
             gtk_tree_view_set_fixed_height_mode(tree, TRUE);
         if (xxwidgets_debugger_table_kind(widget)) debugger_fit_columns(widget, FALSE);
-        /* Clearing the model makes GTK align the new cursor with the top
-         * of the viewport, even when the next instruction was visible. */
-        size_t rows = xxwidgets_tabular_rows(widget);
-        int reuse = widget->debugger_navigation && rows == (size_t)gtk_tree_model_iter_n_children(GTK_TREE_MODEL(store), NULL);
-        if (!reuse) gtk_list_store_clear(store);
-        /* Publish complete rows. Updating one cell at a time emits a
-         * row-changed signal and invalidates the layout for every cell. */
-        gint *indices = g_new(gint, columns);
-        GValue *values = g_new0(GValue, columns);
-        for (column = 0; column < columns; ++column) {
-            indices[column] = (gint)column;
-            g_value_init(&values[column], G_TYPE_STRING);
-        }
-        for (row = 0; row < rows; ++row) {
-            GtkTreeIter iter;
-            for (column = 0; column < columns; ++column)
-                g_value_set_string(&values[column], xxwidgets_tabular_cell(widget, row, column));
-            if (reuse) {
-                gtk_tree_model_iter_nth_child(GTK_TREE_MODEL(store), &iter, NULL, (gint)row);
-                gtk_list_store_set_valuesv(store, &iter, indices, values, (gint)columns);
-            } else {
-                gtk_list_store_insert_with_valuesv(store, &iter, -1, indices, values, (gint)columns);
-            }
-        }
-        for (column = 0; column < columns; ++column) g_value_unset(&values[column]);
-        g_free(values);
-        g_free(indices);
+        sync_tabular_store(widget, store);
         state->rendered_items = widget->item_count;
         state->rendered_hex_revision = xxwidgets_row_revision(widget);
     }

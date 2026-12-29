@@ -180,7 +180,8 @@ static xxwidgets_status format_row(const struct xxwidgets_text_table_state *stat
     return XXWIDGETS_OK;
 }
 
-xxwidgets_status xxwidgets_table_create(xxwidgets_widget *owner, xxwidgets_rect bounds, const char *const *titles, size_t columns, xxwidgets_widget **out)
+static xxwidgets_status create_table(xxwidgets_widget *owner, xxwidgets_rect bounds, const char *const *titles, size_t columns, int table_virtual,
+                                      xxwidgets_widget **out)
 {
     size_t length = 0, position = 0;
     char *text;
@@ -200,8 +201,40 @@ xxwidgets_status xxwidgets_table_create(xxwidgets_widget *owner, xxwidgets_rect 
         position += bytes;
         text[position++] = i + 1 < columns ? '\t' : 0;
     }
-    status = xxwidgets_widget_create(owner->app, owner, XXWIDGETS_TABLE, text, bounds, out);
+    status = xxwidgets_widget_create_internal(owner->app, owner, XXWIDGETS_TABLE, text, bounds, table_virtual, out);
     free(text);
+    return status;
+}
+
+xxwidgets_status xxwidgets_table_create(xxwidgets_widget *owner, xxwidgets_rect bounds, const char *const *titles, size_t columns, xxwidgets_widget **out)
+{
+    return create_table(owner, bounds, titles, columns, 0, out);
+}
+
+xxwidgets_status xxwidgets_table_create_virtual(xxwidgets_widget *owner, xxwidgets_rect bounds, const char *const *titles, size_t columns, xxwidgets_widget **out)
+{
+    return create_table(owner, bounds, titles, columns, 1, out);
+}
+
+static xxwidgets_status copy_cell(const char *text, char **copy, char **display, size_t *width)
+{
+    size_t length;
+    xxwidgets_status status;
+    *copy = xxwidgets_strdup(text ? text : "");
+    if (!*copy) return XXWIDGETS_OUT_OF_MEMORY;
+    status = escaped(*copy, display);
+    if (status != XXWIDGETS_OK) return status;
+    length = text_columns(*display ? *display : *copy);
+    if (length > CELL_MAXIMUM) length = CELL_MAXIMUM;
+    if (length > *width) *width = length;
+    return XXWIDGETS_OK;
+}
+
+static xxwidgets_status sync_table(xxwidgets_widget *widget)
+{
+    ++widget->app->syncing;
+    xxwidgets_status status = widget->app->ops->sync(widget);
+    --widget->app->syncing;
     return status;
 }
 
@@ -235,18 +268,9 @@ xxwidgets_status xxwidgets_text_table_replace(xxwidgets_widget *widget, const ch
         }
     }
     for (size_t i = 0; i < count; ++i) {
-        size_t width;
-        copies[i] = xxwidgets_strdup(cells[i] ? cells[i] : "");
-        if (!copies[i]) {
-            status = XXWIDGETS_OUT_OF_MEMORY;
-            goto failed;
-        }
-        status = escaped(copies[i], &display[i]);
+        status = copy_cell(cells[i], &copies[i], &display[i], &widths[i % columns]);
         if (status != XXWIDGETS_OK) goto failed;
         if (display[i]) displayed = 1;
-        width = text_columns(display[i] ? display[i] : copies[i]);
-        if (width > CELL_MAXIMUM) width = CELL_MAXIMUM;
-        if (width > widths[i % columns]) widths[i % columns] = width;
     }
     if (!displayed) {
         free(display);
@@ -275,9 +299,7 @@ xxwidgets_status xxwidgets_text_table_replace(xxwidgets_widget *widget, const ch
         /* The row asked for when the filters show it, else the first one shown. */
         if (selection >= 0 && (size_t)selection < rows && xxwidgets_tabular_row(widget, selection) >= 0) widget->value = selection;
         else widget->value = xxwidgets_tabular_rows(widget) ? xxwidgets_tabular_value(widget, 0) : -1;
-        ++widget->app->syncing;
-        status = widget->app->ops->sync(widget);
-        --widget->app->syncing;
+        status = sync_table(widget);
         if (status == XXWIDGETS_OK) {
             free_cells(previous_cells, previous_rows * columns);
             free_cells(previous_display, previous_rows * columns);
@@ -295,9 +317,7 @@ xxwidgets_status xxwidgets_text_table_replace(xxwidgets_widget *widget, const ch
     state->display = previous_display;
     state->rows = previous_rows;
     memcpy(state->widths, previous_widths, sizeof(previous_widths));
-    ++widget->app->syncing;
-    (void)widget->app->ops->sync(widget);
-    --widget->app->syncing;
+    (void)sync_table(widget);
 failed:
     free_cells(copies, count);
     free_cells(display, count);
@@ -308,6 +328,114 @@ failed:
 xxwidgets_status xxwidgets_table_set_rows(xxwidgets_widget *widget, const char *const *cells, size_t rows)
 {
     return xxwidgets_text_table_replace(widget, cells, rows, 0);
+}
+
+/* The arrays own their strings. Move only pointers, keeping the displaced
+ * row in the caller's buffer until sync succeeds. Reversing the edit needs
+ * no allocations, even when the backend rejected a deletion. */
+static void exchange_row(char **at, size_t columns, size_t tail, int remove_row, int insert, char **buffer)
+{
+    char *old[XXWIDGETS_TABLE_MAX_COLUMNS];
+    size_t bytes = columns * sizeof(*at);
+    if (remove_row) memcpy(old, at, bytes);
+    if (insert != remove_row && tail) memmove(at + insert * columns, at + remove_row * columns, tail * bytes);
+    if (insert) memcpy(at, buffer, bytes);
+    if (remove_row) memcpy(buffer, old, bytes);
+    else memset(buffer, 0, bytes);
+}
+
+static int grow_array(char ***array, size_t count)
+{
+    char **larger = realloc(*array, count * sizeof(*larger));
+    if (!larger) return 0;
+    *array = larger;
+    return 1;
+}
+
+xxwidgets_status xxwidgets_table_splice(xxwidgets_widget *widget, size_t row, int remove_row, const char *const *cells, int selection)
+{
+    struct xxwidgets_text_table_state *state, next;
+    char *copies[XXWIDGETS_TABLE_MAX_COLUMNS] = {0}, *display[XXWIDGETS_TABLE_MAX_COLUMNS] = {0}, *line = NULL;
+    int insert = cells != NULL, escaped_text = 0, value;
+    size_t columns, rows, tail, before, after, previous_widths[XXWIDGETS_TABLE_MAX_COLUMNS], previous_line_columns;
+    xxwidgets_status status = XXWIDGETS_OK;
+    if (!table_widget(widget) || (remove_row != 0 && remove_row != 1) || (!insert && !remove_row)) return XXWIDGETS_INVALID_ARGUMENT;
+    state = widget->text_table;
+    if (row > state->rows || (remove_row && row == state->rows)) return XXWIDGETS_INVALID_ARGUMENT;
+    columns = state->columns;
+    rows = state->rows - remove_row + insert;
+    tail = state->rows - row - remove_row;
+    if (rows > INT_MAX || rows > SIZE_MAX / columns / sizeof(char *) || selection < -1 || (selection >= 0 && (size_t)selection >= rows))
+        return XXWIDGETS_INVALID_ARGUMENT;
+
+    /* Stage just the new row. Its arguments can borrow cells of the old one. */
+    next = *state;
+    next.cells = copies;
+    next.display = display;
+    if (insert) {
+        for (size_t i = 0; i < columns; ++i) {
+            if (cells[i] && !xxwidgets_valid_utf8(cells[i])) {
+                status = XXWIDGETS_INVALID_ARGUMENT;
+                goto cleanup;
+            }
+            status = copy_cell(cells[i], &copies[i], &display[i], &next.widths[i]);
+            if (status != XXWIDGETS_OK) goto cleanup;
+            if (display[i]) escaped_text = 1;
+        }
+        status = format_row(&next, next.widths, 0, &line);
+        if (status != XXWIDGETS_OK) goto cleanup;
+    }
+    if (rows > state->rows && (!grow_array(&state->cells, rows * columns) || !grow_array(&widget->items, rows) ||
+                               (state->display && !grow_array(&state->display, rows * columns)))) {
+        status = XXWIDGETS_OUT_OF_MEMORY;
+        goto cleanup;
+    }
+    if (escaped_text && !state->display) {
+        state->display = calloc(rows * columns, sizeof(*state->display));
+        if (!state->display) {
+            status = XXWIDGETS_OUT_OF_MEMORY;
+            goto cleanup;
+        }
+    }
+    before = remove_row ? xxwidgets_tabular_display_row(widget, row) : SIZE_MAX;
+    value = widget->value;
+    previous_line_columns = widget->archive_columns;
+    memcpy(previous_widths, state->widths, sizeof(previous_widths));
+    widget->archive_columns = 2 * (columns - 1);
+    for (size_t i = 0; i < columns; ++i) widget->archive_columns += next.widths[i];
+    memcpy(state->widths, next.widths, sizeof(state->widths));
+    exchange_row(state->cells + row * columns, columns, tail, remove_row, insert, copies);
+    if (state->display) exchange_row(state->display + row * columns, columns, tail, remove_row, insert, display);
+    exchange_row(widget->items + row, 1, tail, remove_row, insert, &line);
+    widget->item_count = state->rows = rows;
+    ++widget->debugger_revision;
+    widget->value = xxwidgets_tabular_row(widget, selection) >= 0 ? selection : -1;
+    /* The other rows retain their relative order. Inserting or removing
+     * a visible row shifts its suffix, even when a filter caused the change.
+     * An edit hidden both before and after has no visible damage. */
+    after = insert ? xxwidgets_tabular_display_row(widget, row) : SIZE_MAX;
+    widget->table_dirty_first = before != SIZE_MAX ? before : after;
+    widget->table_dirty_count = before == after ? 1 : tail + 1;
+    status = sync_table(widget);
+    widget->table_dirty_first = widget->table_dirty_count = 0;
+    if (status != XXWIDGETS_OK) {
+        exchange_row(state->cells + row * columns, columns, tail, insert, remove_row, copies);
+        if (state->display) exchange_row(state->display + row * columns, columns, tail, insert, remove_row, display);
+        exchange_row(widget->items + row, 1, tail, insert, remove_row, &line);
+        widget->item_count = state->rows = rows - insert + remove_row;
+        widget->value = value;
+        widget->archive_columns = previous_line_columns;
+        memcpy(state->widths, previous_widths, sizeof(previous_widths));
+        ++widget->debugger_revision;
+        (void)sync_table(widget);
+    }
+cleanup:
+    for (size_t i = 0; i < columns; ++i) {
+        free(copies[i]);
+        free(display[i]);
+    }
+    free(line);
+    return status;
 }
 
 size_t xxwidgets_table_row_count(const xxwidgets_widget *widget)
