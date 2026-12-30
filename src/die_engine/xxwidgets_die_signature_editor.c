@@ -4,6 +4,7 @@
 #include "xxwidgets/xxwidgets_disk_write.h"
 #include "xxwidgets_signature_save.h"
 #include "xxfclib/io/xx_io.h"
+#include "xxfclib/scan/xx_scan.h"
 #include "xxfclib/data/xx_pd.h"
 
 #include <inttypes.h>
@@ -21,6 +22,7 @@ struct xxwidgets_die_signature_editor {
     char *path;
     xxwidgets_die_signature_editor_run_fn run_callback;
     void *run_user;
+    xx_scan_options *settings;
     xxwidgets_die_signature_editor_debug_fn debug_callback;
     void *debug_user;
     uint64_t temp_sequence;
@@ -47,7 +49,8 @@ static int outside_dispatch(const xxwidgets_die_signature_editor *editor)
 }
 
 static const char *const editor_labels[XXWIDGETS_DIE_EDITOR_CONTROL_COUNT] = {
-    XXW_N_("Open"), XXW_N_("Save"), XXW_N_("Save As"), XXW_N_("Read-only"), "", "", "", XXW_N_("Find next"), XXW_N_("Run"), XXW_N_("Clear result"), "", "", XXW_N_("Debug")};
+    XXW_N_("Open"), XXW_N_("Save"), XXW_N_("Save As"), XXW_N_("Read-only"), "", "", "", XXW_N_("Find next"), XXW_N_("Run"), XXW_N_("Clear result"), "", "", XXW_N_("Debug"),
+    XXW_N_("Recursive"), XXW_N_("Deep"), XXW_N_("Verbose"), XXW_N_("Heuristic"), XXW_N_("Profiling"), XXW_N_("Show type"), XXW_N_("Show version"), XXW_N_("Show info")};
 
 /* A toolbar control as wide as its translated label (a check box adds its
  * box), never narrower than the English layout nor wider than limit unless
@@ -62,7 +65,7 @@ static int label_width(xxwidgets_app *app, xxwidgets_die_signature_editor_contro
     return cells < minimum ? minimum : cells > limit ? limit : cells;
 }
 
-static void rectangles(xxwidgets_app *app, xxwidgets_rect bounds, int debugger, xxwidgets_rect *rects)
+static void rectangles(xxwidgets_app *app, xxwidgets_rect bounds, int debugger, int options, xxwidgets_rect *rects)
 {
     int x = bounds.x, y = bounds.y, width = bounds.width, height = bounds.height;
     /* Whole labels when the row has room; otherwise six equal shares of it
@@ -91,7 +94,12 @@ static void rectangles(xxwidgets_app *app, xxwidgets_rect bounds, int debugger, 
     rects[XXWIDGETS_DIE_EDITOR_PATH] = (xxwidgets_rect){x, y + 2, width, 2};
     rects[XXWIDGETS_DIE_EDITOR_FIND_TEXT] = (xxwidgets_rect){x, y + 4, width - find - 1, 2};
     rects[XXWIDGETS_DIE_EDITOR_FIND_NEXT] = (xxwidgets_rect){x + width - find, y + 4, find, 2};
-    rects[XXWIDGETS_DIE_EDITOR_SOURCE] = (xxwidgets_rect){x, y + 6, width, height - 13};
+    for (int i = 0; i < 8; ++i) {
+        const int col = i % 4, cell = width / 4;
+        rects[XXWIDGETS_DIE_EDITOR_RECURSIVE + i] = (xxwidgets_rect){x + col * cell, y + 6 + (i / 4) * 2, col == 3 ? width - 3 * cell : cell, 2};
+    }
+    const int top = options ? 10 : 6;
+    rects[XXWIDGETS_DIE_EDITOR_SOURCE] = (xxwidgets_rect){x, y + top, width, height - top - 7};
     rects[XXWIDGETS_DIE_EDITOR_RESULT] = (xxwidgets_rect){x, y + height - 7, width, 6};
     rects[XXWIDGETS_DIE_EDITOR_STATUS] = (xxwidgets_rect){x, y + height - 1, width, 1};
 }
@@ -123,11 +131,28 @@ xxwidgets_widget *xxwidgets_die_signature_editor_control(const xxwidgets_die_sig
     return editor && control >= 0 && control < XXWIDGETS_DIE_EDITOR_CONTROL_COUNT ? editor->controls[control] : NULL;
 }
 
-xxwidgets_status xxwidgets_die_signature_editor_create(xxwidgets_widget *owner, xxwidgets_rect bounds, xxwidgets_die_signature_editor **out_editor)
+/* Checkbox order follows the control ids above. */
+static xxwidgets_status editor_flags(xxwidgets_die_signature_editor *editor, int loading)
+{
+    xx_scan_options *s = editor->settings;
+    if (!s) return XXWIDGETS_OK;
+    bool *flags[] = {&s->recursive_scan, &s->deep_scan, &s->verbose, &s->heuristic_scan, &s->profiling, &s->show_type, &s->show_version, &s->show_info};
+    for (size_t i = 0; i < sizeof(flags) / sizeof(*flags); ++i) {
+        xxwidgets_widget *box = editor->controls[XXWIDGETS_DIE_EDITOR_RECURSIVE + i];
+        int value = *flags[i];
+        xxwidgets_status status = loading ? xxwidgets_widget_set_value(box, value) : xxwidgets_widget_get_value(box, &value);
+        if (status != XXWIDGETS_OK) return status;
+        if (!loading) *flags[i] = value != 0;
+    }
+    return XXWIDGETS_OK;
+}
+
+static xxwidgets_status create_editor(xxwidgets_widget *owner, xxwidgets_rect bounds, xx_scan_options *settings, xxwidgets_die_signature_editor **out_editor)
 {
     static const xxwidgets_kind kinds[XXWIDGETS_DIE_EDITOR_CONTROL_COUNT] = {
         XXWIDGETS_BUTTON, XXWIDGETS_BUTTON, XXWIDGETS_BUTTON, XXWIDGETS_CHECKBOX,           XXWIDGETS_EDIT, XXWIDGETS_DIE_SIGNATURE_EDIT, XXWIDGETS_EDIT,
-        XXWIDGETS_BUTTON, XXWIDGETS_BUTTON, XXWIDGETS_BUTTON, XXWIDGETS_DIE_SIGNATURE_EDIT, XXWIDGETS_LABEL, XXWIDGETS_BUTTON};
+        XXWIDGETS_BUTTON, XXWIDGETS_BUTTON, XXWIDGETS_BUTTON, XXWIDGETS_DIE_SIGNATURE_EDIT, XXWIDGETS_LABEL, XXWIDGETS_BUTTON,
+        XXWIDGETS_CHECKBOX, XXWIDGETS_CHECKBOX, XXWIDGETS_CHECKBOX, XXWIDGETS_CHECKBOX, XXWIDGETS_CHECKBOX, XXWIDGETS_CHECKBOX, XXWIDGETS_CHECKBOX, XXWIDGETS_CHECKBOX};
     xxwidgets_die_signature_editor *editor;
     xxwidgets_rect rects[XXWIDGETS_DIE_EDITOR_CONTROL_COUNT];
     xxwidgets_status status;
@@ -145,12 +170,15 @@ xxwidgets_status xxwidgets_die_signature_editor_create(xxwidgets_widget *owner, 
         free(editor);
         return XXWIDGETS_OUT_OF_MEMORY;
     }
-    rectangles(owner->app, bounds, 0, rects);
+    editor->settings = settings;
+    rectangles(owner->app, bounds, 0, settings != NULL, rects);
     for (i = 0; i < XXWIDGETS_DIE_EDITOR_CONTROL_COUNT; ++i) {
+        if (!settings && i >= XXWIDGETS_DIE_EDITOR_RECURSIVE) break;
         status = xxwidgets_widget_create(owner->app, owner, kinds[i], XXW_TR(owner->app, editor_labels[i]), rects[i], &editor->controls[i]);
         if (status != XXWIDGETS_OK) goto failed;
     }
-    status = xxwidgets_widget_set_visible(editor->controls[XXWIDGETS_DIE_EDITOR_DEBUG], 0);
+    status = editor_flags(editor, 1);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_visible(editor->controls[XXWIDGETS_DIE_EDITOR_DEBUG], 0);
     if (status != XXWIDGETS_OK) goto failed;
     status = xxwidgets_die_signature_edit_set_read_only(editor->controls[XXWIDGETS_DIE_EDITOR_RESULT], 1);
     if (status != XXWIDGETS_OK) goto failed;
@@ -163,6 +191,11 @@ xxwidgets_status xxwidgets_die_signature_editor_create(xxwidgets_widget *owner, 
 failed:
     (void)xxwidgets_die_signature_editor_destroy(editor);
     return status;
+}
+
+xxwidgets_status xxwidgets_die_signature_editor_create(xxwidgets_widget *owner, xxwidgets_rect bounds, xxwidgets_die_signature_editor **out_editor)
+{
+    return create_editor(owner, bounds, NULL, out_editor);
 }
 
 xxwidgets_status xxwidgets_die_signature_editor_destroy(xxwidgets_die_signature_editor *editor)
@@ -189,9 +222,10 @@ xxwidgets_status xxwidgets_die_signature_editor_set_rect(xxwidgets_die_signature
     size_t i, j;
     if (!editor || !valid_bounds(bounds)) return XXWIDGETS_INVALID_ARGUMENT;
     if (editor->executing) return XXWIDGETS_BUSY;
-    rectangles(editor->owner->app, bounds, editor->debug_callback != NULL, rects);
-    for (i = 0; i < XXWIDGETS_DIE_EDITOR_CONTROL_COUNT; ++i) previous[i] = editor->controls[i]->rect;
-    for (i = 0; i < XXWIDGETS_DIE_EDITOR_CONTROL_COUNT; ++i) {
+    const size_t count = editor->settings ? XXWIDGETS_DIE_EDITOR_CONTROL_COUNT : XXWIDGETS_DIE_EDITOR_RECURSIVE;
+    rectangles(editor->owner->app, bounds, editor->debug_callback != NULL, editor->settings != NULL, rects);
+    for (i = 0; i < count; ++i) previous[i] = editor->controls[i]->rect;
+    for (i = 0; i < count; ++i) {
         status = xxwidgets_widget_set_rect(editor->controls[i], rects[i]);
         if (status != XXWIDGETS_OK) {
             for (j = 0; j < i; ++j) (void)xxwidgets_widget_set_rect(editor->controls[j], previous[j]);
@@ -549,6 +583,7 @@ typedef struct catalog {
     size_t count, current;
     xxwidgets_die_signature_load_fn load;
     xxwidgets_die_signature_editor_debug_fn debug;
+    xx_scan_options *settings;
     void *user;
 } catalog;
 
@@ -618,7 +653,7 @@ static xxwidgets_status editor_dialog_run(xxwidgets_widget *owner, const char *t
     for (i = 0; status == XXWIDGETS_OK && state.list && i < entries->count; ++i) status = xxwidgets_listbox_add(state.list, entries->names[i]);
     if (status == XXWIDGETS_OK)
         status = xxwidgets_widget_create(app, state.window, XXWIDGETS_BUTTON, XXW_TR(app, "Close"), (xxwidgets_rect){width - 13, height - 3, 12, 2}, &state.close);
-    if (status == XXWIDGETS_OK) status = xxwidgets_die_signature_editor_create(state.window, (xxwidgets_rect){left, 1, width - left - 1, height - 4}, &state.editor);
+    if (status == XXWIDGETS_OK) status = create_editor(state.window, (xxwidgets_rect){left, 1, width - left - 1, height - 4}, entries ? entries->settings : NULL, &state.editor);
     if (status == XXWIDGETS_OK)
         status = entries ? catalog_show(&state, entries, entries->current) : xxwidgets_die_signature_editor_set_source(state.editor, source, path, 1);
     if (status == XXWIDGETS_OK && run) status = xxwidgets_die_signature_editor_set_run_callback(state.editor, run, user_data);
@@ -704,6 +739,13 @@ xxwidgets_status xxwidgets_die_signatures_dialog_debug(xxwidgets_widget *owner, 
                                                        xxwidgets_die_signature_load_fn load, xxwidgets_die_signature_editor_run_fn run,
                                                        xxwidgets_die_signature_editor_debug_fn debug, void *user_data)
 {
+    return xxwidgets_die_signatures_dialog_options(owner, title, names, count, selected, load, run, debug, NULL, user_data);
+}
+
+xxwidgets_status xxwidgets_die_signatures_dialog_options(xxwidgets_widget *owner, const char *title, const char *const *names, size_t count, size_t selected,
+                                                         xxwidgets_die_signature_load_fn load, xxwidgets_die_signature_editor_run_fn run,
+                                                         xxwidgets_die_signature_editor_debug_fn debug, xx_scan_options *settings, void *user_data)
+{
     catalog entries;
     size_t i;
     if (!names || !count || count > INT_MAX || selected >= count || !load) return XXWIDGETS_INVALID_ARGUMENT;
@@ -714,6 +756,7 @@ xxwidgets_status xxwidgets_die_signatures_dialog_debug(xxwidgets_widget *owner, 
     entries.current = selected;
     entries.load = load;
     entries.debug = debug;
+    entries.settings = settings;
     entries.user = user_data;
     return editor_dialog_run(owner, title, NULL, NULL, &entries, run, user_data);
 }
@@ -745,6 +788,8 @@ static xxwidgets_status editor_debug(xxwidgets_die_signature_editor *editor)
     xxwidgets_status status;
     char *source, *path;
     if (!editor->debug_callback) return XXWIDGETS_UNAVAILABLE;
+    status = editor_flags(editor, 0);
+    if (status != XXWIDGETS_OK) return status;
     source = copy_text(xxwidgets_die_signature_editor_source(editor));
     path = copy_text(editor->path);
     editor->executing = 1;
@@ -764,6 +809,8 @@ xxwidgets_status xxwidgets_die_signature_editor_run(xxwidgets_die_signature_edit
     if (!editor) return XXWIDGETS_INVALID_ARGUMENT;
     if (!outside_dispatch(editor)) return XXWIDGETS_BUSY;
     if (!editor->run_callback) return XXWIDGETS_UNAVAILABLE;
+    status = editor_flags(editor, 0);
+    if (status != XXWIDGETS_OK) return status;
     status = xxwidgets_die_signature_editor_clear_result(editor);
     if (status != XXWIDGETS_OK) return status;
     editor->executing = 1;

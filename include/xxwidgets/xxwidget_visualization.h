@@ -70,6 +70,10 @@ XXWIDGETS_API xxwidgets_status xxwidget_visualization_set_device(xxwidget_visual
 XXWIDGETS_API xxwidgets_status xxwidget_visualization_set_file(xxwidget_visualization *vis, const char *path, int reload);
 XXWIDGETS_API xxwidgets_status xxwidget_visualization_clear(xxwidget_visualization *vis);
 
+/** Opens a UTF-8 path in a resizable modal view. Call after polling, outside
+ *  input callbacks. Close or Esc releases the file and returns to the owner. */
+XXWIDGETS_API xxwidgets_status xxwidget_visualization_dialog(xxwidgets_widget *owner, const char *path);
+
 /** Recomputes with the current settings (Reload). */
 XXWIDGETS_API xxwidgets_status xxwidget_visualization_reload(xxwidget_visualization *vis);
 /** Settings; each updates its control.  Changing methods, grid or map mode

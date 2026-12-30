@@ -3909,7 +3909,7 @@ static int win32_die_key(xxwidgets_widget *widget, WPARAM vk)
     return xxwidgets_codeview_key(widget, key, modifiers);
 }
 
-static void win32_die_hit(xxwidgets_widget *widget, int x, int y, int extend)
+static void win32_die_hit(xxwidgets_widget *widget, int x, int y, int extend, int activate)
 {
     xxwidgets_win32_widget *native = widget->platform;
     xxwidgets_codeview_view view;
@@ -3928,7 +3928,7 @@ static void win32_die_hit(xxwidgets_widget *widget, int x, int y, int extend)
         xxwidgets_codeview_view_get(widget, &view);
     }
     if (column < 0) column = 0;
-    xxwidgets_codeview_point(widget, view.first_line + (size_t)row, view.first_column + (size_t)column, extend);
+    xxwidgets_codeview_point(widget, view.first_line + (size_t)row, view.first_column + (size_t)column, extend, activate);
 }
 
 /* Right click (or Shift+F10, the menu key): the editing commands the Cocoa
@@ -4024,15 +4024,15 @@ static LRESULT CALLBACK win32_die_proc(HWND handle, UINT message, WPARAM wp, LPA
         }
         return 0;
     }
-    if (message == WM_LBUTTONDOWN && xxwidgets_focusable(widget) && !widget->app->syncing) {
+    if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) && xxwidgets_focusable(widget) && !widget->app->syncing) {
         SetFocus(handle);
         SetCapture(handle);
         native->die_dragging = 1;
-        win32_die_hit(widget, (short)LOWORD(lp), (short)HIWORD(lp), GetKeyState(VK_SHIFT) < 0);
+        win32_die_hit(widget, (short)LOWORD(lp), (short)HIWORD(lp), GetKeyState(VK_SHIFT) < 0, message == WM_LBUTTONDBLCLK);
         return 0;
     }
     if (message == WM_MOUSEMOVE && native->die_dragging) {
-        win32_die_hit(widget, (short)LOWORD(lp), (short)HIWORD(lp), 1);
+        win32_die_hit(widget, (short)LOWORD(lp), (short)HIWORD(lp), 1, 0);
         return 0;
     }
     if (message == WM_LBUTTONUP && native->die_dragging) {
@@ -4052,7 +4052,7 @@ static LRESULT CALLBACK win32_die_proc(HWND handle, UINT message, WPARAM wp, LPA
             }
             ScreenToClient(handle, &point);
             SetFocus(handle);
-            win32_die_hit(widget, point.x, point.y, 0);
+            win32_die_hit(widget, point.x, point.y, 0, 0);
             if (GetWindowSubclass(handle, win32_die_proc, id, NULL))
                 xxwidgets_emit_context(widget, (int)(xxwidgets_codeview_cursor(widget) > INT_MAX ? INT_MAX : xxwidgets_codeview_cursor(widget)), point.x, point.y);
             return 0;

@@ -1340,7 +1340,14 @@ void xxwidgets_codeview_scroll(xxwidgets_widget *w, int lines, int columns)
     else s->first_column = (size_t)columns > max - s->first_column ? max : s->first_column + (size_t)columns;
     (void)sync_view(w);
 }
-void xxwidgets_codeview_point(xxwidgets_widget *w, size_t line, size_t column, int extend)
+static int activate_token(xxwidgets_widget *w, const code_state *s)
+{
+    xxwidgets_code_token token;
+    if (!s->read_only || !s->token_count || xxwidgets_codeview_token_at(w, s->caret, &token) != XXWIDGETS_OK) return 0;
+    xxwidgets_emit(w, XXWIDGETS_EVENT_ACTIVATE, (int)s->caret);
+    return 1;
+}
+void xxwidgets_codeview_point(xxwidgets_widget *w, size_t line, size_t column, int extend, int activate)
 {
     code_state *s = state(w);
     if (!s || !xxwidgets_focusable(w)) return;
@@ -1348,7 +1355,7 @@ void xxwidgets_codeview_point(xxwidgets_widget *w, size_t line, size_t column, i
     if (!extend) s->anchor = s->caret;
     s->vertical = 0;
     reveal(w);
-    if (sync_view(w) == XXWIDGETS_OK) emit_select(w);
+    if (sync_view(w) == XXWIDGETS_OK && !(activate && activate_token(w, s))) emit_select(w);
 }
 xxwidgets_status xxwidgets_codeview_input(xxwidgets_widget *w, const char *text)
 {
@@ -1396,6 +1403,8 @@ int xxwidgets_codeview_key(xxwidgets_widget *w, int key, unsigned mods)
     xxwidgets_status result;
     if (!s || !xxwidgets_focusable(w)) return 0;
     if (key == XXWIDGETS_KEY_ESCAPE || key == 27) return 0;
+    /* Leave history shortcuts to the window when navigation tokens are active. */
+    if (s->read_only && s->token_count && mods == XXWIDGETS_MOD_ALT && (key == XXWIDGETS_KEY_LEFT || key == XXWIDGETS_KEY_RIGHT)) return 0;
     if (key == XXWIDGETS_KEY_CONTEXT || (key == XXWIDGETS_KEY_F1 + 9 && shift)) {
         /* the menu key or Shift+F10: a context menu at the caret, anchored at
          * its cell (column past the gutter, row in the view) */
@@ -1437,7 +1446,8 @@ int xxwidgets_codeview_key(xxwidgets_widget *w, int key, unsigned mods)
         if (key < XXWIDGETS_KEY_F1) return 0;
     }
     if (key == XXWIDGETS_KEY_ENTER || key == 10 || key == 13) {
-        if (!s->read_only) {
+        if (s->read_only) (void)activate_token(w, s);
+        else {
             size_t start = s->lines[line_of(s, s->caret)], n = 0;
             char *indent;
             while (start + n < s->caret && (w->text[start + n] == ' ' || w->text[start + n] == '\t')) ++n;

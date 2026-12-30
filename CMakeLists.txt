@@ -358,6 +358,7 @@ set(_xxwidgets_widget_sources
     src/scan/xxwidgets_scanresults.c
     src/xxwidgets_treeview.c
     src/scan/xxwidgets_scan_panel.c
+    src/scan/xxwidgets_scan_timings.c
     src/scan/xxwidgets_scan_directory.c
     ${_xxwidgets_scan_directory_source}
     src/scan/xxwidgets_scan_options.c
@@ -598,7 +599,8 @@ if(XXWIDGETS_BUILD_VISUALIZATION)
     if(NOT TARGET xxvis::xxvis)
         add_subdirectory("${XXWIDGETS_XXVIS_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/xxvis-visualization" EXCLUDE_FROM_ALL)
     endif()
-    add_library(xxwidgets_visualization STATIC src/xxwidget_visualization.c include/xxwidgets/xxwidget_visualization.h)
+    target_compile_definitions(xxwidgets PRIVATE XXWIDGETS_HAS_VISUALIZATION)
+    add_library(xxwidgets_visualization STATIC src/xxwidget_visualization.c src/xxwidget_visualization_dialog.c include/xxwidgets/xxwidget_visualization.h)
     add_library(xxwidgets::visualization ALIAS xxwidgets_visualization)
     set_target_properties(xxwidgets_visualization PROPERTIES POSITION_INDEPENDENT_CODE ON C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
     target_link_libraries(xxwidgets_visualization PUBLIC xxwidgets::xxwidgets xxvis::xxvis)
@@ -841,6 +843,41 @@ if(XXWIDGETS_BUILD_VIEWER_SHORTCUT_TEST AND NOT _xxwidgets_native STREQUAL "none
         add_test(NAME xxwidgets.viewer_shortcuts COMMAND xxwidgets_viewer_shortcut_test)
     endif()
     set_tests_properties(xxwidgets.viewer_shortcuts PROPERTIES TIMEOUT 30)
+endif()
+
+option(XXWIDGETS_BUILD_IMPORTS_SAVE_TEST "Test Save and Cancel in the native imports dialog" OFF)
+if(XXWIDGETS_BUILD_IMPORTS_SAVE_TEST AND NOT _xxwidgets_native STREQUAL "none" AND NOT BUILD_SHARED_LIBS)
+    enable_testing()
+    add_executable(xxwidgets_imports_save_test tests/test_imports_save.c)
+    target_include_directories(xxwidgets_imports_save_test PRIVATE src)
+    target_link_libraries(xxwidgets_imports_save_test PRIVATE xxwidgets::xxwidgets)
+    if(_xxwidgets_native STREQUAL "gtk3")
+        find_program(XXWIDGETS_XVFB_RUN xvfb-run)
+    endif()
+    if(_xxwidgets_native STREQUAL "gtk3" AND XXWIDGETS_XVFB_RUN)
+        add_test(NAME xxwidgets.imports_save COMMAND "${XXWIDGETS_XVFB_RUN}" -a $<TARGET_FILE:xxwidgets_imports_save_test>)
+    else()
+        add_test(NAME xxwidgets.imports_save COMMAND xxwidgets_imports_save_test)
+    endif()
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/imports_save")
+    set_tests_properties(xxwidgets.imports_save PROPERTIES TIMEOUT 30 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/imports_save")
+endif()
+
+option(XXWIDGETS_BUILD_SCAN_TIMINGS_TEST "Test the native scan timings dialog and elapsed button" OFF)
+if(XXWIDGETS_BUILD_SCAN_TIMINGS_TEST AND NOT _xxwidgets_native STREQUAL "none" AND NOT BUILD_SHARED_LIBS)
+    enable_testing()
+    add_executable(xxwidgets_scan_timings_test tests/test_scan_timings.c)
+    target_include_directories(xxwidgets_scan_timings_test PRIVATE src)
+    target_link_libraries(xxwidgets_scan_timings_test PRIVATE xxwidgets::xxwidgets)
+    if(_xxwidgets_native STREQUAL "gtk3")
+        find_program(XXWIDGETS_XVFB_RUN xvfb-run)
+    endif()
+    if(_xxwidgets_native STREQUAL "gtk3" AND XXWIDGETS_XVFB_RUN)
+        add_test(NAME xxwidgets.scan_timings COMMAND "${XXWIDGETS_XVFB_RUN}" -a $<TARGET_FILE:xxwidgets_scan_timings_test>)
+    else()
+        add_test(NAME xxwidgets.scan_timings COMMAND xxwidgets_scan_timings_test)
+    endif()
+    set_tests_properties(xxwidgets.scan_timings PROPERTIES TIMEOUT 30)
 endif()
 
 option(XXWIDGETS_BUILD_DPI_TEST "Test per-monitor Win32 font and layout changes" OFF)

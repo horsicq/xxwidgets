@@ -24,6 +24,14 @@ typedef enum xxwidgets_die_signature_editor_control_id {
     XXWIDGETS_DIE_EDITOR_RESULT,
     XXWIDGETS_DIE_EDITOR_STATUS,
     XXWIDGETS_DIE_EDITOR_DEBUG,
+    XXWIDGETS_DIE_EDITOR_RECURSIVE,
+    XXWIDGETS_DIE_EDITOR_DEEP,
+    XXWIDGETS_DIE_EDITOR_VERBOSE,
+    XXWIDGETS_DIE_EDITOR_HEURISTIC,
+    XXWIDGETS_DIE_EDITOR_PROFILING,
+    XXWIDGETS_DIE_EDITOR_SHOW_TYPE,
+    XXWIDGETS_DIE_EDITOR_SHOW_VERSION,
+    XXWIDGETS_DIE_EDITOR_SHOW_INFO,
     XXWIDGETS_DIE_EDITOR_CONTROL_COUNT
 } xxwidgets_die_signature_editor_control_id;
 
@@ -119,6 +127,13 @@ XXWIDGETS_API xxwidgets_status xxwidgets_die_signatures_dialog(xxwidgets_widget 
 XXWIDGETS_API xxwidgets_status xxwidgets_die_signatures_dialog_debug(xxwidgets_widget *owner, const char *title, const char *const *names, size_t count, size_t selected,
                                                                      xxwidgets_die_signature_load_fn load, xxwidgets_die_signature_editor_run_fn run,
                                                                      xxwidgets_die_signature_editor_debug_fn debug, void *user_data);
+
+/* The same dialog with local checkboxes. settings stays owned by the caller.
+ * Only the eight editor flags are read on entry and updated before Run/Debug. */
+struct xx_scan_options;
+XXWIDGETS_API xxwidgets_status xxwidgets_die_signatures_dialog_options(xxwidgets_widget *owner, const char *title, const char *const *names, size_t count,
+                                                                       size_t selected, xxwidgets_die_signature_load_fn load, xxwidgets_die_signature_editor_run_fn run,
+                                                                       xxwidgets_die_signature_editor_debug_fn debug, struct xx_scan_options *settings, void *user_data);
 
 #ifdef __cplusplus
 }

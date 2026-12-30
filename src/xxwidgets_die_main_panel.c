@@ -343,13 +343,11 @@ xxwidgets_status xxwidgets_die_main_panel_create(xxwidgets_widget *window, unsig
     if (status == XXWIDGETS_OK) status = xxwidgets_button_grid_create(window, tool_items, XXWIDGETS_DIE_TOOL_COUNT, 7, XXWIDGETS_BUTTON_GRID_FRAMED, &panel->tools);
     if (status == XXWIDGETS_OK)
         status = xxwidgets_button_grid_set_item_state(panel->tools, XXWIDGETS_DIE_TOOL_SIGNATURES, XXWIDGETS_GRID_ITEM_DISABLED, XXW_N_("Not available in this version"));
-    if (status == XXWIDGETS_OK)
-        status = xxwidgets_button_grid_set_item_state(panel->tools, XXWIDGETS_DIE_TOOL_MIME, XXWIDGETS_GRID_ITEM_DISABLED, XXW_N_("Not available in this version"));
+#ifndef XXWIDGETS_HAS_VISUALIZATION
     if (status == XXWIDGETS_OK)
         status =
             xxwidgets_button_grid_set_item_state(panel->tools, XXWIDGETS_DIE_TOOL_VISUALIZATION, XXWIDGETS_GRID_ITEM_DISABLED, XXW_N_("Not available in this version"));
-    if (status == XXWIDGETS_OK)
-        status = xxwidgets_button_grid_set_item_state(panel->tools, XXWIDGETS_DIE_TOOL_SEARCH, XXWIDGETS_GRID_ITEM_DISABLED, XXW_N_("Not available in this version"));
+#endif
     if (status == XXWIDGETS_OK) status = xxwidgets_button_grid_set_item_state(panel->tools, XXWIDGETS_DIE_TOOL_YARA, XXWIDGETS_GRID_ITEM_HIDDEN, NULL);
     if (status == XXWIDGETS_OK) status = xxwidgets_format_panel_create(window, 0, &panel->format_panel);
     if (status == XXWIDGETS_OK) {

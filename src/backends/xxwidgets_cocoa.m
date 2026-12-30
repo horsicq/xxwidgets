@@ -1338,7 +1338,7 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
     size_t row = (size_t)MAX(0, floor(point.y / line_height));
     size_t column = (size_t)MAX(0, floor((point.x - gutter_width - 2) / cell_width + 0.5));
     [self retain];
-    xxwidgets_codeview_point(signature_widget, view.first_line + MIN(row, page_rows), view.first_column + column, extend);
+    xxwidgets_codeview_point(signature_widget, view.first_line + MIN(row, page_rows), view.first_column + column, extend, !extend && [event clickCount] == 2);
     [self refresh]; [self release];
 }
 - (void)mouseDown:(NSEvent *)event { [self mousePoint:event extend:([event modifierFlags] & NSEventModifierFlagShift) != 0]; }

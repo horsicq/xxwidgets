@@ -134,8 +134,16 @@ XXWIDGETS_API xxwidgets_status xxwidgets_scan_panel_set_results(xxwidgets_scan_p
  * results; NULL or "" leaves a field empty. Cleared with the results. */
 XXWIDGETS_API xxwidgets_status xxwidgets_scan_panel_set_file_info(xxwidgets_scan_panel *panel, const char *endianness, const char *mode, const char *architecture,
                                                                   const char *type);
-/* The last scan's duration, shown as "N msec"; a negative value clears it. */
+/* ELAPSED is a Timings button in both layouts. A negative value clears the
+ * duration. The application opens the details after polling returns. */
 XXWIDGETS_API xxwidgets_status xxwidgets_scan_panel_set_elapsed(xxwidgets_scan_panel *panel, long long msec);
+typedef struct xxwidgets_scan_timing {
+    const char *script;
+    long long duration_ms;
+} xxwidgets_scan_timing;
+/* Read-only list ordered by descending duration. Copy row (Ctrl/Meta+C) or
+ * Copy visible sends tab-separated values to the clipboard. */
+XXWIDGETS_API xxwidgets_status xxwidgets_scan_timings_dialog(xxwidgets_widget *owner, const xxwidgets_scan_timing *rows, size_t count);
 XXWIDGETS_API xxwidgets_status xxwidgets_scan_panel_clear(xxwidgets_scan_panel *panel);
 XXWIDGETS_API size_t xxwidgets_scan_panel_count(const xxwidgets_scan_panel *panel);
 /* required includes NUL; short output remains valid UTF-8. */
@@ -152,9 +160,9 @@ XXWIDGETS_API const xxwidgets_widget *xxwidgets_scan_report_view(const xxwidgets
  * handle (xxwidgets_widget_set_value selects without an event). ENGINE_LABEL
  * is its caption "Scan".
  * With ENGINE_ROW on a backend with XXWIDGETS_VALUE, ENDIANNESS, MODE,
- * ARCHITECTURE, TYPE (tooltip = caption) and ELAPSED return VALUE controls
+ * ARCHITECTURE and TYPE (tooltip = caption) return VALUE controls
  * instead of the LABELs options 0 shows (without VALUE the LABELs are
- * centred); set_file_info and set_elapsed fill both, so a handle taken
+ * centred); set_file_info fills both, so a handle taken
  * before set_options keeps its text. Every captioned box of row
  * E gets a GROUP frame where the backend has GROUP. set_rect (cells) places
  * only what options 0 shows; use set_bounds with other options. */

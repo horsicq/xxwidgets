@@ -18,7 +18,8 @@ enum {
     FILTER = 1,
     RESET,
     COPY,
-    COPY_ALL
+    COPY_ALL,
+    SAVE
 };
 static int valid_bounds(xxwidgets_rect b)
 {
@@ -42,7 +43,8 @@ xxwidgets_status xxwidgets_imports_set_rect(xxwidgets_imports *v, xxwidgets_rect
     R(DETAILS, 0, b.height - 5, b.width, 1);
     R(COPY, 0, b.height - 3, 16, 2);
     R(COPY_ALL, 18, b.height - 3, 16, 2);
-    R(STATUS, 36, b.height - 3, b.width - 36, 2);
+    R(SAVE, 36, b.height - 3, 12, 2);
+    R(STATUS, 50, b.height - 3, b.width - 50, 2);
 #undef R
     for (size_t i = 0; i < XXWIDGETS_IMPORTS_CONTROL_COUNT; ++i) old[i] = v->controls[i]->rect;
     for (size_t i = 0; i < XXWIDGETS_IMPORTS_CONTROL_COUNT; ++i) {
@@ -102,8 +104,9 @@ static xxwidgets_status present(xxwidgets_imports *v, const xxwidgets_imports_da
     char *filter_copy = xxwidgets_strdup(filter);
     char *texts[5] = {0}, *old[5];
     xxwidgets_widget *labels[] = {C(v, PATH), C(v, SUMMARY), C(v, FILTER), C(v, DETAILS), C(v, STATUS)};
-    xxwidgets_widget *buttons[] = {C(v, COPY), C(v, COPY_ALL)};
-    int enabled[2];
+    xxwidgets_widget *buttons[] = {C(v, COPY), C(v, COPY_ALL), C(v, SAVE)};
+    enum { BUTTONS = sizeof(buttons) / sizeof(*buttons) };
+    int enabled[BUTTONS];
     xxwidgets_status status = XXWIDGETS_OUT_OF_MEMORY;
     if ((data->count && !rows) || !filter_copy) {
         free(rows);
@@ -126,22 +129,22 @@ static xxwidgets_status present(xxwidgets_imports *v, const xxwidgets_imports_da
         old[i] = labels[i]->text;
         labels[i]->text = texts[i];
     }
-    for (size_t i = 0; i < 2; ++i) {
+    for (size_t i = 0; i < BUTTONS; ++i) {
         enabled[i] = buttons[i]->enabled;
-        buttons[i]->enabled = count != 0;
+        buttons[i]->enabled = count && (buttons[i] != C(v, SAVE) || xxwidgets_file_dialog_available(v->owner->app));
     }
     status = XXWIDGETS_OK;
     ++v->owner->app->syncing;
     for (size_t i = 0; i < 5 && status == XXWIDGETS_OK; ++i) status = v->owner->app->ops->sync(labels[i]);
-    for (size_t i = 0; i < 2 && status == XXWIDGETS_OK; ++i) status = v->owner->app->ops->sync(buttons[i]);
+    for (size_t i = 0; i < BUTTONS && status == XXWIDGETS_OK; ++i) status = v->owner->app->ops->sync(buttons[i]);
     --v->owner->app->syncing;
     if (status == XXWIDGETS_OK) status = xxwidget_importsviewer_set_records(C(v, TABLE), rows, count);
     if (status != XXWIDGETS_OK) {
         for (size_t i = 0; i < 5; ++i) labels[i]->text = old[i];
-        for (size_t i = 0; i < 2; ++i) buttons[i]->enabled = enabled[i];
+        for (size_t i = 0; i < BUTTONS; ++i) buttons[i]->enabled = enabled[i];
         ++v->owner->app->syncing;
         for (size_t i = 0; i < 5; ++i) (void)v->owner->app->ops->sync(labels[i]);
-        for (size_t i = 0; i < 2; ++i) (void)v->owner->app->ops->sync(buttons[i]);
+        for (size_t i = 0; i < BUTTONS; ++i) (void)v->owner->app->ops->sync(buttons[i]);
         --v->owner->app->syncing;
         goto finish;
     }
@@ -161,10 +164,10 @@ finish:
 }
 xxwidgets_status xxwidgets_imports_create(xxwidgets_widget *owner, xxwidgets_rect bounds, xxwidgets_imports **out)
 {
-    static const xxwidgets_kind kinds[] = {XXWIDGETS_LABEL,        XXWIDGETS_LABEL, XXWIDGETS_LABEL,  XXWIDGETS_EDIT,   XXWIDGETS_BUTTON,
-                                           XXWIDGET_IMPORTSVIEWER, XXWIDGETS_LABEL, XXWIDGETS_BUTTON, XXWIDGETS_BUTTON, XXWIDGETS_LABEL};
+    static const xxwidgets_kind kinds[] = {XXWIDGETS_LABEL, XXWIDGETS_LABEL, XXWIDGETS_LABEL, XXWIDGETS_EDIT, XXWIDGETS_BUTTON, XXWIDGET_IMPORTSVIEWER,
+                                           XXWIDGETS_LABEL, XXWIDGETS_BUTTON, XXWIDGETS_BUTTON, XXWIDGETS_LABEL, XXWIDGETS_BUTTON};
     static const char *const names[] = {
-        "", "", XXW_N_("Filter"), "", XXW_N_("Reset"), XXW_N_("Imports"), XXW_N_("No import selected"), XXW_N_("Copy row"), XXW_N_("Copy visible"), ""};
+        "", "", XXW_N_("Filter"), "", XXW_N_("Reset"), XXW_N_("Imports"), XXW_N_("No import selected"), XXW_N_("Copy row"), XXW_N_("Copy visible"), "", XXW_N_("Save")};
     xxwidgets_imports *v;
     xxwidgets_status status;
     if (!out) return XXWIDGETS_INVALID_ARGUMENT;
@@ -233,6 +236,7 @@ static xxwidgets_status update_visible_state(xxwidgets_imports *v)
     status = xxwidgets_widget_set_text(C(v, SUMMARY), summary);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(C(v, COPY), count != 0);
     if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(C(v, COPY_ALL), count != 0);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_enabled(C(v, SAVE), count && xxwidgets_file_dialog_available(v->owner->app));
     if (status == XXWIDGETS_OK)
         status = xxwidgets_widget_set_text(C(v, STATUS), count ? XXW_TR(v->owner->app, "Select an import") : XXW_TR(v->owner->app, "No imports match"));
     if (status == XXWIDGETS_OK) v->displayed_count = count;
@@ -308,7 +312,7 @@ static size_t row_text(xxwidgets_widget *table, size_t i, char *out, size_t capa
     return (size_t)snprintf(out, capacity, "%s\t%s\t%s\t%" PRIu32 "\t%s\t%s\t%s\n", xxwidgets_binaryviewer_cell(table, i, 0), xxwidgets_binaryviewer_cell(table, i, 1),
                             xxwidgets_binaryviewer_cell(table, i, 2), r.hint, offset, xxwidgets_binaryviewer_cell(table, i, 3), xxwidgets_binaryviewer_cell(table, i, 4));
 }
-xxwidgets_status xxwidgets_imports_export_text(const xxwidgets_imports *v, size_t index, char *buffer, size_t capacity, size_t *required)
+static xxwidgets_status export_text(const xxwidgets_imports *v, size_t index, char *buffer, size_t capacity, size_t *required, size_t limit)
 {
     static const char header[] = "Library\tName\tOrdinal\tHint\tFile offset\tAddress\tKind\n";
     size_t count, first, last, length = sizeof(header) - 1, pos = 0;
@@ -321,8 +325,9 @@ xxwidgets_status xxwidgets_imports_export_text(const xxwidgets_imports *v, size_
     last = index == SIZE_MAX ? count : index + 1;
     for (size_t i = first; i < last; ++i) {
         if (xxwidgets_tabular_display_row(table, i) == SIZE_MAX) continue;
-        length += row_text(table, i, NULL, 0);
-        if (length > 32U * 1024U * 1024U) return XXWIDGETS_UNAVAILABLE;
+        size_t bytes = row_text(table, i, NULL, 0);
+        if (bytes > limit - length) return XXWIDGETS_UNAVAILABLE;
+        length += bytes;
     }
     if (required) *required = length + 1;
     if (!buffer && !capacity) return XXWIDGETS_OK;
@@ -336,6 +341,32 @@ xxwidgets_status xxwidgets_imports_export_text(const xxwidgets_imports *v, size_
         if (xxwidgets_tabular_display_row(table, i) != SIZE_MAX) pos += row_text(table, i, buffer + pos, capacity - pos);
     buffer[pos] = 0;
     return XXWIDGETS_OK;
+}
+xxwidgets_status xxwidgets_imports_export_text(const xxwidgets_imports *v, size_t index, char *buffer, size_t capacity, size_t *required)
+{
+    return export_text(v, index, buffer, capacity, required, 32U * 1024U * 1024U);
+}
+static xxwidgets_status save_visible(xxwidgets_imports *v)
+{
+    xxwidgets_app *app = v->owner->app;
+    char *path = NULL, *text = NULL;
+    const char *message = "";
+    size_t required;
+    int accepted = 0;
+    xxwidgets_status status;
+    if (!C(v, SAVE)->enabled) return XXWIDGETS_OK;
+    status = xxwidgets_file_dialog(v->owner, XXWIDGETS_FILE_DIALOG_SAVE, XXW_TR(app, "Save visible imports"), "imports.tsv", &path, &accepted);
+    if (status != XXWIDGETS_OK) message = XXW_TR(app, "Save failed");
+    else if (accepted) {
+        /* Use the Copy visible format without the clipboard size limit. */
+        message = XXW_TR(app, "Save failed");
+        if (export_text(v, SIZE_MAX, NULL, 0, &required, SIZE_MAX - 1) == XXWIDGETS_OK && (text = malloc(required)) &&
+            export_text(v, SIZE_MAX, text, required, NULL, SIZE_MAX - 1) == XXWIDGETS_OK && xxwidgets_write_text_file(app, path, text, 1))
+            message = XXW_TR(app, "Saved");
+    }
+    free(text);
+    free(path);
+    return xxwidgets_widget_set_text(C(v, STATUS), message);
 }
 xxwidgets_status xxwidgets_imports_handle_event(xxwidgets_imports *v, const xxwidgets_event *event)
 {
@@ -355,6 +386,7 @@ xxwidgets_status xxwidgets_imports_handle_event(xxwidgets_imports *v, const xxwi
         if (event->widget == C(v, RESET)) v->pending = RESET;
         else if (event->widget == C(v, COPY)) v->pending = COPY;
         else if (event->widget == C(v, COPY_ALL)) v->pending = COPY_ALL;
+        else if (event->widget == C(v, SAVE) && C(v, SAVE)->enabled) v->pending = SAVE;
     }
     return XXWIDGETS_OK;
 }
@@ -369,6 +401,7 @@ xxwidgets_status xxwidgets_imports_process(xxwidgets_imports *v)
     action = v->pending;
     v->pending = 0;
     if (!action) return XXWIDGETS_OK;
+    if (action == SAVE) return save_visible(v);
     if (action == FILTER || action == RESET) {
         char filter[257] = {0};
         if (action == FILTER) status = xxwidgets_widget_get_text(C(v, FILTER), filter, sizeof(filter), NULL);

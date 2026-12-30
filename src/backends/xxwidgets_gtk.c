@@ -4548,7 +4548,7 @@ static gboolean gtk_die_key(GtkWidget *native, GdkEventKey *event, gpointer data
     return gtk_im_context_filter_keypress(state->die_im, event);
 }
 
-static void gtk_die_hit(xxwidgets_widget *widget, double x, double y, int extend)
+static void gtk_die_hit(xxwidgets_widget *widget, double x, double y, int extend, int activate)
 {
     gtk_widget_state *state = widget->platform;
     xxwidgets_codeview_view view;
@@ -4565,7 +4565,7 @@ static void gtk_die_hit(xxwidgets_widget *widget, double x, double y, int extend
         xxwidgets_codeview_view_get(widget, &view);
     }
     if (column < 0) column = 0;
-    xxwidgets_codeview_point(widget, view.first_line + (size_t)row, view.first_column + (size_t)column, extend);
+    xxwidgets_codeview_point(widget, view.first_line + (size_t)row, view.first_column + (size_t)column, extend, activate);
 }
 
 static void gtk_die_menu_activate(GtkMenuItem *item, gpointer data)
@@ -4644,7 +4644,7 @@ static gboolean gtk_die_pointer(GtkWidget *native, GdkEventButton *event, gpoint
     gtk_widget_grab_focus(native);
     state->die_dragging = 1;
     gtk_grab_add(native);
-    gtk_die_hit(widget, event->x, event->y, !!(event->state & GDK_SHIFT_MASK));
+    gtk_die_hit(widget, event->x, event->y, !!(event->state & GDK_SHIFT_MASK), event->type == GDK_2BUTTON_PRESS);
     return TRUE;
 }
 
@@ -4657,7 +4657,7 @@ static gboolean gtk_die_motion(GtkWidget *native, GdkEventMotion *event, gpointe
         gtk_grab_remove(native);
         return FALSE;
     }
-    gtk_die_hit(data, event->x, event->y, 1);
+    gtk_die_hit(data, event->x, event->y, 1, 0);
     return TRUE;
 }
 

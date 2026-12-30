@@ -44,8 +44,8 @@ struct xxwidgets_scan_panel {
     int visible;
     /* Engine-row look (ENGINE_ROW), created hidden with the rest and NULL on
      * a backend without the kind: GROUP frames around the captioned boxes and
-     * VALUE twins of the four file-info LABELs and of the elapsed time. */
-    xxwidgets_widget *engine_frame, *info_frames[4], *info_values[4], *elapsed_value;
+     * VALUE twins of the four file-info LABELs. */
+    xxwidgets_widget *engine_frame, *info_frames[4], *info_values[4];
 };
 
 static const xxwidgets_scan_panel_control_id info_controls[4][2] = {{XXWIDGETS_SCAN_PANEL_ENDIANNESS_LABEL, XXWIDGETS_SCAN_PANEL_ENDIANNESS},
@@ -76,7 +76,8 @@ static void control_rects(xxwidgets_rect bounds, xxwidgets_rect *rects)
     int left = width - 11, row_a = y + height - 4, row_b = y + height - 2;
     int signatures = at_most(12, left / 4), avail = left - signatures - 1;
     int flags = at_least(avail * 22 / 100, 4), tags = at_least((avail - 2 * flags - 3) / 2, 1);
-    int directory = at_most(11, left / 4), log = at_most(7, left / 6), elapsed = at_most(10, left / 4), report = 5;
+    int directory = at_most(11, left / 4), log = at_most(7, left / 6), report = 5;
+    int elapsed = at_most(22, left - directory - log - report - 3);
     static const xxwidgets_scan_panel_control_id info[4][2] = {{XXWIDGETS_SCAN_PANEL_ENDIANNESS_LABEL, XXWIDGETS_SCAN_PANEL_ENDIANNESS},
                                                                {XXWIDGETS_SCAN_PANEL_MODE_LABEL, XXWIDGETS_SCAN_PANEL_MODE},
                                                                {XXWIDGETS_SCAN_PANEL_ARCHITECTURE_LABEL, XXWIDGETS_SCAN_PANEL_ARCHITECTURE},
@@ -115,13 +116,11 @@ static void control_rects(xxwidgets_rect bounds, xxwidgets_rect *rects)
 static const xxwidgets_scan_panel_control_id hidden_labels[4] = {XXWIDGETS_SCAN_PANEL_FLAGS_LABEL, XXWIDGETS_SCAN_PANEL_DATABASES_LABEL,
                                                                  XXWIDGETS_SCAN_PANEL_INCLUDE_TAGS_LABEL, XXWIDGETS_SCAN_PANEL_EXCLUDE_TAGS_LABEL};
 
-/* With ENGINE_ROW the VALUE twins stand for the file-info LABELs and the
- * elapsed time. */
+/* With ENGINE_ROW the VALUE twins stand for the file-info LABELs. */
 static xxwidgets_widget *shown_value(const xxwidgets_scan_panel *panel, xxwidgets_scan_panel_control_id control)
 {
     size_t i;
     if (!(panel->options & XXWIDGETS_SCAN_PANEL_ENGINE_ROW)) return NULL;
-    if (control == XXWIDGETS_SCAN_PANEL_ELAPSED) return panel->elapsed_value;
     for (i = 0; i < 4; ++i)
         if (info_controls[i][1] == control) return panel->info_values[i];
     return NULL;
@@ -447,7 +446,7 @@ xxwidgets_status xxwidgets_scan_panel_create(xxwidgets_widget *owner, xxwidgets_
     static const xxwidgets_kind kinds[XXWIDGETS_SCAN_PANEL_CONTROL_COUNT] = {
         XXWIDGETS_CHECKCOMBOBOX, XXWIDGETS_CHECKCOMBOBOX, XXWIDGETS_BUTTON,        XXWIDGETS_BUTTON,        XXWIDGETS_TREEVIEW, XXWIDGETS_LABEL, XXWIDGETS_LABEL,
         XXWIDGETS_COMBOBOX,      XXWIDGETS_LABEL,         XXWIDGETS_CHECKCOMBOBOX, XXWIDGETS_CHECKCOMBOBOX, XXWIDGETS_LABEL,    XXWIDGETS_LABEL, XXWIDGETS_BUTTON,
-        XXWIDGETS_BUTTON,        XXWIDGETS_BUTTON,        XXWIDGETS_LABEL,         XXWIDGETS_LABEL,         XXWIDGETS_LABEL,    XXWIDGETS_LABEL, XXWIDGETS_LABEL,
+        XXWIDGETS_BUTTON,        XXWIDGETS_BUTTON,        XXWIDGETS_BUTTON,        XXWIDGETS_LABEL,         XXWIDGETS_LABEL,    XXWIDGETS_LABEL, XXWIDGETS_LABEL,
         XXWIDGETS_LABEL,         XXWIDGETS_LABEL,         XXWIDGETS_LABEL,         XXWIDGETS_LABEL,         XXWIDGETS_COMBOBOX, XXWIDGETS_LABEL};
     static const char *const names[XXWIDGETS_SCAN_PANEL_CONTROL_COUNT] = {XXW_N_("No flags"),
                                                                           XXW_N_("Main database only"),
@@ -465,7 +464,7 @@ xxwidgets_status xxwidgets_scan_panel_create(xxwidgets_widget *owner, xxwidgets_
                                                                           XXW_N_("Signatures"),
                                                                           XXW_N_("Directory"),
                                                                           XXW_N_("Log"),
-                                                                          "",
+                                                                          XXW_N_("Timings"),
                                                                           XXW_N_("Endianness"),
                                                                           "",
                                                                           XXW_N_("Mode"),
@@ -482,8 +481,7 @@ xxwidgets_status xxwidgets_scan_panel_create(xxwidgets_widget *owner, xxwidgets_
         ENGINE_FRAME = XXWIDGETS_SCAN_PANEL_CONTROL_COUNT,
         INFO_FRAME,
         INFO_VALUE = INFO_FRAME + 4,
-        ELAPSED_VALUE = INFO_VALUE + 4,
-        CREATED
+        CREATED = INFO_VALUE + 4
     };
     static const int creation_order[CREATED] = {XXWIDGETS_SCAN_PANEL_FILE_TYPE_LABEL,
                                                 XXWIDGETS_SCAN_PANEL_FILE_TYPE,
@@ -520,8 +518,7 @@ xxwidgets_status xxwidgets_scan_panel_create(xxwidgets_widget *owner, xxwidgets_
                                                 XXWIDGETS_SCAN_PANEL_DIRECTORY,
                                                 XXWIDGETS_SCAN_PANEL_LOG,
                                                 XXWIDGETS_SCAN_PANEL_REPORT,
-                                                XXWIDGETS_SCAN_PANEL_ELAPSED,
-                                                ELAPSED_VALUE};
+                                                XXWIDGETS_SCAN_PANEL_ELAPSED};
     static const char *const engine_names[2] = {XXW_N_("Automatic"), XXW_N_("Detect It Easy (DiE)")};
     static const uint64_t engine_values[2] = {0, 1};
     static const char *const flag_names[6] = {XXW_N_("Deep scan"),       XXW_N_("Heuristic scan"),       XXW_N_("Verbose results"),
@@ -556,12 +553,9 @@ xxwidgets_status xxwidgets_scan_panel_create(xxwidgets_widget *owner, xxwidgets_
         } else if (control < INFO_VALUE) {
             kind = XXWIDGETS_GROUP;
             slot = &panel->info_frames[control - INFO_FRAME];
-        } else if (control < ELAPSED_VALUE) {
-            kind = XXWIDGETS_VALUE;
-            slot = &panel->info_values[control - INFO_VALUE];
         } else {
             kind = XXWIDGETS_VALUE;
-            slot = &panel->elapsed_value;
+            slot = &panel->info_values[control - INFO_VALUE];
         }
         if (!xxwidgets_app_supports_kind(owner->app, kind)) continue;
         /* Hidden at once, in the hidden labels' cell: options 0 never show it. */
@@ -599,6 +593,7 @@ xxwidgets_status xxwidgets_scan_panel_create(xxwidgets_widget *owner, xxwidgets_
         status = xxwidgets_widget_set_visible(panel->controls[hidden_labels[i]], 0);
         if (status != XXWIDGETS_OK) goto failed;
     }
+    (void)xxwidgets_widget_set_tooltip(panel->controls[XXWIDGETS_SCAN_PANEL_ELAPSED], XXW_TR(owner->app, "Signature timings"));
     *out_panel = panel;
     return XXWIDGETS_OK;
 failed:
@@ -619,14 +614,13 @@ xxwidgets_status xxwidgets_scan_panel_destroy(xxwidgets_scan_panel *panel)
         panel->controls[i] = NULL;
     }
     {
-        xxwidgets_widget **extras[10];
+        xxwidgets_widget **extras[9];
         extras[0] = &panel->engine_frame;
-        extras[9] = &panel->elapsed_value;
         for (i = 0; i < 4; ++i) {
             extras[1 + i] = &panel->info_frames[i];
             extras[5 + i] = &panel->info_values[i];
         }
-        for (i = 0; i < 10; ++i) {
+        for (i = 0; i < 9; ++i) {
             if (!*extras[i]) continue;
             status = xxwidgets_widget_destroy(*extras[i]);
             if (status != XXWIDGETS_OK) return status;
@@ -676,8 +670,7 @@ static int control_shown(unsigned int options, size_t i, int has_value)
         case XXWIDGETS_SCAN_PANEL_ENDIANNESS:
         case XXWIDGETS_SCAN_PANEL_MODE:
         case XXWIDGETS_SCAN_PANEL_ARCHITECTURE:
-        case XXWIDGETS_SCAN_PANEL_TYPE:
-        case XXWIDGETS_SCAN_PANEL_ELAPSED: return !((options & XXWIDGETS_SCAN_PANEL_ENGINE_ROW) && has_value);
+        case XXWIDGETS_SCAN_PANEL_TYPE: return !((options & XXWIDGETS_SCAN_PANEL_ENGINE_ROW) && has_value);
         default: return 1;
     }
 }
@@ -692,7 +685,6 @@ static xxwidgets_status apply_visibility(xxwidgets_scan_panel *panel, int visibl
     for (i = 0; i < XXWIDGETS_SCAN_PANEL_CONTROL_COUNT; ++i) {
         xxwidgets_widget *value = NULL;
         size_t k;
-        if (i == XXWIDGETS_SCAN_PANEL_ELAPSED) value = panel->elapsed_value;
         for (k = 0; k < 4; ++k)
             if (info_controls[k][1] == (xxwidgets_scan_panel_control_id)i) value = panel->info_values[k];
         status = xxwidgets_widget_set_visible(panel->controls[i], visible && control_shown(options, i, value != NULL));
@@ -864,12 +856,8 @@ xxwidgets_status xxwidgets_scan_panel_set_elapsed(xxwidgets_scan_panel *panel, l
 {
     char text[64];
     if (!panel) return XXWIDGETS_INVALID_ARGUMENT;
-    if (msec < 0) text[0] = 0;
-    else snprintf(text, sizeof(text), "%lld %s", msec, XXW_TR(panel->owner->app, XXW_N_("ms"))); /* DIE_Widget: "%1 ms" */
-    if (panel->elapsed_value) {
-        xxwidgets_status status = xxwidgets_widget_set_text(panel->elapsed_value, text);
-        if (status != XXWIDGETS_OK) return status;
-    }
+    if (msec < 0) return xxwidgets_widget_set_text(panel->controls[XXWIDGETS_SCAN_PANEL_ELAPSED], XXW_TR(panel->owner->app, "Timings"));
+    snprintf(text, sizeof(text), "%s %lld %s", XXW_TR(panel->owner->app, "Timings"), msec, XXW_TR(panel->owner->app, XXW_N_("ms")));
     return xxwidgets_widget_set_text(panel->controls[XXWIDGETS_SCAN_PANEL_ELAPSED], text);
 }
 
@@ -1107,7 +1095,11 @@ static xxwidgets_status scan_frame_layout(xxwidgets_scan_panel *panel, xxwidgets
     log = larger(preferred_width(c[XXWIDGETS_SCAN_PANEL_LOG], NULL), font_units(&m, 114));
     /* Report is square (H) in units; cells keep its "[>]". */
     report = m.unit_is_cell ? preferred_width(c[XXWIDGETS_SCAN_PANEL_REPORT], NULL) : m.control_height;
-    elapsed = larger(preferred_width(engine_row && panel->elapsed_value ? panel->elapsed_value : c[XXWIDGETS_SCAN_PANEL_ELAPSED], "00000 ms"), font_units(&m, 129));
+    {
+        char sample[64];
+        snprintf(sample, sizeof(sample), "%s 000000 %s", XXW_TR(app, "Timings"), XXW_TR(app, "ms"));
+        elapsed = larger(preferred_width(c[XXWIDGETS_SCAN_PANEL_ELAPSED], sample), font_units(&m, 129));
+    }
     /* Minimum size: the widest row, and the rows stacked with the tree at
      * three control heights. */
     top_minimum = xxwidgets_layout_line_minimum(boxes, FRAME_BOXES, m.spacing);
@@ -1216,7 +1208,6 @@ xxwidgets_status xxwidgets_scan_panel_set_bounds(xxwidgets_scan_panel *panel, xx
         status = place_backed_up(backups, &count, panel->info_frames[i], plan.info_frames[i]);
         if (status == XXWIDGETS_OK) status = place_backed_up(backups, &count, panel->info_values[i], plan.info_values[i]);
     }
-    if (status == XXWIDGETS_OK) status = place_backed_up(backups, &count, panel->elapsed_value, plan.elapsed_value);
     if (status != XXWIDGETS_OK) {
         /* The failing widget restored itself; restore the earlier ones
          * logically and re-apply them best effort, as set_rect does. */

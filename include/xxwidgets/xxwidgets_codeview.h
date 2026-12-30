@@ -92,6 +92,8 @@ XXWIDGETS_API uint32_t xxwidgets_codeview_line_background(const xxwidgets_widget
  * Every text change clears them. The tokens whose id is the highlight id
  * are drawn with a background (references and, with the DEFINITION flag,
  * the definition); 0 highlights nothing and is kept over text changes.
+ * On a read-only view, Enter or a double click on a token emits
+ * XXWIDGETS_EVENT_ACTIVATE with the caret byte position as value.
  * The menu key or Shift+F10 emits XXWIDGETS_EVENT_CONTEXT_MENU with the
  * caret byte offset as value and the caret cell (column after the gutter,
  * row in the view) as x, y; native backends also emit it for a right click

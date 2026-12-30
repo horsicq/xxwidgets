@@ -38,7 +38,7 @@ size_t xxwidgets_codeview_caret_line(const xxwidgets_widget *);
  * and Ctrl+Tab are left to the application. */
 int xxwidgets_codeview_key(xxwidgets_widget *, int key, unsigned int modifiers);
 xxwidgets_status xxwidgets_codeview_input(xxwidgets_widget *, const char *utf8);
-void xxwidgets_codeview_point(xxwidgets_widget *, size_t line, size_t column, int extend);
+void xxwidgets_codeview_point(xxwidgets_widget *, size_t line, size_t column, int extend, int activate);
 void xxwidgets_codeview_scroll(xxwidgets_widget *, int lines, int columns);
 /* Zero-based line. background: XXWIDGETS_CODE_COLOR_DEFAULT or the marker
  * color for the given appearance; execution lines keep their own color. */

@@ -27,6 +27,7 @@ typedef enum xxwidgets_imports_control_id {
     XXWIDGETS_IMPORTS_COPY,
     XXWIDGETS_IMPORTS_COPY_ALL,
     XXWIDGETS_IMPORTS_STATUS,
+    XXWIDGETS_IMPORTS_SAVE,
     XXWIDGETS_IMPORTS_CONTROL_COUNT
 } xxwidgets_imports_control_id;
 /* Reuses XXWIDGET_IMPORTSVIEWER. All calls use the UI thread. Bounds >=96x20.
@@ -49,7 +50,8 @@ XXWIDGETS_API xxwidgets_status xxwidgets_imports_set_filter(xxwidgets_imports *,
  * NULL/0 queries NUL-inclusive size; short buffers are terminated. <=32 MiB. */
 XXWIDGETS_API xxwidgets_status xxwidgets_imports_export_text(const xxwidgets_imports *, size_t index, char *, size_t, size_t *required);
 XXWIDGETS_API xxwidgets_status xxwidgets_imports_handle_event(xxwidgets_imports *, const xxwidgets_event *);
-/* Run queued filtering/clipboard work after polling, outside input dispatch. */
+/* Run queued filtering, clipboard or Save work after polling, outside input
+ * dispatch. Save opens a destination picker for the visible rows as UTF-8 TSV. */
 XXWIDGETS_API xxwidgets_status xxwidgets_imports_process(xxwidgets_imports *);
 /* Snapshot modal with Close/Esc and Ctrl/Meta+F to focus the table. */
 XXWIDGETS_API xxwidgets_status xxwidgets_imports_dialog(xxwidgets_widget *, const char *, const xxwidgets_imports_data *);
