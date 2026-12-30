@@ -29,7 +29,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define DIE_MAIN_PANEL_FLAGS (XXWIDGETS_DIE_MAIN_PANEL_SHOW_UPDATE | XXWIDGETS_DIE_MAIN_PANEL_SHOW_DEMANGLE | XXWIDGETS_DIE_MAIN_PANEL_TAG_FILTERS)
+#define DIE_MAIN_PANEL_FLAGS (XXWIDGETS_DIE_MAIN_PANEL_SHOW_UPDATE | XXWIDGETS_DIE_MAIN_PANEL_SHOW_DEMANGLE | XXWIDGETS_DIE_MAIN_PANEL_TAG_FILTERS | \
+                              XXWIDGETS_DIE_MAIN_PANEL_NFD_ENGINE)
 
 /* The right column, as guimainwindow.ui stacks it: Advanced, Demangle and
  * Update database at the top; Shortcuts, Options, About and Exit at the bottom. */
@@ -324,6 +325,19 @@ static unsigned int scan_options(const xxwidgets_die_main_panel *panel)
     return options;
 }
 
+static xxwidgets_status install_engine_choices(xxwidgets_die_main_panel *panel)
+{
+    static const char *const names[3] = {XXW_N_("Automatic"), XXW_N_("Detect It Easy (DiE)"), XXW_N_("Nauz File Detector (NFD)")};
+    static const uint64_t values[3] = {0, 1, 2};
+    xxwidgets_widget *engine = xxwidgets_scan_panel_control(panel->scan, XXWIDGETS_SCAN_PANEL_ENGINE);
+    int count = (panel->flags & XXWIDGETS_DIE_MAIN_PANEL_NFD_ENGINE) ? 3 : 2;
+    int selected = 0;
+    xxwidgets_status status = xxwidgets_widget_get_value(engine, &selected);
+    if (status == XXWIDGETS_OK) status = xxwidgets_translated_choices(engine, names, values, (size_t)count);
+    if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(engine, selected >= 0 && selected < count ? selected : 0);
+    return status;
+}
+
 xxwidgets_status xxwidgets_die_main_panel_create(xxwidgets_widget *window, unsigned int flags, xxwidgets_die_main_panel **out)
 {
     xxwidgets_die_main_panel *panel;
@@ -341,20 +355,20 @@ xxwidgets_status xxwidgets_die_main_panel_create(xxwidgets_widget *window, unsig
     status = xxwidgets_file_name_bar_create(window, 0, &panel->bar);
     if (status == XXWIDGETS_OK) status = xxwidgets_file_header_create(window, 0, &panel->header);
     if (status == XXWIDGETS_OK) status = xxwidgets_button_grid_create(window, tool_items, XXWIDGETS_DIE_TOOL_COUNT, 7, XXWIDGETS_BUTTON_GRID_FRAMED, &panel->tools);
-    if (status == XXWIDGETS_OK)
-        status = xxwidgets_button_grid_set_item_state(panel->tools, XXWIDGETS_DIE_TOOL_SIGNATURES, XXWIDGETS_GRID_ITEM_DISABLED, XXW_N_("Not available in this version"));
 #ifndef XXWIDGETS_HAS_VISUALIZATION
     if (status == XXWIDGETS_OK)
         status =
             xxwidgets_button_grid_set_item_state(panel->tools, XXWIDGETS_DIE_TOOL_VISUALIZATION, XXWIDGETS_GRID_ITEM_DISABLED, XXW_N_("Not available in this version"));
 #endif
-    if (status == XXWIDGETS_OK) status = xxwidgets_button_grid_set_item_state(panel->tools, XXWIDGETS_DIE_TOOL_YARA, XXWIDGETS_GRID_ITEM_HIDDEN, NULL);
+    if (status == XXWIDGETS_OK)
+        status = xxwidgets_button_grid_set_item_state(panel->tools, XXWIDGETS_DIE_TOOL_YARA, XXWIDGETS_GRID_ITEM_DISABLED, XXW_N_("Not available in this version"));
     if (status == XXWIDGETS_OK) status = xxwidgets_format_panel_create(window, 0, &panel->format_panel);
     if (status == XXWIDGETS_OK) {
         /* The scan panel's cell bounds only matter until the first layout. */
         static const xxwidgets_rect cells = {0, 0, 44, 14};
         status = xxwidgets_scan_panel_create(window, cells, &panel->scan);
     }
+    if (status == XXWIDGETS_OK) status = install_engine_choices(panel);
     if (status == XXWIDGETS_OK) status = xxwidgets_scan_panel_set_options(panel->scan, scan_options(panel));
     /* B7: DIE's result tree shows expander arrows without connecting lines. */
     if (status == XXWIDGETS_OK) status = xxwidgets_treeview_set_style(xxwidgets_scan_panel_control(panel->scan, XXWIDGETS_SCAN_PANEL_RESULTS), XXWIDGETS_TREE_ARROWS);
@@ -429,15 +443,7 @@ xxwidgets_status xxwidgets_die_main_panel_retranslate(xxwidgets_die_main_panel *
     if (status == XXWIDGETS_OK) status = xxwidgets_side_panel_retranslate(panel->side);
     for (i = 0; status == XXWIDGETS_OK && i < sizeof(scan_texts) / sizeof(scan_texts[0]); ++i)
         status = xxwidgets_widget_set_text(xxwidgets_scan_panel_control(panel->scan, scan_texts[i].id), XXW_TR(app, scan_texts[i].text));
-    if (status == XXWIDGETS_OK) {
-        static const char *const engine_names[2] = {XXW_N_("Automatic"), XXW_N_("Detect It Easy (DiE)")};
-        static const uint64_t engine_values[2] = {0, 1};
-        xxwidgets_widget *engine = xxwidgets_scan_panel_control(panel->scan, XXWIDGETS_SCAN_PANEL_ENGINE);
-        int selected = 0;
-        status = xxwidgets_widget_get_value(engine, &selected);
-        if (status == XXWIDGETS_OK) status = xxwidgets_translated_choices(engine, engine_names, engine_values, 2);
-        if (status == XXWIDGETS_OK) status = xxwidgets_widget_set_value(engine, selected >= 0 && selected < 2 ? selected : 0);
-    }
+    if (status == XXWIDGETS_OK) status = install_engine_choices(panel);
     /* The fixed Flags / Database captions and the row E tooltips. */
     if (status == XXWIDGETS_OK) status = xxwidgets_scan_panel_set_options(panel->scan, scan_options(panel));
     /* Texts changed size: the minimum and the layout follow. */

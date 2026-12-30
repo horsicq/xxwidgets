@@ -69,7 +69,7 @@ typedef enum xxwidgets_die_tool {
     XXWIDGETS_DIE_TOOL_HASH,          /* "Hash", Hash */
     XXWIDGETS_DIE_TOOL_ENTROPY,       /* "Entropy", Entropy */
     XXWIDGETS_DIE_TOOL_EXTRACTOR,     /* "Extractor", Extract */
-    XXWIDGETS_DIE_TOOL_YARA,          /* "YARA", Yara: hidden, its cell stays empty */
+    XXWIDGETS_DIE_TOOL_YARA,          /* "YARA", Yara: shown disabled in Advanced */
     XXWIDGETS_DIE_TOOL_COUNT
 } xxwidgets_die_tool;
 
@@ -125,7 +125,9 @@ enum {
     /* Shows Demangle under Advanced in the Advanced view. */
     XXWIDGETS_DIE_MAIN_PANEL_SHOW_DEMANGLE = 1u << 1,
     /* Keeps the include/exclude tag filters in the scan bar (wider than Qt). */
-    XXWIDGETS_DIE_MAIN_PANEL_TAG_FILTERS = 1u << 2
+    XXWIDGETS_DIE_MAIN_PANEL_TAG_FILTERS = 1u << 2,
+    /* Adds Nauz File Detector (NFD) to the main window's engine choices. */
+    XXWIDGETS_DIE_MAIN_PANEL_NFD_ENGINE = 1u << 3
 };
 
 /* Fills window (a WINDOW without other controls the panel would overlap).
