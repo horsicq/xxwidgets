@@ -4630,6 +4630,15 @@ static gboolean gtk_die_pointer(GtkWidget *native, GdkEventButton *event, gpoint
     if (event->button == 3 && event->type == GDK_BUTTON_PRESS) {
         if (!xxwidgets_focusable(widget) || widget->app->syncing) return FALSE;
         gtk_widget_grab_focus(native);
+        if (widget->kind == XXWIDGETS_CODEVIEW && xxwidgets_codeview_context_events(widget)) {
+            if (!state->die_cell_width || !state->die_cell_height || !state->die_rows) return TRUE;
+            /* Context hits select the cell under the pointer. Text insertion
+             * elsewhere still rounds to the nearest caret boundary. */
+            gtk_die_hit(widget, event->x - state->die_cell_width / 2, event->y, 0, 0);
+            size_t caret = xxwidgets_codeview_cursor(widget);
+            xxwidgets_emit_context(widget, (int)MIN(caret, (size_t)INT_MAX), (int)event->x, (int)event->y);
+            return TRUE;
+        }
         return gtk_die_menu(widget, native, event);
     }
     if (event->button != 1) return FALSE;
@@ -5981,6 +5990,76 @@ static size_t gtk_hexview_page_rows(const xxwidgets_widget *widget)
     return rows ? rows : 1;
 }
 
+static void gtk_popup_choose(GtkMenuItem *item, gpointer data)
+{
+    *(int *)data = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(item), "xxwidgets-popup-index"));
+}
+
+#if !GTK_CHECK_VERSION(3, 22, 0)
+static void gtk_popup_position(GtkMenu *menu, gint *x, gint *y, gboolean *push, gpointer data)
+{
+    const GdkRectangle *anchor = data;
+    (void)menu;
+    *x = anchor->x;
+    *y = anchor->y;
+    *push = TRUE;
+}
+#endif
+
+static xxwidgets_status gtk_popup_menu(xxwidgets_widget *widget, int x, int y, const char *const *items, size_t count, int *selected)
+{
+    gtk_widget_state *state = widget->platform;
+    GtkWidget *root = state && state->root ? state->root : widget->native;
+    GdkRectangle anchor = {0, 0, 1, 1};
+    if (!root || !gtk_widget_get_mapped(root)) return XXWIDGETS_UNAVAILABLE;
+    GtkWidget *top = gtk_widget_get_toplevel(root);
+    GdkWindow *window = gtk_widget_get_window(top);
+    if (!window || !gtk_widget_translate_coordinates(root, top, x, y, &anchor.x, &anchor.y)) return XXWIDGETS_UNAVAILABLE;
+
+    GtkWidget *menu = gtk_menu_new();
+    g_object_ref_sink(menu);
+    gtk_menu_attach_to_widget(GTK_MENU(menu), root, NULL);
+    g_signal_connect_object(root, "unmap", G_CALLBACK(gtk_menu_popdown), menu, G_CONNECT_SWAPPED);
+    *selected = -1;
+    for (size_t i = 0; i < count; ++i) {
+        GtkWidget *entry;
+        if (!strcmp(items[i], "-")) entry = gtk_separator_menu_item_new();
+        else {
+            int disabled = items[i][0] == '~';
+            entry = gtk_menu_item_new_with_label(items[i] + disabled);
+            gtk_widget_set_sensitive(entry, !disabled);
+            g_object_set_data(G_OBJECT(entry), "xxwidgets-popup-index", GINT_TO_POINTER((int)i));
+            g_signal_connect(entry, "activate", G_CALLBACK(gtk_popup_choose), selected);
+        }
+        gtk_menu_shell_append(GTK_MENU_SHELL(menu), entry);
+    }
+    gtk_widget_show_all(menu);
+#if GTK_CHECK_VERSION(3, 22, 0)
+    /* Applications usually open the menu after polling, when the original
+     * click event is no longer current. GTK still needs a device for its grab. */
+    GdkEvent *trigger = gtk_get_current_event();
+    if (!trigger) {
+        GdkSeat *seat = gdk_display_get_default_seat(gtk_widget_get_display(root));
+        trigger = gdk_event_new(GDK_BUTTON_PRESS);
+        trigger->button.window = g_object_ref(window);
+        trigger->button.send_event = TRUE;
+        trigger->button.time = GDK_CURRENT_TIME;
+        if (seat) gdk_event_set_device(trigger, gdk_seat_get_pointer(seat));
+    }
+    gtk_menu_popup_at_rect(GTK_MENU(menu), window, &anchor, GDK_GRAVITY_NORTH_WEST, GDK_GRAVITY_NORTH_WEST, trigger);
+    gdk_event_free(trigger);
+#else
+    gdk_window_get_root_coords(window, anchor.x, anchor.y, &anchor.x, &anchor.y);
+    gtk_menu_popup(GTK_MENU(menu), NULL, NULL, gtk_popup_position, &anchor, 0, gtk_get_current_event_time());
+#endif
+    /* GTK unmaps the menu before emitting activate. Finish that dispatch
+     * before destroying the item, including on dismissal or owner close. */
+    while (gtk_widget_get_mapped(menu)) g_main_context_iteration(NULL, TRUE);
+    gtk_widget_destroy(menu);
+    g_object_unref(menu);
+    return XXWIDGETS_OK;
+}
+
 static void gtk_menu_activate(GtkMenuItem *native, gpointer data)
 {
     size_t index = GPOINTER_TO_SIZE(g_object_get_data(G_OBJECT(native), "xxwidgets-menu-index"));
@@ -6416,7 +6495,7 @@ const xxwidgets_backend_ops xxwidgets_native_ops = {"GTK3",
                                                     NULL /* end_update */,
                                                     gtk_display_capture,
                                                     0,
-                                                    NULL /* popup_menu: the core shows a choice dialog */,
+                                                    gtk_popup_menu,
                                                     NULL /* set_fullscreen */,
                                                     gtk_set_topmost,
                                                     gtk_set_color_scheme};

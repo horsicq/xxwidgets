@@ -212,6 +212,8 @@ XXWIDGETS_API const char *xxwidgets_app_backend_name(const xxwidgets_app *app);
  * to enable colors. Applies to all windows on the next redraw. Native backends
  * return UNAVAILABLE; values other than 0/1 return INVALID_ARGUMENT. */
 XXWIDGETS_API xxwidgets_status xxwidgets_app_set_tui_color(xxwidgets_app *app, int enabled);
+/* Terminal viewport in cells, including any window borders. */
+XXWIDGETS_API xxwidgets_status xxwidgets_app_tui_size(xxwidgets_app *app, int *columns, int *rows);
 /* TUI pointer input, off by default so the terminal keeps its own text
  * selection. 1 asks the terminal for mouse reports (Windows console mouse
  * input; xterm SGR any-motion tracking elsewhere): over an image view a move

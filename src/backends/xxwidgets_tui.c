@@ -1705,6 +1705,18 @@ static xxwidgets_status tui_render(xxwidgets_app *app)
     return status;
 }
 
+xxwidgets_status xxwidgets_app_tui_size(xxwidgets_app *app, int *columns, int *rows)
+{
+    if (!app || !columns || !rows) return XXWIDGETS_INVALID_ARGUMENT;
+    if (app->backend != XXWIDGETS_BACKEND_TUI || !app->platform) return XXWIDGETS_UNAVAILABLE;
+    tui_state *state = app->platform;
+    xxwidgets_status status = tui_dimensions(state);
+    if (status != XXWIDGETS_OK) return status;
+    *columns = state->columns;
+    *rows = state->rows;
+    return XXWIDGETS_OK;
+}
+
 xxwidgets_status xxwidgets_app_set_tui_color(xxwidgets_app *app, int enabled)
 {
     if (!app || (enabled != 0 && enabled != 1)) return XXWIDGETS_INVALID_ARGUMENT;
@@ -1788,7 +1800,10 @@ static xxwidgets_status tui_key(xxwidgets_app *app, uint32_t key, unsigned int m
          (key == TUI_KEY_F1 + 5 && xxwidgets_codeview_kind(widget))) &&
         tui_eligible(widget) && tui_shortcut(widget, key, modifiers)) return XXWIDGETS_OK;
     if (widget && xxwidgets_codeview_kind(widget) && tui_eligible(widget)) {
-        if (key == TUI_KEY_F1 + 5 || ((key == TUI_KEY_TAB || key == TUI_KEY_BACKTAB) && (modifiers & (XXWIDGETS_MOD_CTRL | XXWIDGETS_MOD_META)))) {
+        /* A read-only pane has no indentation command. Keep Tab available
+         * for focus traversal, including terminals without Ctrl+Tab. */
+        if (key == TUI_KEY_F1 + 5 || ((key == TUI_KEY_TAB || key == TUI_KEY_BACKTAB) &&
+            (!xxwidgets_codeview_editable(widget) || (modifiers & (XXWIDGETS_MOD_CTRL | XXWIDGETS_MOD_META))))) {
             /* F6 also works in terminals that cannot encode Ctrl+Tab. */
             tui_focus_next(app, key == TUI_KEY_BACKTAB || (modifiers & XXWIDGETS_MOD_SHIFT));
             return XXWIDGETS_OK;

@@ -14,6 +14,19 @@ typedef struct c_out {
     int overflow;
 } c_out;
 
+static const xxwidgets_code_c_rules cpp_rules = {
+    "alignas alignof and and_eq asm bitand bitor auto break case catch class compl concept const const_cast consteval constexpr constinit co_await co_return co_yield continue decltype default delete do dynamic_cast else enum explicit export extern final for friend "
+    "goto if inline mutable namespace new noexcept not not_eq operator or or_eq override private protected public register reinterpret_cast requires return sizeof static static_assert static_cast struct "
+    "switch template this thread_local throw try typedef typeid typename union using virtual volatile while xor xor_eq __cdecl __thiscall __stdcall __fastcall __vectorcall __forceinline __declspec __restrict",
+    "void bool char short int long signed unsigned float double wchar_t char8_t char16_t char32_t __int8 __int16 __int32 __int64 BYTE WORD DWORD QWORD BOOL HANDLE HRESULT int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t size_t ptrdiff_t intptr_t uintptr_t",
+    "true false nullptr NULL", "//", "/*", "*/", 1, 0};
+
+static const xxwidgets_code_c_rules csharp_rules = {
+    "abstract as base break case catch checked class const continue default delegate do else enum event explicit extern finally fixed for foreach goto if implicit in interface "
+    "internal is lock namespace new operator out override params private protected public readonly ref return sealed sizeof stackalloc static struct switch this throw try "
+    "typeof unchecked unsafe using virtual volatile while var get set",
+    "void bool byte sbyte char short ushort int uint long ulong float double decimal string object", "true false null", "//", "/*", "*/", 1, 0};
+
 static const xxwidgets_code_c_rules c_rules = {
     "auto break case const continue default do else enum extern for goto if inline register restrict return sizeof static struct switch typedef union volatile while "
     "_Alignas _Alignof _Atomic _Generic _Noreturn _Static_assert _Thread_local __cdecl __stdcall __fastcall __vectorcall __forceinline __declspec __restrict",
@@ -161,6 +174,32 @@ static int c_highlight_line(void *state, const char *t, size_t n, uint32_t in_st
     *out_state = next;
     *count = o.count;
     return o.overflow;
+}
+
+static int cpp_highlight_line(void *state, const char *t, size_t n, uint32_t in_state, uint32_t *out_state, xxwidgets_code_span *spans,
+                              size_t capacity, size_t *count)
+{
+    return c_highlight_line(state ? state : (void *)&cpp_rules, t, n, in_state, out_state, spans, capacity, count);
+}
+
+const xxwidgets_code_highlighter *xxwidgets_code_cpp_highlighter(void)
+{
+    static const xxwidgets_code_highlighter highlighter = {
+        sizeof(xxwidgets_code_highlighter), XXWIDGETS_CODE_HIGHLIGHTER_VERSION, "C++", NULL, NULL, NULL, cpp_highlight_line};
+    return &highlighter;
+}
+
+static int csharp_highlight_line(void *state, const char *t, size_t n, uint32_t in_state, uint32_t *out_state, xxwidgets_code_span *spans,
+                              size_t capacity, size_t *count)
+{
+    return c_highlight_line(state ? state : (void *)&csharp_rules, t, n, in_state, out_state, spans, capacity, count);
+}
+
+const xxwidgets_code_highlighter *xxwidgets_code_csharp_highlighter(void)
+{
+    static const xxwidgets_code_highlighter highlighter = {
+        sizeof(xxwidgets_code_highlighter), XXWIDGETS_CODE_HIGHLIGHTER_VERSION, "C#", NULL, NULL, NULL, csharp_highlight_line};
+    return &highlighter;
 }
 
 static const xxwidgets_code_highlighter c_highlighter = {

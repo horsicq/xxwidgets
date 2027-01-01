@@ -4047,12 +4047,18 @@ static LRESULT CALLBACK win32_die_proc(HWND handle, UINT message, WPARAM wp, LPA
              * from the keyboard it opens at the caret. */
             POINT point = {(short)LOWORD(lp), (short)HIWORD(lp)};
             if (lp == (LPARAM)-1) {
-                (void)xxwidgets_codeview_key(widget, XXWIDGETS_KEY_CONTEXT, 0);
-                return 0;
+                if (GetFocus() != handle || !GetCaretPos(&point)) {
+                    point.x = native->die_gutter;
+                    point.y = 0;
+                }
+                point.y += native->die_cell_height;
+            } else {
+                ScreenToClient(handle, &point);
+                SetFocus(handle);
+                /* Hit the glyph under the pointer. The ordinary edit hit
+                 * rounds to the nearest insertion point instead. */
+                win32_die_hit(widget, point.x - native->die_cell_width / 2, point.y, 0, 0);
             }
-            ScreenToClient(handle, &point);
-            SetFocus(handle);
-            win32_die_hit(widget, point.x, point.y, 0, 0);
             if (GetWindowSubclass(handle, win32_die_proc, id, NULL))
                 xxwidgets_emit_context(widget, (int)(xxwidgets_codeview_cursor(widget) > INT_MAX ? INT_MAX : xxwidgets_codeview_cursor(widget)), point.x, point.y);
             return 0;
@@ -6435,6 +6441,32 @@ static int win32_has_focus(const xxwidgets_widget *widget)
     return native && focus && (focus == native || IsChild(native, focus));
 }
 
+static xxwidgets_status win32_popup_menu(xxwidgets_widget *widget, int x, int y, const char *const *items, size_t count, int *selected)
+{
+    HWND handle = (HWND)widget->native;
+    POINT point = {x, y};
+    if (!handle || !ClientToScreen(handle, &point)) return XXWIDGETS_PLATFORM_ERROR;
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return XXWIDGETS_PLATFORM_ERROR;
+    xxwidgets_status status = XXWIDGETS_OK;
+    for (size_t i = 0; i < count; ++i) {
+        int disabled = items[i][0] == '~';
+        int separator = !strcmp(items[i], "-");
+        UINT flags = separator ? MF_SEPARATOR : MF_STRING | (disabled ? MF_GRAYED : 0);
+        wchar_t *title = NULL;
+        if (!separator) status = win32_wide(items[i] + disabled, &title);
+        if (status == XXWIDGETS_OK && !AppendMenuW(menu, flags, (UINT_PTR)(i + 1), title)) status = XXWIDGETS_PLATFORM_ERROR;
+        free(title);
+        if (status != XXWIDGETS_OK) break;
+    }
+    if (status == XXWIDGETS_OK) {
+        int command = (int)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, point.x, point.y, 0, handle, NULL);
+        *selected = command > 0 && (size_t)command <= count ? command - 1 : -1;
+    }
+    DestroyMenu(menu);
+    return status;
+}
+
 static xxwidgets_status win32_window_menu(xxwidgets_widget *window)
 {
     xxwidgets_win32_widget *state = window->platform;
@@ -7484,7 +7516,7 @@ const xxwidgets_backend_ops xxwidgets_native_ops = {"WinAPI",
                                                     win32_end_update,
                                                     win32_display_capture,
                                                     1,
-                                                    NULL, /* popup_menu: the core shows a choice dialog */
+                                                    win32_popup_menu,
                                                     win32_set_fullscreen,
                                                     win32_set_topmost,
                                                     win32_set_color_scheme};

@@ -25,7 +25,10 @@ typedef struct xxwidgets_code_c_rules {
  * an xxwidgets_code_c_rules; NULL is C. Block comments, and strings and
  * directives continued by a backslash, carry over lines. create is NULL. */
 XXWIDGETS_API const xxwidgets_code_highlighter *xxwidgets_code_c_highlighter(void);
-/* The rules NULL selects. */
+/* C++ and C# use the same lexer, each with its own keywords, types and constants. */
+XXWIDGETS_API const xxwidgets_code_highlighter *xxwidgets_code_cpp_highlighter(void);
+XXWIDGETS_API const xxwidgets_code_highlighter *xxwidgets_code_csharp_highlighter(void);
+/* The default C rules. */
 XXWIDGETS_API const xxwidgets_code_c_rules *xxwidgets_code_c_rules_c(void);
 #ifdef __cplusplus
 }
