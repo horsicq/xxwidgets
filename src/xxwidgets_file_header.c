@@ -110,35 +110,30 @@ xxwidgets_status xxwidgets_file_header_destroy(xxwidgets_file_header *header)
     return XXWIDGETS_OK;
 }
 
-/* Box widths: at least Qt's, wider when the platform's text needs it. */
-static xxwidgets_status box_widths(xxwidgets_file_header *header, int *widths)
-{
-    xxwidgets_metrics metrics;
-    xxwidgets_status status = xxwidgets_app_get_metrics(header->owner->app, &metrics);
-    size_t i;
-    if (status != XXWIDGETS_OK) return status;
-    for (i = 0; i < XXWIDGETS_FILE_HEADER_FIELD_COUNT; ++i) {
-        int width, height, qt_box = xxwidgets_component_qt(&metrics, field_specs[i].qt_box);
-        status = xxwidgets_value_field_get_preferred_size(header->fields[i], field_specs[i].sample, &width, &height);
-        if (status != XXWIDGETS_OK) return status;
-        widths[i] = xxwidgets_component_max(width, qt_box);
-    }
-    return XXWIDGETS_OK;
-}
+/* File type, File size, an expanding gap, Base address, Entry point. */
+static const xxwidgets_file_header_field_id order[5] = {XXWIDGETS_FILE_HEADER_FILE_TYPE, XXWIDGETS_FILE_HEADER_FILE_SIZE, XXWIDGETS_FILE_HEADER_FIELD_COUNT,
+                                                        XXWIDGETS_FILE_HEADER_BASE_ADDRESS, XXWIDGETS_FILE_HEADER_ENTRY_POINT};
 
-/* Row: File type, File size, an expanding gap, Base address, Entry point. */
-static xxwidgets_status row_items(xxwidgets_file_header *header, int advanced, xxwidgets_layout_item *items)
+static xxwidgets_status row_items(xxwidgets_file_header *header, int advanced, const xxwidgets_metrics *metrics, xxwidgets_layout_item *items)
 {
-    int widths[XXWIDGETS_FILE_HEADER_FIELD_COUNT];
-    xxwidgets_status status = box_widths(header, widths);
-    if (status != XXWIDGETS_OK) return status;
+    size_t i;
     memset(items, 0, 5 * sizeof(*items));
-    items[0].minimum = items[0].preferred = widths[XXWIDGETS_FILE_HEADER_FILE_TYPE];
-    items[1].minimum = items[1].preferred = widths[XXWIDGETS_FILE_HEADER_FILE_SIZE];
-    items[2].spacer = 1;
-    items[2].stretch = 1;
-    items[3].minimum = items[3].preferred = widths[XXWIDGETS_FILE_HEADER_BASE_ADDRESS];
-    items[4].minimum = items[4].preferred = widths[XXWIDGETS_FILE_HEADER_ENTRY_POINT];
+    for (i = 0; i < 5; ++i) {
+        xxwidgets_file_header_field_id field = order[i];
+        int height;
+        xxwidgets_status status;
+        if (field == XXWIDGETS_FILE_HEADER_FIELD_COUNT) {
+            items[i].spacer = 1;
+            items[i].stretch = 1;
+            continue;
+        }
+        /* At large font sizes the scaled Qt widths can exceed the work
+         * area. Keep them as preferences and let the row give up spare
+         * space down to the measured captions, samples and arrow. */
+        status = xxwidgets_value_field_get_preferred_size(header->fields[field], field_specs[field].sample, &items[i].minimum, &height);
+        if (status != XXWIDGETS_OK) return status;
+        items[i].preferred = xxwidgets_component_max(items[i].minimum, xxwidgets_component_qt(metrics, field_specs[field].qt_box));
+    }
     /* Simple view: no right group, so no gap either. */
     items[2].hidden = items[3].hidden = items[4].hidden = !advanced;
     return XXWIDGETS_OK;
@@ -151,7 +146,7 @@ static xxwidgets_status row_size(xxwidgets_file_header *header, int advanced, in
     xxwidgets_status status;
     if (!header || !width || !height) return XXWIDGETS_INVALID_ARGUMENT;
     status = xxwidgets_app_get_metrics(header->owner->app, &metrics);
-    if (status == XXWIDGETS_OK) status = row_items(header, advanced, items);
+    if (status == XXWIDGETS_OK) status = row_items(header, advanced, &metrics, items);
     if (status != XXWIDGETS_OK) return status;
     /* File size, S, the spacer (0 or more), Base address: at least S apart. */
     *width = minimum ? xxwidgets_layout_line_minimum(items, 5, metrics.spacing) : xxwidgets_layout_line_preferred(items, 5, metrics.spacing);
@@ -177,15 +172,13 @@ xxwidgets_status xxwidgets_file_header_view_size(xxwidgets_file_header *header, 
 
 xxwidgets_status xxwidgets_file_header_set_bounds(xxwidgets_file_header *header, xxwidgets_rect units)
 {
-    static const xxwidgets_file_header_field_id order[5] = {XXWIDGETS_FILE_HEADER_FILE_TYPE, XXWIDGETS_FILE_HEADER_FILE_SIZE, XXWIDGETS_FILE_HEADER_FIELD_COUNT,
-                                                            XXWIDGETS_FILE_HEADER_BASE_ADDRESS, XXWIDGETS_FILE_HEADER_ENTRY_POINT};
     xxwidgets_layout_item items[5];
     xxwidgets_metrics metrics;
     xxwidgets_status status;
     size_t i;
     if (!header || units.x < 0 || units.y < 0 || units.width < 1 || units.height < 1) return XXWIDGETS_INVALID_ARGUMENT;
     status = xxwidgets_app_get_metrics(header->owner->app, &metrics);
-    if (status == XXWIDGETS_OK) status = row_items(header, header->advanced, items);
+    if (status == XXWIDGETS_OK) status = row_items(header, header->advanced, &metrics, items);
     if (status != XXWIDGETS_OK) return status;
     /* The right group is right-aligned: the spacer takes the slack. */
     xxwidgets_layout_line(items, 5, units.x, units.width, metrics.spacing);
