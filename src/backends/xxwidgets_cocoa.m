@@ -1323,7 +1323,7 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
     [[NSColor separatorColor] setStroke]; NSFrameRect(bounds);
     if (focused) { [[NSColor keyboardFocusIndicatorColor] setStroke]; NSFrameRectWithWidth(NSInsetRect(bounds, 1, 1), 1); }
 }
-- (void)mousePoint:(NSEvent *)event extend:(BOOL)extend
+- (void)mousePoint:(NSEvent *)event extend:(BOOL)extend context:(BOOL)context
 {
     if (!signature_widget || !xxwidgets_focusable(signature_widget)) return;
     [[self window] makeFirstResponder:self]; [self unmarkText];
@@ -1336,13 +1336,14 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
         xxwidgets_codeview_view_get(signature_widget, &view);
     }
     size_t row = (size_t)MAX(0, floor(point.y / line_height));
-    size_t column = (size_t)MAX(0, floor((point.x - gutter_width - 2) / cell_width + 0.5));
+    size_t column = (size_t)MAX(0, floor((point.x - gutter_width - 2) / cell_width + (context ? 0.0 : 0.5)));
     [self retain];
-    xxwidgets_codeview_point(signature_widget, view.first_line + MIN(row, page_rows), view.first_column + column, extend, !extend && [event clickCount] == 2);
+    if (context) xxwidgets_codeview_context_point(signature_widget, view.first_line + MIN(row, page_rows), view.first_column + column);
+    else xxwidgets_codeview_point(signature_widget, view.first_line + MIN(row, page_rows), view.first_column + column, extend, !extend && [event clickCount] == 2);
     [self refresh]; [self release];
 }
-- (void)mouseDown:(NSEvent *)event { [self mousePoint:event extend:([event modifierFlags] & NSEventModifierFlagShift) != 0]; }
-- (void)mouseDragged:(NSEvent *)event { [self mousePoint:event extend:YES]; }
+- (void)mouseDown:(NSEvent *)event { [self mousePoint:event extend:([event modifierFlags] & NSEventModifierFlagShift) != 0 context:NO]; }
+- (void)mouseDragged:(NSEvent *)event { [self mousePoint:event extend:YES context:NO]; }
 - (void)scrollWheel:(NSEvent *)event
 {
     if (!signature_widget || !xxwidgets_focusable(signature_widget)) return;
@@ -1376,6 +1377,12 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
     }
     unsigned int key, modifiers;
     if (cocoa_key_input(event, &key, &modifiers)) {
+        if (key == 'd' || key == 'D' || key == ';') {
+            [self retain];
+            BOOL handled = xxwidgets_codeview_byte_key(signature_widget, (int)key, modifiers) != 0;
+            [self release];
+            if (handled) return;
+        }
         if (key == XXWIDGETS_KEY_TAB && (modifiers & XXWIDGETS_MOD_CTRL)) {
             if (modifiers & XXWIDGETS_MOD_SHIFT) [[self window] selectPreviousKeyView:self];
             else [[self window] selectNextKeyView:self];
@@ -1422,7 +1429,7 @@ static int cocoa_signature_utf16_bytes(NSString *source, NSRange range, size_t *
         /* The application's menu: the caret goes to the clicked place first
          * (a SELECT event), then CONTEXT_MENU with the container point. */
         [self retain];
-        [self mousePoint:event extend:NO];
+        [self mousePoint:event extend:NO context:YES];
         if (signature_widget) {
             cocoa_widget_state *state = signature_widget->platform;
             NSPoint local = [self convertPoint:[event locationInWindow] fromView:nil];

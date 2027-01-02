@@ -4531,6 +4531,7 @@ static gboolean gtk_die_key(GtkWidget *native, GdkEventKey *event, gpointer data
     if (widget->app->syncing || !xxwidgets_focusable(widget)) return FALSE;
     if (event->type == GDK_KEY_RELEASE) return gtk_im_context_filter_keypress(state->die_im, event);
     if (gtk_key_input(event, &key, &modifiers)) {
+        if (xxwidgets_codeview_byte_key(widget, (int)key, modifiers)) return TRUE;
         if (key == XXWIDGETS_KEY_TAB && (modifiers & (XXWIDGETS_MOD_CTRL | XXWIDGETS_MOD_META))) {
             GdkEventKey navigation = *event;
             navigation.state &= ~(GDK_CONTROL_MASK | GDK_SUPER_MASK | GDK_META_MASK);
@@ -4548,7 +4549,7 @@ static gboolean gtk_die_key(GtkWidget *native, GdkEventKey *event, gpointer data
     return gtk_im_context_filter_keypress(state->die_im, event);
 }
 
-static void gtk_die_hit(xxwidgets_widget *widget, double x, double y, int extend, int activate)
+static void gtk_die_hit(xxwidgets_widget *widget, double x, double y, int extend, int activate, int context)
 {
     gtk_widget_state *state = widget->platform;
     xxwidgets_codeview_view view;
@@ -4565,7 +4566,8 @@ static void gtk_die_hit(xxwidgets_widget *widget, double x, double y, int extend
         xxwidgets_codeview_view_get(widget, &view);
     }
     if (column < 0) column = 0;
-    xxwidgets_codeview_point(widget, view.first_line + (size_t)row, view.first_column + (size_t)column, extend, activate);
+    if (context) xxwidgets_codeview_context_point(widget, view.first_line + (size_t)row, view.first_column + (size_t)column);
+    else xxwidgets_codeview_point(widget, view.first_line + (size_t)row, view.first_column + (size_t)column, extend, activate);
 }
 
 static void gtk_die_menu_activate(GtkMenuItem *item, gpointer data)
@@ -4634,7 +4636,7 @@ static gboolean gtk_die_pointer(GtkWidget *native, GdkEventButton *event, gpoint
             if (!state->die_cell_width || !state->die_cell_height || !state->die_rows) return TRUE;
             /* Context hits select the cell under the pointer. Text insertion
              * elsewhere still rounds to the nearest caret boundary. */
-            gtk_die_hit(widget, event->x - state->die_cell_width / 2, event->y, 0, 0);
+            gtk_die_hit(widget, event->x - state->die_cell_width / 2, event->y, 0, 0, 1);
             size_t caret = xxwidgets_codeview_cursor(widget);
             xxwidgets_emit_context(widget, (int)MIN(caret, (size_t)INT_MAX), (int)event->x, (int)event->y);
             return TRUE;
@@ -4653,7 +4655,7 @@ static gboolean gtk_die_pointer(GtkWidget *native, GdkEventButton *event, gpoint
     gtk_widget_grab_focus(native);
     state->die_dragging = 1;
     gtk_grab_add(native);
-    gtk_die_hit(widget, event->x, event->y, !!(event->state & GDK_SHIFT_MASK), event->type == GDK_2BUTTON_PRESS);
+    gtk_die_hit(widget, event->x, event->y, !!(event->state & GDK_SHIFT_MASK), event->type == GDK_2BUTTON_PRESS, 0);
     return TRUE;
 }
 
@@ -4666,7 +4668,7 @@ static gboolean gtk_die_motion(GtkWidget *native, GdkEventMotion *event, gpointe
         gtk_grab_remove(native);
         return FALSE;
     }
-    gtk_die_hit(data, event->x, event->y, 1, 0);
+    gtk_die_hit(data, event->x, event->y, 1, 0, 0);
     return TRUE;
 }
 

@@ -708,6 +708,10 @@ XXWIDGETS_API xxwidgets_status xxwidgets_options_dialog(xxwidgets_widget *owner,
 XXWIDGETS_API xxwidgets_status xxwidgets_question_dialog(xxwidgets_widget *owner, const char *title, const char *text, const char *yes_label, const char *no_label,
                                                          int *accepted);
 
+/* Three buttons. Yes returns 1, No returns 0, Cancel/Escape/close returns -1. */
+XXWIDGETS_API xxwidgets_status xxwidgets_question_cancel_dialog(xxwidgets_widget *owner, const char *title, const char *text,
+    const char *yes_label, const char *no_label, const char *cancel_label, int *answer);
+
 /* Include xxwidgets/xxwidgets_process.h for xxfclib's xx_pd_struct definition.
  * Called immediately, then between event polls (30 ms timeout). Keep it
  * short: advance bounded work, or copy a synchronized worker snapshot into

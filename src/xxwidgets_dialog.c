@@ -24,7 +24,7 @@
 #include <string.h>
 
 typedef struct options_state {
-    xxwidgets_widget *window, *ok, *cancel;
+    xxwidgets_widget *window, *ok, *cancel, *negative;
     int done, accepted;
 } options_state;
 
@@ -36,6 +36,9 @@ static void options_event(xxwidgets_app *app, const xxwidgets_event *event, void
     else if (event->type == XXWIDGETS_EVENT_CLICK) {
         if (event->widget == state->ok) {
             state->accepted = 1;
+            state->done = 1;
+        } else if (state->negative && event->widget == state->negative) {
+            state->accepted = 2;
             state->done = 1;
         } else if (event->widget == state->cancel) state->done = 1;
     }
@@ -156,7 +159,8 @@ finish:
 
 /* The same modal shell as the options dialog: labels instead of checkboxes,
  * yes where OK is and no where Cancel is, so options_event serves both. */
-xxwidgets_status xxwidgets_question_dialog(xxwidgets_widget *owner, const char *title, const char *text, const char *yes_label, const char *no_label, int *accepted)
+static xxwidgets_status question(xxwidgets_widget *owner, const char *title, const char *text, const char *yes_label,
+                                 const char *no_label, const char *cancel_label, int *accepted)
 {
     xxwidgets_widget *previous_focus = NULL, *widget, *previous_modal, *previous_default, *label;
     int owner_enabled, owner_disabled = 0, modal_attached = 0, hidden;
@@ -170,7 +174,7 @@ xxwidgets_status xxwidgets_question_dialog(xxwidgets_widget *owner, const char *
     options_state state = {0};
     xxwidgets_status status = XXWIDGETS_OK, cleanup;
     if (!owner || owner->kind != XXWIDGETS_WINDOW || !title || !text || !yes_label || !no_label || !accepted) return XXWIDGETS_INVALID_ARGUMENT;
-    *accepted = 0;
+    *accepted = cancel_label ? -1 : 0;
     for (cursor = text; *cursor; ++cursor)
         if (*cursor == '\n') ++lines;
     if (cursor > text && cursor[-1] != '\n') ++lines;
@@ -231,12 +235,17 @@ xxwidgets_status xxwidgets_question_dialog(xxwidgets_widget *owner, const char *
         start = *cursor ? cursor + 1 : cursor;
     }
     bounds.y = (int)lines + 2;
-    bounds.x = width - 26;
+    bounds.x = width - (cancel_label ? 38 : 26);
     bounds.width = 10;
     status = xxwidgets_widget_create(app, state.window, XXWIDGETS_BUTTON, yes_label, bounds, &state.ok);
     if (status != XXWIDGETS_OK) goto finish;
+    if (cancel_label) {
+        bounds.x = width - 26;
+        status = xxwidgets_widget_create(app, state.window, XXWIDGETS_BUTTON, no_label, bounds, &state.negative);
+        if (status != XXWIDGETS_OK) goto finish;
+    }
     bounds.x = width - 14;
-    status = xxwidgets_widget_create(app, state.window, XXWIDGETS_BUTTON, no_label, bounds, &state.cancel);
+    status = xxwidgets_widget_create(app, state.window, XXWIDGETS_BUTTON, cancel_label ? cancel_label : no_label, bounds, &state.cancel);
     if (status != XXWIDGETS_OK) goto finish;
     app->modal_default = state.ok;
     status = xxwidgets_widget_set_enabled(owner, 0);
@@ -273,8 +282,21 @@ finish:
     app->on_event = previous_event;
     app->user_data = previous_user;
     if (previous_focus) xxwidgets_widget_focus(previous_focus);
-    if (status == XXWIDGETS_OK && state.accepted) *accepted = 1;
+    if (status == XXWIDGETS_OK && state.accepted) *accepted = state.accepted == 1;
     return status;
+}
+
+xxwidgets_status xxwidgets_question_dialog(xxwidgets_widget *owner, const char *title, const char *text,
+                                           const char *yes_label, const char *no_label, int *accepted)
+{
+    return question(owner, title, text, yes_label, no_label, NULL, accepted);
+}
+
+xxwidgets_status xxwidgets_question_cancel_dialog(xxwidgets_widget *owner, const char *title, const char *text,
+                                                  const char *yes_label, const char *no_label, const char *cancel_label, int *answer)
+{
+    if (!cancel_label) return XXWIDGETS_INVALID_ARGUMENT;
+    return question(owner, title, text, yes_label, no_label, cancel_label, answer);
 }
 
 xxwidgets_status xxwidgets_file_dialog(xxwidgets_widget *owner, xxwidgets_file_dialog_mode mode, const char *title, const char *initial, char **path, int *accepted)

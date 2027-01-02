@@ -3771,13 +3771,11 @@ static HFONT win32_die_style_font(HFONT base, HFONT variants[4], int bold, int i
 }
 
 /* Paints XXWIDGETS_CODEVIEW and XXWIDGETS_DIE_SIGNATURE_EDIT. */
-static void win32_die_paint(xxwidgets_widget *widget)
+static void win32_die_draw(xxwidgets_widget *widget, HDC dc)
 {
     HWND handle = widget->native;
     xxwidgets_win32_widget *native = widget->platform;
     xxwidgets_codeview_view view;
-    PAINTSTRUCT paint;
-    HDC dc = BeginPaint(handle, &paint);
     RECT rect;
     HGDIOBJ previous;
     HFONT font, variants[4] = {NULL, NULL, NULL, NULL};
@@ -3788,7 +3786,6 @@ static void win32_die_paint(xxwidgets_widget *widget)
     COLORREF text_color = app_dark ? WIN32_DARK_TEXT : GetSysColor(COLOR_WINDOWTEXT);
     /* Select marker and syntax colors against the actual background, including high contrast. */
     int dark = win32_dark_background(window, text_color);
-    if (!dc) return;
     GetClientRect(handle, &rect);
     win32_die_metrics(widget, dc);
     font = win32_die_font(widget);
@@ -3859,6 +3856,36 @@ static void win32_die_paint(xxwidgets_widget *widget)
     if (previous) SelectObject(dc, previous);
     for (size_t i = 1; i < 4; ++i)
         if (variants[i]) DeleteObject(variants[i]);
+}
+
+/* Drag selection can invalidate the viewport on every mouse move. Present
+ * the background, highlighted cells and caret together so that the initial
+ * clear never becomes a visible frame. Keep drawing directly if GDI cannot
+ * allocate a buffer or copy it to the window. */
+static void win32_die_paint(xxwidgets_widget *widget)
+{
+    HWND handle = widget->native;
+    PAINTSTRUCT paint;
+    HDC target = BeginPaint(handle, &paint);
+    if (!target) return;
+    if (!IsRectEmpty(&paint.rcPaint)) {
+        int x = paint.rcPaint.left, y = paint.rcPaint.top;
+        int width = paint.rcPaint.right - x, height = paint.rcPaint.bottom - y;
+        HDC buffer = CreateCompatibleDC(target);
+        HBITMAP bitmap = buffer ? CreateCompatibleBitmap(target, width, height) : NULL;
+        HGDIOBJ original = bitmap ? SelectObject(buffer, bitmap) : NULL;
+        BOOL copied = FALSE;
+        if (original) {
+            if (SetViewportOrgEx(buffer, -x, -y, NULL)) {
+                win32_die_draw(widget, buffer);
+                copied = BitBlt(target, x, y, width, height, buffer, x, y, SRCCOPY);
+            }
+            SelectObject(buffer, original);
+        }
+        if (bitmap) DeleteObject(bitmap);
+        if (buffer) DeleteDC(buffer);
+        if (!copied) win32_die_draw(widget, target);
+    }
     EndPaint(handle, &paint);
 }
 
@@ -3900,6 +3927,8 @@ static int win32_die_key(xxwidgets_widget *widget, WPARAM vk)
         case VK_LEFT: key = XXWIDGETS_KEY_LEFT; break;
         case VK_RIGHT: key = XXWIDGETS_KEY_RIGHT; break;
         default:
+            if (vk == 'D' && (!modifiers || modifiers == XXWIDGETS_MOD_SHIFT))
+                return xxwidgets_codeview_byte_key(widget, 'D', modifiers);
             /* Printable text is delivered through WM_CHAR after layout/IME
              * translation; AltGr must not become a clipboard shortcut. */
             if (!(modifiers & (XXWIDGETS_MOD_CTRL | XXWIDGETS_MOD_META)) || (modifiers & XXWIDGETS_MOD_ALT) || vk < 'A' || vk > 'Z') return 0;
@@ -3909,7 +3938,7 @@ static int win32_die_key(xxwidgets_widget *widget, WPARAM vk)
     return xxwidgets_codeview_key(widget, key, modifiers);
 }
 
-static void win32_die_hit(xxwidgets_widget *widget, int x, int y, int extend, int activate)
+static void win32_die_hit(xxwidgets_widget *widget, int x, int y, int extend, int activate, int context)
 {
     xxwidgets_win32_widget *native = widget->platform;
     xxwidgets_codeview_view view;
@@ -3928,7 +3957,8 @@ static void win32_die_hit(xxwidgets_widget *widget, int x, int y, int extend, in
         xxwidgets_codeview_view_get(widget, &view);
     }
     if (column < 0) column = 0;
-    xxwidgets_codeview_point(widget, view.first_line + (size_t)row, view.first_column + (size_t)column, extend, activate);
+    if (context) xxwidgets_codeview_context_point(widget, view.first_line + (size_t)row, view.first_column + (size_t)column);
+    else xxwidgets_codeview_point(widget, view.first_line + (size_t)row, view.first_column + (size_t)column, extend, activate);
 }
 
 /* Right click (or Shift+F10, the menu key): the editing commands the Cocoa
@@ -4018,6 +4048,8 @@ static LRESULT CALLBACK win32_die_proc(HWND handle, UINT message, WPARAM wp, LPA
             }
         }
         native->die_surrogate = 0;
+        /* Use the translated character: ';' requires Shift on some layouts. */
+        if (cp == ';' && xxwidgets_codeview_byte_key(widget, ';', win32_die_modifiers())) return 0;
         if (cp >= 32 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)) {
             xxwidgets_codeview_encode(cp, utf8);
             (void)xxwidgets_codeview_input(widget, utf8);
@@ -4028,11 +4060,11 @@ static LRESULT CALLBACK win32_die_proc(HWND handle, UINT message, WPARAM wp, LPA
         SetFocus(handle);
         SetCapture(handle);
         native->die_dragging = 1;
-        win32_die_hit(widget, (short)LOWORD(lp), (short)HIWORD(lp), GetKeyState(VK_SHIFT) < 0, message == WM_LBUTTONDBLCLK);
+        win32_die_hit(widget, (short)LOWORD(lp), (short)HIWORD(lp), GetKeyState(VK_SHIFT) < 0, message == WM_LBUTTONDBLCLK, 0);
         return 0;
     }
     if (message == WM_MOUSEMOVE && native->die_dragging) {
-        win32_die_hit(widget, (short)LOWORD(lp), (short)HIWORD(lp), 1, 0);
+        win32_die_hit(widget, (short)LOWORD(lp), (short)HIWORD(lp), 1, 0, 0);
         return 0;
     }
     if (message == WM_LBUTTONUP && native->die_dragging) {
@@ -4057,7 +4089,7 @@ static LRESULT CALLBACK win32_die_proc(HWND handle, UINT message, WPARAM wp, LPA
                 SetFocus(handle);
                 /* Hit the glyph under the pointer. The ordinary edit hit
                  * rounds to the nearest insertion point instead. */
-                win32_die_hit(widget, point.x - native->die_cell_width / 2, point.y, 0, 0);
+                win32_die_hit(widget, point.x - native->die_cell_width / 2, point.y, 0, 0, 1);
             }
             if (GetWindowSubclass(handle, win32_die_proc, id, NULL))
                 xxwidgets_emit_context(widget, (int)(xxwidgets_codeview_cursor(widget) > INT_MAX ? INT_MAX : xxwidgets_codeview_cursor(widget)), point.x, point.y);

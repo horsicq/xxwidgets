@@ -43,13 +43,29 @@ XXWIDGETS_API unsigned int xxwidgets_codeview_tab_width(const xxwidgets_widget *
 /* Caret and selection. The selection runs from the anchor to the caret. */
 XXWIDGETS_API xxwidgets_status xxwidgets_codeview_set_selection(xxwidgets_widget *, size_t offset, size_t length);
 XXWIDGETS_API xxwidgets_status xxwidgets_codeview_get_selection(const xxwidgets_widget *, size_t *offset, size_t *length);
+/* Read-only CODEVIEW byte listings. Pass increasing non-overlapping offsets
+ * into the normalized UTF-8 text, each pointing to two ASCII hex digits.
+ * The offsets are copied. Any pair touched by a nonempty selection is
+ * highlighted in full and copied as uppercase hex, separated by spaces.
+ * With an empty selection, Copy uses the byte under the caret. Other text
+ * is excluded. get_selection still reports the raw text range.
+ * Set count to zero, replace the text or enable editing to clear the map. */
+XXWIDGETS_API xxwidgets_status xxwidgets_codeview_set_byte_spans(xxwidgets_widget *, const size_t *offsets, size_t count);
+/* Indices in the byte map, not text offsets. With no selection, return the
+ * byte under the caret. Zero means no byte is selected or under the caret. */
+XXWIDGETS_API int xxwidgets_codeview_byte_selection(const xxwidgets_widget *, size_t *first, size_t *count);
+/* Commands on a focused byte listing: D = 1, Shift+D = 2, semicolon = 3.
+ * Register NULL to detach. The callback survives text changes and is active
+ * only while a byte map is installed. */
+typedef void (*xxwidgets_byte_command_fn)(void *userdata, int command);
+XXWIDGETS_API xxwidgets_status xxwidgets_codeview_set_byte_command(xxwidgets_widget *, xxwidgets_byte_command_fn callback, void *userdata);
 XXWIDGETS_API xxwidgets_status xxwidgets_codeview_set_cursor(xxwidgets_widget *, size_t byte_offset);
 XXWIDGETS_API size_t xxwidgets_codeview_cursor(const xxwidgets_widget *);
 /* One-based caret line and expanded display column. */
 XXWIDGETS_API xxwidgets_status xxwidgets_codeview_position(const xxwidgets_widget *, size_t *line, size_t *column);
 XXWIDGETS_API size_t xxwidgets_codeview_current_line(const xxwidgets_widget *);
-/* Copies the selection to the clipboard: UNAVAILABLE without a selection or
- * a backend clipboard. */
+/* Copies the selection (or byte under the caret in byte mode) to the
+ * clipboard. UNAVAILABLE without copyable text or a backend clipboard. */
 XXWIDGETS_API xxwidgets_status xxwidgets_codeview_copy(xxwidgets_widget *);
 /* ASCII case-insensitive matching is optional; UTF-8 matching otherwise
  * exact. Searching starts after the selection (backwards: before it), wraps
@@ -113,7 +129,8 @@ XXWIDGETS_API uint64_t xxwidgets_codeview_highlight(const xxwidgets_widget *);
 /* Number of tokens with the highlight id. */
 XXWIDGETS_API size_t xxwidgets_codeview_highlight_count(const xxwidgets_widget *);
 /* Off by default: a right click shows the backend's own edit menu. On: a
- * right click moves the caret to the clicked place and emits CONTEXT_MENU
+ * right click moves the caret to the clicked place (preserving the selection
+ * if a selected byte pair was clicked) and emits CONTEXT_MENU
  * (the application shows its menu, see xxwidgets_popup_menu). */
 XXWIDGETS_API xxwidgets_status xxwidgets_codeview_set_context_events(xxwidgets_widget *, int enabled);
 XXWIDGETS_API int xxwidgets_codeview_context_events(const xxwidgets_widget *);

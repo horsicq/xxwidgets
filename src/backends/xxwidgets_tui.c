@@ -771,6 +771,8 @@ static void tui_die_control(tui_state *state, xxwidgets_widget *widget, tui_clip
 static int tui_die_key(xxwidgets_widget *widget, uint32_t key, unsigned int modifiers)
 {
     int mapped = (int)tui_hexview_key(key);
+    /* A text terminal typically reports Shift+D as a capital D alone. */
+    if (key == 'D' && !modifiers) modifiers = XXWIDGETS_MOD_SHIFT;
     if (key >= 1 && key <= 26) {
         mapped = (int)key + 'A' - 1;
         modifiers |= XXWIDGETS_MOD_CTRL;

@@ -31,6 +31,9 @@ struct xxwidgets_codeview_state {
      * source) and the id whose tokens are drawn highlighted. */
     xxwidgets_code_token *tokens;
     size_t token_count;
+    size_t *byte_offsets, byte_count;
+    xxwidgets_byte_command_fn byte_command;
+    void *byte_command_user;
     uint64_t highlight_id;
     int context_events;
     int has_current;
@@ -435,6 +438,8 @@ static xxwidgets_status install(xxwidgets_widget *w, const char *text, size_t ca
     next->marker_count = 0;
     next->tokens = NULL;
     next->token_count = 0;
+    next->byte_offsets = NULL;
+    next->byte_count = 0;
     next->has_current = 0;
     next->length = n;
     next->lines = lines;
@@ -487,6 +492,7 @@ static xxwidgets_status install(xxwidgets_widget *w, const char *text, size_t ca
     free(old->breakpoint_lines);
     free(old->markers);
     free(old->tokens);
+    free(old->byte_offsets);
     free(old->styles);
     free(old->line_states);
     free(old->lines);
@@ -568,6 +574,7 @@ void xxwidgets_codeview_dispose(xxwidgets_widget *w)
     free(s->breakpoint_lines);
     free(s->markers);
     free(s->tokens);
+    free(s->byte_offsets);
     free(s->theme);
     free(s);
     w->codeview = NULL;
@@ -706,6 +713,10 @@ xxwidgets_status xxwidgets_codeview_set_editable(xxwidgets_widget *w, int editab
     if (result != XXWIDGETS_OK) {
         s->read_only = old;
         (void)sync_view(w);
+    } else if (editable) {
+        free(s->byte_offsets);
+        s->byte_offsets = NULL;
+        s->byte_count = 0;
     }
     return result;
 }
@@ -785,6 +796,78 @@ xxwidgets_status xxwidgets_codeview_get_selection(const xxwidgets_widget *w, siz
     *length = s->caret < s->anchor ? s->anchor - s->caret : s->caret - s->anchor;
     return XXWIDGETS_OK;
 }
+xxwidgets_status xxwidgets_codeview_set_byte_spans(xxwidgets_widget *w, const size_t *offsets, size_t count)
+{
+    code_state *s = state(w);
+    size_t *copy = NULL, *old, old_count;
+    xxwidgets_status result;
+    if (!s || w->kind != XXWIDGETS_CODEVIEW || count > s->length / 2 || (count && (!s->read_only || !offsets)))
+        return XXWIDGETS_INVALID_ARGUMENT;
+    for (size_t i = 0; i < count; ++i) {
+        size_t p = offsets[i];
+        if (p > s->length - 2 || (i && p < offsets[i - 1] + 2) ||
+            !isxdigit((unsigned char)w->text[p]) || !isxdigit((unsigned char)w->text[p + 1]))
+            return XXWIDGETS_INVALID_ARGUMENT;
+    }
+    if (count) {
+        copy = malloc(count * sizeof(*copy));
+        if (!copy) return XXWIDGETS_OUT_OF_MEMORY;
+        memcpy(copy, offsets, count * sizeof(*copy));
+    }
+    old = s->byte_offsets;
+    old_count = s->byte_count;
+    s->byte_offsets = copy;
+    s->byte_count = count;
+    result = sync_view(w);
+    if (result == XXWIDGETS_OK) free(old);
+    else {
+        s->byte_offsets = old;
+        s->byte_count = old_count;
+        free(copy);
+        (void)sync_view(w);
+    }
+    return result;
+}
+
+/* Find the first byte whose second digit is at or after p. */
+static size_t byte_index_from(const code_state *s, size_t p)
+{
+    size_t lo = 0, hi = s->byte_count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (s->byte_offsets[mid] + 2 <= p) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+int xxwidgets_codeview_byte_selection(const xxwidgets_widget *w, size_t *first, size_t *count)
+{
+    const code_state *s = state(w);
+    if (!first || !count) return 0;
+    *first = *count = 0;
+    if (!s || !s->byte_count) return 0;
+    size_t from = s->caret < s->anchor ? s->caret : s->anchor;
+    size_t to = s->caret > s->anchor ? s->caret : s->anchor;
+    if (from == to) ++to;
+    size_t start = byte_index_from(s, from);
+    /* A pair starting at 'to' is the first one wholly past the range. */
+    size_t end = byte_index_from(s, to + 1);
+    if (start == end) return 0;
+    *first = start;
+    *count = end - start;
+    return 1;
+}
+
+xxwidgets_status xxwidgets_codeview_set_byte_command(xxwidgets_widget *w, xxwidgets_byte_command_fn callback, void *userdata)
+{
+    code_state *s = state(w);
+    if (!s || w->kind != XXWIDGETS_CODEVIEW) return XXWIDGETS_INVALID_ARGUMENT;
+    s->byte_command = callback;
+    s->byte_command_user = callback ? userdata : NULL;
+    return XXWIDGETS_OK;
+}
+
 xxwidgets_status xxwidgets_codeview_copy(xxwidgets_widget *w)
 {
     code_state *s = state(w);
@@ -794,11 +877,25 @@ xxwidgets_status xxwidgets_codeview_copy(xxwidgets_widget *w)
     if (!s) return XXWIDGETS_INVALID_ARGUMENT;
     from = s->caret < s->anchor ? s->caret : s->anchor;
     to = s->caret > s->anchor ? s->caret : s->anchor;
-    if (from == to || !w->app->ops->copy_text) return XXWIDGETS_UNAVAILABLE;
-    copy = malloc(to - from + 1);
-    if (!copy) return XXWIDGETS_OUT_OF_MEMORY;
-    memcpy(copy, w->text + from, to - from);
-    copy[to - from] = 0;
+    if ((!s->byte_count && from == to) || !w->app->ops->copy_text) return XXWIDGETS_UNAVAILABLE;
+    if (s->byte_count) {
+        size_t first, count, n = 0;
+        if (!xxwidgets_codeview_byte_selection(w, &first, &count)) return XXWIDGETS_UNAVAILABLE;
+        copy = malloc(count * 3);
+        if (!copy) return XXWIDGETS_OUT_OF_MEMORY;
+        for (size_t i = first; i < first + count; ++i) {
+            size_t p = s->byte_offsets[i];
+            if (n) copy[n++] = ' ';
+            copy[n++] = (char)toupper((unsigned char)w->text[p]);
+            copy[n++] = (char)toupper((unsigned char)w->text[p + 1]);
+        }
+        copy[n] = 0;
+    } else {
+        copy = malloc(to - from + 1);
+        if (!copy) return XXWIDGETS_OUT_OF_MEMORY;
+        memcpy(copy, w->text + from, to - from);
+        copy[to - from] = 0;
+    }
     result = w->app->ops->copy_text(w->parent, copy);
     free(copy);
     return result;
@@ -1306,23 +1403,29 @@ void xxwidgets_codeview_render_line(const xxwidgets_widget *w, size_t line, size
     {
         /* first token that may touch the line */
         size_t t = s->highlight_id ? token_index_from(s, p) : s->token_count;
+        size_t b = s->byte_count && lo < hi ? byte_index_from(s, p) : s->byte_count;
         while (p < end && col < first + count) {
             size_t next = next_byte(w->text, p), width = w->text[p] == '\t' ? tab_stop(s, col) : 1;
             uint32_t cp = decode(w->text, p, next);
             int mark = 0;
+            int selected = p >= lo && p < hi;
+            if (s->byte_count) {
+                while (b < s->byte_count && s->byte_offsets[b] + 2 <= p) ++b;
+                selected = b < s->byte_count && s->byte_offsets[b] <= p && s->byte_offsets[b] < hi && s->byte_offsets[b] + 2 > lo;
+            }
             if (cp < 32 || cp == 127) cp = ' ';
             while (t < s->token_count && s->tokens[t].offset + s->tokens[t].length <= p) ++t;
             if (t < s->token_count && s->tokens[t].offset <= p && s->tokens[t].id == s->highlight_id)
                 mark = (s->tokens[t].flags & XXWIDGETS_CODE_TOKEN_DEFINITION) ? 2 : 1;
             for (size_t j = 0; j < width; ++j)
                 if (col + j >= first && col + j - first < count)
-                    cells[col + j - first] = (xxwidgets_codeview_cell){cp, s->styles[p], p >= lo && p < hi, s->caret == p && j == 0, mark};
+                    cells[col + j - first] = (xxwidgets_codeview_cell){cp, s->styles[p], selected, s->caret == p && j == 0, mark};
             col += width;
             p = next;
         }
     }
     if (p == end && col >= first && col - first < count) {
-        cells[col - first].selected = end >= lo && end < hi;
+        cells[col - first].selected = !s->byte_count && end >= lo && end < hi;
         cells[col - first].caret = s->caret == end;
     }
 }
@@ -1357,6 +1460,16 @@ void xxwidgets_codeview_point(xxwidgets_widget *w, size_t line, size_t column, i
     reveal(w);
     if (sync_view(w) == XXWIDGETS_OK && !(activate && activate_token(w, s))) emit_select(w);
 }
+void xxwidgets_codeview_context_point(xxwidgets_widget *w, size_t line, size_t column)
+{
+    const code_state *s = state(w);
+    if (s && s->byte_count && s->anchor != s->caret) {
+        size_t p = position_at(w, line, column), index = byte_index_from(s, p), first, count;
+        if (index < s->byte_count && s->byte_offsets[index] <= p && xxwidgets_codeview_byte_selection(w, &first, &count) &&
+            index >= first && index - first < count) return;
+    }
+    xxwidgets_codeview_point(w, line, column, 0, 0);
+}
 xxwidgets_status xxwidgets_codeview_input(xxwidgets_widget *w, const char *text)
 {
     xxwidgets_status r;
@@ -1389,10 +1502,18 @@ static int clipboard(xxwidgets_widget *w, int key)
         free(copy);
         return 1;
     }
-    if (from == to || !w->app->ops->copy_text || (key == 'x' && s->read_only)) return 1;
+    if ((!s->byte_count && from == to) || !w->app->ops->copy_text || (key == 'x' && s->read_only)) return 1;
     result = xxwidgets_codeview_copy(w);
     if (result == XXWIDGETS_OK && key == 'x' && state(w)->revision == revision && state(w)->caret == caret && state(w)->anchor == anchor)
         (void)xxwidgets_codeview_input(w, "");
+    return 1;
+}
+int xxwidgets_codeview_byte_key(xxwidgets_widget *w, int key, unsigned mods)
+{
+    code_state *s = state(w);
+    if (!s || !s->byte_command || !s->byte_count || (mods && mods != XXWIDGETS_MOD_SHIFT) ||
+        (key != 'd' && key != 'D' && key != ';') || !xxwidgets_focusable(w)) return 0;
+    s->byte_command(s->byte_command_user, key == ';' ? 3 : mods == XXWIDGETS_MOD_SHIFT ? 2 : 1);
     return 1;
 }
 int xxwidgets_codeview_key(xxwidgets_widget *w, int key, unsigned mods)
@@ -1403,6 +1524,7 @@ int xxwidgets_codeview_key(xxwidgets_widget *w, int key, unsigned mods)
     xxwidgets_status result;
     if (!s || !xxwidgets_focusable(w)) return 0;
     if (key == XXWIDGETS_KEY_ESCAPE || key == 27) return 0;
+    if (xxwidgets_codeview_byte_key(w, key, mods)) return 1;
     /* Leave history shortcuts to the window when navigation tokens are active. */
     if (s->read_only && s->token_count && mods == XXWIDGETS_MOD_ALT && (key == XXWIDGETS_KEY_LEFT || key == XXWIDGETS_KEY_RIGHT)) return 0;
     if (key == XXWIDGETS_KEY_CONTEXT || (key == XXWIDGETS_KEY_F1 + 9 && shift)) {
